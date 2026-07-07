@@ -130,7 +130,7 @@ class CascadeSpectrumViewer:
                 if values is None or len(values) == 0: continue
                 freq, amp = self.analyzer.calculate_spectrum(values, fs)
                 if len(freq) > 0 and len(amp) > 0:
-                    label = f"{arch['date']} ({arch['wtg']})"
+                    label = arch['label']
                     self.spectra_data[label] = list(zip(freq, amp))
                     print(f'  OK: {label}')
             except Exception as e:
@@ -351,15 +351,26 @@ class CascadeSpectrumViewer:
                 parser = MultiSensorRD2Parser(fp)
                 if parser.parse():
                     fname = Path(fp).name
-                    m = re.search(r'SMP_(\d{8})', fname)
-                    date_str = m.group(1) if m else '00000000'
+                    # Извлекаем дату и индивидуальный номер записи из имени файла
+                    # Формат: W1436 WTG35 SMP_20251003_36106_W.zip
+                    m = re.search(r'SMP_(\d{8})_(\d+)', fname)
+                    if m:
+                        date_str = m.group(1)
+                        record_num = m.group(2)
+                    else:
+                        date_str = '00000000'
+                        record_num = '------'
                     dt = datetime.strptime(date_str, '%Y%m%d')
                     date_formatted = dt.strftime('%d.%m.%Y')
                     metrics = parser.get_turbine_metrics()
                     wtg = metrics.get('wtg_id', 'WTG??')
-                    label = f"{date_formatted} ({wtg})"
-                    self.archives.append({'label': label, 'wtg': wtg, 'date': date_formatted,
-                                         'path': fp, 'parsed': parser})
+                    # Уникальный лейбл: дата + турбина + номер записи
+                    label = f"{date_formatted} ({wtg}) #{record_num}"
+                    self.archives.append({
+                        'label': label, 'wtg': wtg, 'date': date_formatted,
+                        'record_num': record_num,
+                        'path': fp, 'parsed': parser
+                    })
                     print(f'  Parsed: {label}')
             except Exception as e:
                 print(f'  Error parsing {fp}: {e}')
