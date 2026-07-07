@@ -253,11 +253,24 @@ class CascadeSpectrumViewer:
 
     def _setup_axes(self):
         dates = sorted(self.spectra_data.keys())
+        # Короткие подписи для оси Y: только дата + WTG + #записи
+        short_labels = []
+        for d in dates:
+            # Формат: "03.10.2025 (WTG35) #36106"
+            m = re.match(r'(\d{2}\.\d{2}\.\d{4}) \((WTG\d+)\)', d)
+            if m:
+                date_str, wtg = m.group(1), m.group(2)
+                # Извлекаем номер записи из конца
+                rec_m = re.search(r'#(\d+)', d)
+                rec_num = f"#{rec_m.group(1)}" if rec_m else ""
+                short_labels.append(f"{date_str} ({wtg}) {rec_num}")
+            else:
+                short_labels.append(d[:16] if len(d) > 16 else d)
         self.ax.set_xlabel('Frequency (Hz)', fontsize=12, fontweight='bold', labelpad=15)
         self.ax.set_ylabel('Records (by date)', fontsize=12, fontweight='bold', labelpad=27)
         self.ax.set_zlabel('Amplitude', fontsize=12, fontweight='bold', labelpad=15)
         self.ax.set_yticks(range(len(dates)))
-        self.ax.set_yticklabels(dates, fontsize=9)
+        self.ax.set_yticklabels(short_labels, fontsize=8)
         self.ax.view_init(elev=25, azim=-60)
         self.ax.legend(loc='upper left', bbox_to_anchor=(1.02, 1), fontsize=7)
         self.ax.grid(True, alpha=0.3)
