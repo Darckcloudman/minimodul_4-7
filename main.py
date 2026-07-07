@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-MINIMODUL 4-7 v1.1 - Cascade Spectrum Viewer
+MINIMODUL 4-7 v1.2 - Cascade Spectrum Viewer
 3D визуализация спектров вибрации ветрогенераторов
 С выбором архивов и обработкой
 
@@ -35,13 +35,11 @@ class CascadeSpectrumViewer:
         self.all_dates = []
         self.analyzer = VibrationAnalyzer()
         self.current_sensor = 2
-        self.show_7 = False
         self.fig = None
         self.ax = None
         self.buttons = []
         self.lines = []
         self.is_loading = False
-        self.toggle_btn = None
         self.peak_points = []
         self.band_line_objects = []
         self.peak_bands = [(0, 50), (50, 500), (500, 5000)]
@@ -87,8 +85,7 @@ class CascadeSpectrumViewer:
         if not self.all_dates:
             self.is_loading = False
             return False
-        n = 7 if self.show_7 else 4
-        selected = self.all_dates[:n]
+        selected = self.all_dates[:7]
         print(f'Dates ({len(selected)}, chronological): {selected}')
         self.spectra_data = {}
         for date_str in selected:
@@ -172,7 +169,6 @@ class CascadeSpectrumViewer:
         """Построить 3D каскад спектров."""
         if not self.fig or not self.ax:
             self.fig = plt.figure(figsize=(16, 10))
-            self.fig.suptitle(title, fontsize=16, fontweight='bold')
             plt.subplots_adjust(top=0.88, right=0.64, left=0.06, bottom=0.05)
             self.ax = self.fig.add_subplot(111, projection='3d')
             if not self._buttons_created:
@@ -189,9 +185,7 @@ class CascadeSpectrumViewer:
 
     def _draw_lines(self):
         colors = {'A': '#2E7D32', 'B': '#F9A825', 'C': '#EF6C00', 'D': '#C62828'}
-        # Остановка старых таймеров
         self._stop_animation()
-        # Очистка оси
         self.ax.clear()
         for pt in self.peak_points:
             try: pt.remove()
@@ -281,21 +275,11 @@ class CascadeSpectrumViewer:
             self.buttons.append(btn)
         plt.figtext(0.01, 0.96, 'Sensor:', fontsize=11, fontweight='bold')
 
-        ax_tog = plt.axes([0.44, 0.92, 0.10, btn_h])
-        tog_col = '#FF5722' if self.show_7 else '#4CAF50'
-        tog_lbl = '7 graphs' if self.show_7 else '4 graphs'
-        self.toggle_btn = Button(ax_tog, tog_lbl, color=tog_col, hovercolor='#FF8A65')
-        self.toggle_btn.label.set_color('white')
-        self.toggle_btn.label.set_weight('bold')
-        self.toggle_btn.on_clicked(self._toggle_click)
-        plt.figtext(0.44, 0.96, 'Show:', fontsize=11, fontweight='bold')
-
-        plt.figtext(0.56, 0.96, 'Bands:', fontsize=11, fontweight='bold')
+        plt.figtext(0.44, 0.96, 'Bands:', fontsize=11, fontweight='bold')
         for i, name in enumerate(self.band_names):
-            ax_btn = plt.axes([0.56 + i*0.035, 0.92, 0.032, btn_h])
+            ax_btn = plt.axes([0.44 + i*0.045, 0.92, 0.042, btn_h])
             col = self.band_colors[i] if self.show_band_lines[i] else '#666666'
-            lbl = name
-            btn = Button(ax_btn, lbl, color=col, hovercolor=self.band_colors[i])
+            btn = Button(ax_btn, name, color=col, hovercolor=self.band_colors[i])
             btn.label.set_color('white')
             btn.label.set_weight('bold')
             btn.label.set_fontsize(8)
@@ -305,7 +289,6 @@ class CascadeSpectrumViewer:
     # ─── ПРАВАЯ ПАНЕЛЬ ───
 
     def _add_right_panel(self):
-        # «Выбрать архивы»
         ax_sel = plt.axes([0.68, 0.90, 0.30, 0.035])
         self.select_btn = Button(ax_sel, 'Выбрать архивы', color='#2196F3', hovercolor='#64B5F6')
         self.select_btn.label.set_color('white')
@@ -313,7 +296,6 @@ class CascadeSpectrumViewer:
         self.select_btn.label.set_fontsize(9)
         self.select_btn.on_clicked(self._select_archives)
 
-        # «Очистить список»
         ax_clr = plt.axes([0.68, 0.86, 0.30, 0.035])
         self.clear_btn = Button(ax_clr, 'Очистить список', color='#F44336', hovercolor='#EF9A9A')
         self.clear_btn.label.set_color('white')
@@ -321,10 +303,8 @@ class CascadeSpectrumViewer:
         self.clear_btn.label.set_fontsize(9)
         self.clear_btn.on_clicked(self._clear_archives)
 
-        # Заголовок «Архивы:»
         plt.figtext(0.68, 0.83, 'Архивы:', fontsize=11, fontweight='bold')
 
-        # Область чек-боксов
         self.check_axes = plt.axes([0.68, 0.40, 0.30, 0.41])
         self.check_axes.set_facecolor('#F5F5F5')
         self.check_axes.set_xticks([])
@@ -333,7 +313,6 @@ class CascadeSpectrumViewer:
         self.check_axes.set_ylim(0, 7)
         self.check_axes.set_title('Нет данных', fontsize=9, color='#999')
 
-        # «Обработать»
         ax_proc = plt.axes([0.68, 0.36, 0.30, 0.035])
         self.process_btn = Button(ax_proc, 'Обработать (0/4 мин)', color='#666666', hovercolor='#8BC34A')
         self.process_btn.label.set_color('white')
@@ -341,7 +320,6 @@ class CascadeSpectrumViewer:
         self.process_btn.label.set_fontsize(10)
         self.process_btn.on_clicked(self._process_archives)
 
-        # «?» — справка
         ax_help = plt.axes([0.95, 0.955, 0.035, 0.03])
         self.help_btn = Button(ax_help, '?', color='#FF9800', hovercolor='#FFB74D')
         self.help_btn.label.set_color('white')
@@ -370,8 +348,6 @@ class CascadeSpectrumViewer:
                 parser = MultiSensorRD2Parser(fp)
                 if parser.parse():
                     fname = Path(fp).name
-                    # Извлекаем дату и индивидуальный номер записи из имени файла
-                    # Формат: W1436 WTG35 SMP_20251003_36106_W.zip
                     m = re.search(r'SMP_(\d{8})_(\d+)', fname)
                     if m:
                         date_str = m.group(1)
@@ -383,7 +359,6 @@ class CascadeSpectrumViewer:
                     date_formatted = dt.strftime('%d.%m.%Y')
                     metrics = parser.get_turbine_metrics()
                     wtg = metrics.get('wtg_id', 'WTG??')
-                    # Уникальный лейбл: дата + турбина + номер записи
                     label = f"{date_formatted} ({wtg}) #{record_num}"
                     self.archives.append({
                         'label': label, 'wtg': wtg, 'date': date_formatted,
@@ -467,7 +442,6 @@ class CascadeSpectrumViewer:
             print(f'Максимум 7 архивов (выбрано: {count})')
             return
         self.use_archives = True
-        self.show_7 = (count >= 7)
         print(f'Processing {count} archives...')
         if self.load_spectra(self.current_sensor, 'HIGH'):
             self._has_data = True
@@ -487,14 +461,13 @@ class CascadeSpectrumViewer:
         text = scrolledtext.ScrolledText(win, wrap=tk.WORD, font=('Consolas', 10),
                                         bg='#2B2B2B', fg='#E0E0E0', insertbackground='white')
         text.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
-        help_text = self._get_help_text()
-        text.insert(tk.END, help_text)
+        text.insert(tk.END, self._get_help_text())
         text.config(state=tk.DISABLED)
         win.mainloop()
 
     def _get_help_text(self):
         return """══════════════════════════════════════════════════════════
-    MINIMODUL 4-7 — CASCADE SPECTRUM VIEWER v1.1
+    MINIMODUL 4-7 — CASCADE SPECTRUM VIEWER v1.2
     3D визуализация спектров вибрации ВЭУ
 ══════════════════════════════════════════════════════════
 
@@ -572,7 +545,6 @@ class CascadeSpectrumViewer:
     УПРАВЛЕНИЕ
     ----------
     1-8          — выбор датчика
-    4/7 graphs   — количество дат (режим файлов)
     Low/Med/High — трендовые линии пиков
     ЛКМ+drag     — вращение 3D камеры
     Колёсико     — масштабирование
@@ -601,25 +573,6 @@ class CascadeSpectrumViewer:
             self.fig.canvas.draw_idle()
             self.fig.canvas.flush_events()
 
-    def _toggle_click(self, e):
-        if self.is_loading or not self._has_data: return
-        # Проверка для режима архивов
-        if self.use_archives and self.archives:
-            count = len(self.selected_indices)
-            if count < 7:
-                print(f'Переключатель 4/7 неактивен: выбрано {count} архивов (нужно 7)')
-                return
-        self.show_7 = not self.show_7
-        self.toggle_btn.color = '#FF5722' if self.show_7 else '#4CAF50'
-        self.toggle_btn.label.set_text('7 graphs' if self.show_7 else '4 graphs')
-        if self.load_spectra(self.current_sensor, 'HIGH'):
-            self._draw_lines()
-            self._setup_axes()
-            self.fig.suptitle(f'Sensor {self.current_sensor} (HIGH) - {len(self.spectra_data)} records',
-                            fontsize=16, fontweight='bold')
-            self.fig.canvas.draw_idle()
-            self.fig.canvas.flush_events()
-
     def _band_click(self, band_idx):
         if self.is_loading or not self._has_data: return
         self.show_band_lines[band_idx] = not self.show_band_lines[band_idx]
@@ -639,7 +592,7 @@ class CascadeSpectrumViewer:
 
 def main():
     print('='*70)
-    print('MINIMODUL 4-7 v1.1 - Cascade Spectrum Viewer')
+    print('MINIMODUL 4-7 v1.2 - Cascade Spectrum Viewer')
     print('3D визуализация спектров вибрации ВЭУ')
     print('Стандарт: ISO 10816-21:2015 / ГОСТ 10816-21:2021')
     print('='*70)

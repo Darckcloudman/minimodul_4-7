@@ -1,7 +1,7 @@
-@echo off
+﻿@echo off
 chcp 65001 >nul
 echo ============================================
-echo   MINIMODUL 4-7 v1.1 - Cascade Spectrum
+echo   MINIMODUL 4-7 v1.2 - Cascade Spectrum
 echo ============================================
 echo.
 cd /d D:\Coding\minimodul_4-7
