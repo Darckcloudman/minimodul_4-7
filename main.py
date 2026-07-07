@@ -359,10 +359,16 @@ class CascadeSpectrumViewer:
                     date_formatted = dt.strftime('%d.%m.%Y')
                     metrics = parser.get_turbine_metrics()
                     wtg = metrics.get('wtg_id', 'WTG??')
-                    label = f"{date_formatted} ({wtg}) #{record_num}"
+                    # Данные о режиме работы турбины
+                    gen_speed = metrics.get('generator_speed_rpm', 0)
+                    active_power = metrics.get('power_kw', 0)
+                    # Форматирование: дата + турбина + режим + номер записи
+                    label = f"{date_formatted} ({wtg}) {gen_speed}rpm/{active_power}kW #{record_num}"
                     self.archives.append({
                         'label': label, 'wtg': wtg, 'date': date_formatted,
                         'record_num': record_num,
+                        'generator_speed': gen_speed,
+                        'active_power': active_power,
                         'path': fp, 'parsed': parser
                     })
                     print(f'  Parsed: {label}')
@@ -482,7 +488,7 @@ class CascadeSpectrumViewer:
     1. Нажмите «Выбрать архивы» и выберите ZIP-архивы ВЭУ
     2. Архивы распарсятся (извлекаются данные 8 датчиков)
     3. В списке «Архивы» отметьте чек-боксами нужные записи
-       (от 4 до 7 архивов)
+       (от 4 до 7 архивов). Формат: «ДД.ММ.ГГГГ (WTGxx) xxxxrpm/xxxxkW #yyyy»
     4. Нажмите «Обработать» — построится 3D каскад спектров
     5. Кнопками 1-8 переключайте датчики
     6. Кнопками Low/Med/High — трендовые линии по диапазонам
