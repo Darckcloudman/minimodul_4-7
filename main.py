@@ -63,6 +63,7 @@ class CascadeSpectrumViewer:
         self.use_archives = False
         self._in_callback = False
         self._has_data = False
+        self._buttons_created = False
 
     # ─── ЗАГРУЗКА ДАННЫХ ───
 
@@ -149,6 +150,7 @@ class CascadeSpectrumViewer:
         self._setup_empty_axes()
         self._add_buttons()
         self._add_right_panel()
+        self._buttons_created = True
         plt.savefig(Path(__file__).parent / 'cascade_spectrum.png', dpi=150, bbox_inches='tight')
         print('Saved: cascade_spectrum.png')
         plt.show()
@@ -173,21 +175,31 @@ class CascadeSpectrumViewer:
             self.fig.suptitle(title, fontsize=16, fontweight='bold')
             plt.subplots_adjust(top=0.88, right=0.64, left=0.06, bottom=0.05)
             self.ax = self.fig.add_subplot(111, projection='3d')
-            self._add_buttons()
-            self._add_right_panel()
+            if not self._buttons_created:
+                self._add_buttons()
+                self._add_right_panel()
+                self._buttons_created = True
+        self.fig.suptitle(title, fontsize=16, fontweight='bold')
         self._draw_lines()
         self._setup_axes()
+        self.fig.canvas.draw_idle()
+        self.fig.canvas.flush_events()
         plt.savefig(Path(__file__).parent / 'cascade_spectrum.png', dpi=150, bbox_inches='tight')
         print('Saved: cascade_spectrum.png')
 
     def _draw_lines(self):
         colors = {'A': '#2E7D32', 'B': '#F9A825', 'C': '#EF6C00', 'D': '#C62828'}
+        # Остановка старых таймеров
+        self._stop_animation()
         # Очистка оси
         self.ax.clear()
         for pt in self.peak_points:
-            pt.remove()
+            try: pt.remove()
+            except: pass
         for bl in self.band_line_objects:
-            if bl: bl.remove()
+            if bl:
+                try: bl.remove()
+                except: pass
         self.lines = []
         self.peak_points = []
         self.band_line_objects = [None, None, None]
@@ -223,6 +235,13 @@ class CascadeSpectrumViewer:
                                    label=f'{self.band_names[band_idx]} trend')
                 self.band_line_objects[band_idx] = line
         self._start_blink_animation()
+
+    def _stop_animation(self):
+        """Остановить все таймеры анимации."""
+        for timer in self.animation_timers:
+            try: timer.stop()
+            except: pass
+        self.animation_timers = []
 
     def _start_blink_animation(self):
         self.blink_state = True
@@ -454,8 +473,6 @@ class CascadeSpectrumViewer:
             self._has_data = True
             title = f'Sensor {self.current_sensor} (HIGH) - {len(self.spectra_data)} records'
             self.plot_cascade(title)
-            self.fig.canvas.draw_idle()
-            self.fig.canvas.flush_events()
             print(f'Обработано {count} архивов')
         else:
             print('Ошибка загрузки данных!')
@@ -586,6 +603,12 @@ class CascadeSpectrumViewer:
 
     def _toggle_click(self, e):
         if self.is_loading or not self._has_data: return
+        # Проверка для режима архивов
+        if self.use_archives and self.archives:
+            count = len(self.selected_indices)
+            if count < 7:
+                print(f'Переключатель 4/7 неактивен: выбрано {count} архивов (нужно 7)')
+                return
         self.show_7 = not self.show_7
         self.toggle_btn.color = '#FF5722' if self.show_7 else '#4CAF50'
         self.toggle_btn.label.set_text('7 graphs' if self.show_7 else '4 graphs')
