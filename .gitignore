@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.pyo
+cascade_spectrum.png
+.env
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
