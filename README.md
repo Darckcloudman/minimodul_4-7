@@ -1,4 +1,4 @@
-# KUBATRON v1.6
+# KUBATRON v1.6.1
 
 **2D/3D Cascade Spectrum Viewer для вибродиагностики ветрогенераторов**
 
@@ -61,6 +61,19 @@ CascadeSpectrumTest.bat
 ```bash
 python main.py
 ```
+
+### Развёртывание на новом рабочем месте
+
+```bash
+git clone https://github.com/Darckcloudman/minimodul_4-7.git
+cd minimodul_4-7
+git checkout v1.6.1
+pip install -r requirements.txt
+CascadeSpectrumTest.bat
+```
+
+BAT-файл использует `%~dp0` (папку самого скрипта), поэтому работает
+из любого каталога — жёстких путей нет.
 
 ---
 
@@ -377,6 +390,7 @@ ModuleNotFoundError: No module named 'tkinter'
 
 | Версия | Дата | Изменения |
 |--------|------|-----------|
+| **v1.6.1** | 2026-12-02 | ✅ Переносимый BAT (`%~dp0`), `.pytest_cache` в `.gitignore`, инструкция развёртывания |
 | **v1.6** | 2026-12-02 | ✅ Легенда внутри графика, широкие поля, единый `_apply_layout()` |
 | **v1.5** | 2026-12-02 | ✅ Ребрендинг KUBATRON, заголовок окна, Bands скрыты в 2D, 29 pytest-тестов |
 | **v1.4** | 2026-12-02 | ✅ Фоновый парсинг, кэш спектров, hover по состоянию, сообщение об отсутствии датчика |

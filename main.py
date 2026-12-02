@@ -1,6 +1,6 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """
-KUBATRON v1.6 - Cascade Spectrum Viewer
+KUBATRON v1.6.1 - Cascade Spectrum Viewer
 2D/3D визуализация спектров вибрации ветрогенераторов
 
 Стандарт: ISO 10816-21:2015 / ГОСТ 10816-21:2021
@@ -29,7 +29,7 @@ from parsers.rd2_parser import RD2Parser, VibrationAnalyzer, MultiSensorRD2Parse
 
 # Название и версия приложения
 APP_NAME = 'KUBATRON'
-APP_VERSION = '1.6'
+APP_VERSION = '1.6.1'
 APP_TITLE = f'{APP_NAME} v{APP_VERSION}'
 
 # Файл настроек пользователя (запоминает последнюю папку выбора архивов)
