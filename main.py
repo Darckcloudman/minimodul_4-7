@@ -1,6 +1,6 @@
 ﻿# -*- coding: utf-8 -*-
 """
-MINIMODUL 4-7 v1.4 - Cascade Spectrum Viewer
+KUBATRON v1.5 - Cascade Spectrum Viewer
 2D/3D визуализация спектров вибрации ветрогенераторов
 
 Стандарт: ISO 10816-21:2015 / ГОСТ 10816-21:2021
@@ -27,8 +27,14 @@ from tkinter import filedialog, scrolledtext
 sys.path.insert(0, str(Path(__file__).parent))
 from parsers.rd2_parser import RD2Parser, VibrationAnalyzer, MultiSensorRD2Parser
 
+# Название и версия приложения
+APP_NAME = 'KUBATRON'
+APP_VERSION = '1.5'
+APP_TITLE = f'{APP_NAME} v{APP_VERSION}'
+
 # Файл настроек пользователя (запоминает последнюю папку выбора архивов)
-SETTINGS_PATH = Path.home() / '.minimodul_4-7_settings.json'
+SETTINGS_PATH = Path.home() / '.kubatron_settings.json'
+LEGACY_SETTINGS_PATH = Path.home() / '.minimodul_4-7_settings.json'
 
 
 class CascadeSpectrumViewer:
@@ -52,6 +58,7 @@ class CascadeSpectrumViewer:
         self.band_names = ['Low', 'Med', 'High']
         self.show_band_lines = [False, False, False]
         self.band_buttons = []
+        self.bands_label = None
         self.show_peaks = [True, True, True]
         self.peak_buttons = []
         self.peak_points_by_band = {0: [], 1: [], 2: []}
@@ -177,10 +184,14 @@ class CascadeSpectrumViewer:
     def plot_empty(self):
         """Показать пустое окно с интерфейсом."""
         self.fig = plt.figure(figsize=(16, 10))
-        self.fig.suptitle('MINIMODUL 4-7 — Выберите архивы для анализа',
+        try:
+            self.fig.canvas.manager.set_window_title(APP_TITLE)
+        except Exception:
+            pass
+        self.fig.suptitle(f'{APP_NAME} — Выберите архивы для анализа',
                           fontsize=14, fontweight='bold', y=0.995)
         left = 0.20 if self.analysis_mode == '2D' else 0.15
-        plt.subplots_adjust(top=0.90, right=0.70, left=left, bottom=0.11)
+        plt.subplots_adjust(top=0.90, right=0.71, left=left, bottom=0.11)
         self.ax = self.fig.add_subplot(111, projection='3d')
         self._setup_empty_axes()
         self._add_buttons()
@@ -225,14 +236,14 @@ class CascadeSpectrumViewer:
                       linespacing=1.6)
         self.ax.grid(False)
         left = 0.20 if self.analysis_mode == '2D' else 0.15
-        self.fig.subplots_adjust(top=0.90, right=0.70, left=left, bottom=0.11)
+        self.fig.subplots_adjust(top=0.90, right=0.71, left=left, bottom=0.11)
 
     def plot_cascade(self, title):
         """Построить каскад спектров (2D или 3D по текущему режиму)."""
         if not self.fig or not self.ax:
             self.fig = plt.figure(figsize=(16, 10))
             left = 0.20 if self.analysis_mode == '2D' else 0.15
-            plt.subplots_adjust(top=0.90, right=0.70, left=left, bottom=0.11)
+            plt.subplots_adjust(top=0.90, right=0.71, left=left, bottom=0.11)
             if self.analysis_mode == '2D':
                 self.ax = self.fig.add_subplot(111)
             else:
@@ -392,7 +403,11 @@ class CascadeSpectrumViewer:
         self._fit_axes_left()
 
     def _fit_axes_left(self):
-        """Сдвинуть график вправо, чтобы он не наезжал на фрейм легенды."""
+        """Сдвинуть график вправо, чтобы он не наезжал на фрейм легенды.
+
+        Зазор минимальный (0.004 ширины фигуры), чтобы рамка графика была
+        как можно шире и начиналась сразу за фреймом «Записи (ISO зоны)».
+        """
         base = 0.20 if self.analysis_mode == '2D' else 0.15
         left = base
         if self.legend is not None:
@@ -401,10 +416,10 @@ class CascadeSpectrumViewer:
                 renderer = self.fig.canvas.get_renderer()
                 bbox = self.legend.get_window_extent(renderer=renderer)
                 fig_w = self.fig.bbox.width
-                left = max(base, bbox.x1 / fig_w + 0.015)
+                left = max(base, bbox.x1 / fig_w + 0.004)
             except Exception:
                 pass
-        self.fig.subplots_adjust(top=0.90, right=0.70, left=left, bottom=0.11)
+        self.fig.subplots_adjust(top=0.90, right=0.71, left=left, bottom=0.11)
 
     def _make_button(self, rect, label, color, hovercolor, fontsize=9):
         """Создать кнопку с закруглёнными углами."""
@@ -436,7 +451,7 @@ class CascadeSpectrumViewer:
         plt.figtext(0.01, 0.958, 'Sensor:', fontsize=11, fontweight='bold')
 
         # Компактные кнопки диапазонов справа от датчиков
-        plt.figtext(0.30, 0.958, 'Bands:', fontsize=11, fontweight='bold')
+        self.bands_label = plt.figtext(0.30, 0.958, 'Bands:', fontsize=11, fontweight='bold')
         for i, name in enumerate(self.band_names):
             rect = [0.33 + i*0.037, 0.92, 0.032, btn_h]
             col = self.band_colors[i] if self.show_band_lines[i] else '#666666'
@@ -445,6 +460,7 @@ class CascadeSpectrumViewer:
             btn.label.set_weight('bold')
             btn.on_clicked(lambda e, idx=i: self._band_click(idx))
             self.band_buttons.append(btn)
+        self._update_band_visibility()
 
         # Кнопки выделения пиков (маркеров) по диапазонам
         plt.figtext(0.47, 0.958, 'Peaks:', fontsize=11, fontweight='bold')
@@ -513,14 +529,15 @@ class CascadeSpectrumViewer:
 
     def _load_last_dir(self):
         """Папка последнего выбора архивов (или домашняя директория)."""
-        try:
-            if SETTINGS_PATH.exists():
-                data = json.loads(SETTINGS_PATH.read_text(encoding='utf-8'))
-                d = data.get('last_dir', '')
-                if d and Path(d).exists():
-                    return d
-        except Exception:
-            pass
+        for path in (SETTINGS_PATH, LEGACY_SETTINGS_PATH):
+            try:
+                if path.exists():
+                    data = json.loads(path.read_text(encoding='utf-8'))
+                    d = data.get('last_dir', '')
+                    if d and Path(d).exists():
+                        return d
+            except Exception:
+                pass
         return str(Path.home())
 
     def _save_last_dir(self, directory):
@@ -731,6 +748,17 @@ class CascadeSpectrumViewer:
         self.mode_btn.hovercolor = '#8BC34A' if ready else '#8A8A8A'
         self.mode_btn.ax.patch.set_facecolor(col)
 
+    def _update_band_visibility(self):
+        """Bands нужны только в 3D-режиме: в 2D трендов нет."""
+        visible = self.analysis_mode == '3D'
+        if self.bands_label is not None:
+            self.bands_label.set_visible(visible)
+        for btn in self.band_buttons:
+            try:
+                btn.ax.set_visible(visible)
+            except Exception:
+                pass
+
     def _mode_click(self, event):
         """Переключить режим анализа 2D ⇄ 3D."""
         if self.is_loading:
@@ -748,6 +776,7 @@ class CascadeSpectrumViewer:
         self.analysis_mode = target
         self._rebuild_axes(target)
         self._show_empty_state()
+        self._update_band_visibility()
         self._update_process_btn()
         self._update_mode_btn()
         self.fig.canvas.draw_idle()
@@ -767,7 +796,7 @@ class CascadeSpectrumViewer:
         else:
             self.ax = self.fig.add_subplot(111, projection='3d')
             left = 0.15
-        self.fig.subplots_adjust(top=0.90, right=0.70, left=left, bottom=0.11)
+        self.fig.subplots_adjust(top=0.90, right=0.71, left=left, bottom=0.11)
 
     def _show_empty_state(self):
         """Сбросить график и показать инструкцию для текущего режима."""
@@ -787,7 +816,7 @@ class CascadeSpectrumViewer:
         self.peak_points_by_band = {0: [], 1: [], 2: []}
         self.band_line_objects = [None, None, None]
         self._setup_empty_axes()
-        self.fig.suptitle('MINIMODUL 4-7 — Выберите архивы для анализа',
+        self.fig.suptitle(f'{APP_NAME} — Выберите архивы для анализа',
                           fontsize=14, fontweight='bold', y=0.995)
 
     def _clear_archives(self, event):
@@ -849,7 +878,7 @@ class CascadeSpectrumViewer:
     def _show_help(self, event):
         if self.is_loading: return
         win = tk.Tk()
-        win.title('MINIMODUL 4-7 — Справка')
+        win.title(f'{APP_NAME} — Справка')
         win.geometry('750x650')
         win.configure(bg='#2B2B2B')
         text = scrolledtext.ScrolledText(win, wrap=tk.WORD, font=('Consolas', 10),
@@ -860,14 +889,14 @@ class CascadeSpectrumViewer:
         win.mainloop()
 
     def _get_help_text(self):
-        return """══════════════════════════════════════════════════════════
-    MINIMODUL 4-7 — CASCADE SPECTRUM VIEWER v1.4
-    3D визуализация спектров вибрации ВЭУ
+        return f"""══════════════════════════════════════════════════════════
+    {APP_NAME} — CASCADE SPECTRUM VIEWER v{APP_VERSION}
+    2D/3D визуализация спектров вибрации ВЭУ
 ══════════════════════════════════════════════════════════
 
     ОПИСАНИЕ
     --------
-    Модуль для 3D визуализации каскада спектров вибрации
+    Модуль для 2D/3D визуализации спектров вибрации
     ветрогенераторов. Анализирует данные вибродиагностики
     по стандарту ISO 10816-21:2015 / ГОСТ 10816-21:2021.
 
@@ -943,7 +972,7 @@ class CascadeSpectrumViewer:
     УПРАВЛЕНИЕ
     ----------
     1-8          — выбор датчика
-    Bands        — трендовые линии пиков (Low/Med/High)
+    Bands        — трендовые линии пиков (Low/Med/High, режим 3D)
     Peaks        — вкл/выкл маркеры пиков по диапазонам
     2D/3D анализ — переключение режима (1 запись / 4-7 записей)
     Обработать   — построение графика в текущем режиме
@@ -962,7 +991,7 @@ class CascadeSpectrumViewer:
     ПАМЯТЬ ПАПКИ
     ------------
     Диалог «Выбрать архивы» открывается в папке последнего
-    выбора (сохраняется в ~/.minimodul_4-7_settings.json).
+    выбора (сохраняется в ~/.kubatron_settings.json).
 
     ПРОИЗВОДИТЕЛЬНОСТЬ
     ------------------
@@ -1041,6 +1070,7 @@ class CascadeSpectrumViewer:
 
     def _band_click(self, band_idx):
         if self.is_loading or not self._has_data: return
+        if self.analysis_mode == '2D': return
         self.show_band_lines[band_idx] = not self.show_band_lines[band_idx]
         name = self.band_names[band_idx]
         col = self.band_colors[band_idx] if self.show_band_lines[band_idx] else '#666666'
@@ -1076,7 +1106,7 @@ class CascadeSpectrumViewer:
 
 def main():
     print('='*70)
-    print('MINIMODUL 4-7 v1.4 - Cascade Spectrum Viewer')
+    print(f'{APP_TITLE} - Cascade Spectrum Viewer')
     print('2D/3D визуализация спектров вибрации ВЭУ')
     print('Стандарт: ISO 10816-21:2015 / ГОСТ 10816-21:2021')
     print('='*70)
@@ -1089,7 +1119,7 @@ def main():
     print('  Обработать = Построение 2D/3D графика')
     print('  2D/3D анализ = Переключение режима')
     print('  1-8 = Выбор датчика (после обработки)')
-    print('  Low/Med/High = Трендовые линии')
+    print('  Low/Med/High = Трендовые линии (режим 3D)')
     print('  ? = Справка')
 
 
