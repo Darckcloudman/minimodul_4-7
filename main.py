@@ -1,6 +1,6 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """
-MINIMODUL 4-7 v1.2 - Cascade Spectrum Viewer
+MINIMODUL 4-7 v1.3 - Cascade Spectrum Viewer
 3D визуализация спектров вибрации ветрогенераторов
 
 Стандарт: ISO 10816-21:2015 / ГОСТ 10816-21:2021
@@ -11,6 +11,7 @@ MINIMODUL 4-7 v1.2 - Cascade Spectrum Viewer
 
 import matplotlib; matplotlib.use('TkAgg')
 import sys
+import json
 from pathlib import Path
 from datetime import datetime
 import numpy as np
@@ -24,6 +25,9 @@ from tkinter import filedialog, scrolledtext
 
 sys.path.insert(0, str(Path(__file__).parent))
 from parsers.rd2_parser import RD2Parser, VibrationAnalyzer, MultiSensorRD2Parser
+
+# Файл настроек пользователя (запоминает последнюю папку выбора архивов)
+SETTINGS_PATH = Path.home() / '.minimodul_4-7_settings.json'
 
 
 class CascadeSpectrumViewer:
@@ -47,6 +51,10 @@ class CascadeSpectrumViewer:
         self.band_names = ['Low', 'Med', 'High']
         self.show_band_lines = [False, False, False]
         self.band_buttons = []
+        self.show_peaks = [True, True, True]
+        self.peak_buttons = []
+        self.peak_points_by_band = {0: [], 1: [], 2: []}
+        self.record_times = {}
         self.animation_timers = []
         self.legend = None
 
@@ -58,11 +66,15 @@ class CascadeSpectrumViewer:
         self.select_btn = None
         self.clear_btn = None
         self.process_btn = None
+        self.mode_btn = None
         self.help_btn = None
         self.use_archives = False
         self._in_callback = False
         self._has_data = False
         self._buttons_created = False
+        self.empty_text = None
+        # Режим анализа: '2D' (1 запись) или '3D' (4-7 записей)
+        self.analysis_mode = '3D'
 
     # ─── ЗАГРУЗКА ДАННЫХ ───
 
@@ -102,7 +114,11 @@ class CascadeSpectrumViewer:
                 if len(values) > 0:
                     freq, amp = self.analyzer.calculate_spectrum(values, fs)
                     if len(freq) > 0 and len(amp) > 0:
-                        self.spectra_data[dt.strftime('%d.%m.%Y')] = list(zip(freq, amp))
+                        label = dt.strftime('%d.%m.%Y')
+                        self.spectra_data[label] = list(zip(freq, amp))
+                        t = self._extract_time_str(res['metadata'].get('record_datetime'))
+                        if t:
+                            self.record_times[label] = t
             except Exception as e:
                 print(f'  Error loading {date_str}: {e}')
         self.is_loading = False
@@ -131,6 +147,9 @@ class CascadeSpectrumViewer:
                 if len(freq) > 0 and len(amp) > 0:
                     label = arch['label']
                     self.spectra_data[label] = list(zip(freq, amp))
+                    t = arch.get('time', '')
+                    if t:
+                        self.record_times[label] = t
                     print(f'  OK: {label}')
             except Exception as e:
                 print(f'  Error: {e}')
@@ -142,8 +161,10 @@ class CascadeSpectrumViewer:
     def plot_empty(self):
         """Показать пустое окно с интерфейсом."""
         self.fig = plt.figure(figsize=(16, 10))
-        self.fig.suptitle('MINIMODUL 4-7 — Выберите архивы для анализа', fontsize=16, fontweight='bold')
-        plt.subplots_adjust(top=0.88, right=0.70, left=0.15, bottom=0.05)
+        self.fig.suptitle('MINIMODUL 4-7 — Выберите архивы для анализа',
+                          fontsize=14, fontweight='bold', y=0.995)
+        left = 0.20 if self.analysis_mode == '2D' else 0.15
+        plt.subplots_adjust(top=0.90, right=0.70, left=left, bottom=0.11)
         self.ax = self.fig.add_subplot(111, projection='3d')
         self._setup_empty_axes()
         self._add_buttons()
@@ -153,30 +174,59 @@ class CascadeSpectrumViewer:
         print('Saved: cascade_spectrum.png')
         plt.show()
 
+    def _remove_empty_text(self):
+        """Убрать инструкцию пустого окна с графика."""
+        if self.empty_text is not None:
+            try:
+                self.empty_text.remove()
+            except Exception:
+                pass
+            self.empty_text = None
+
     def _setup_empty_axes(self):
-        """Настройка пустых осей."""
+        """Настройка пустых осей (2D или 3D по текущему режиму)."""
+        self._remove_empty_text()
         self.ax.set_xlabel('Frequency (Hz)', fontsize=12, fontweight='bold', labelpad=15)
-        self.ax.set_ylabel('Records (by date)', fontsize=12, fontweight='bold', labelpad=27)
-        self.ax.set_zlabel('Amplitude', fontsize=12, fontweight='bold', labelpad=15)
-        self.ax.set_xticks([])
-        self.ax.set_yticks([])
-        self.ax.set_zticks([])
-        self.ax.view_init(elev=25, azim=-60)
-        self.ax.text(0, 0, 0, 'Нет данных\n\n1. Нажмите «Выбрать архивы»\n2. Отметьте 4-7 записей\n3. Нажмите «Обработать»',
-                    fontsize=11, ha='center', va='center', color='#666')
+        if self.analysis_mode == '2D':
+            self.ax.set_ylabel('Amplitude', fontsize=12, fontweight='bold', labelpad=15)
+            self.ax.set_xticks([])
+            self.ax.set_yticks([])
+        else:
+            self.ax.set_ylabel('Records (by date)', fontsize=12, fontweight='bold', labelpad=30)
+            self.ax.set_zlabel('Amplitude', fontsize=12, fontweight='bold', labelpad=15)
+            self.ax.set_xticks([])
+            self.ax.set_yticks([])
+            self.ax.set_zticks([])
+            self.ax.view_init(elev=25, azim=-60)
+        # Инструкция поверх figure — не перекрывается плоскостью 3D
+        need = '1 запись' if self.analysis_mode == '2D' else '4-7 записей'
+        self.empty_text = self.fig.text(0.42, 0.55,
+                      'Нет данных\n\n'
+                      '1. Нажмите «Выбрать архивы»\n'
+                      f'2. Отметьте {need}\n'
+                      '3. Нажмите «Обработать»',
+                      fontsize=12, ha='center', va='center', color='#555',
+                      linespacing=1.6)
         self.ax.grid(False)
+        left = 0.20 if self.analysis_mode == '2D' else 0.15
+        self.fig.subplots_adjust(top=0.90, right=0.70, left=left, bottom=0.11)
 
     def plot_cascade(self, title):
-        """Построить 3D каскад спектров."""
+        """Построить каскад спектров (2D или 3D по текущему режиму)."""
         if not self.fig or not self.ax:
             self.fig = plt.figure(figsize=(16, 10))
-            plt.subplots_adjust(top=0.88, right=0.70, left=0.15, bottom=0.05)
-            self.ax = self.fig.add_subplot(111, projection='3d')
+            left = 0.20 if self.analysis_mode == '2D' else 0.15
+            plt.subplots_adjust(top=0.90, right=0.70, left=left, bottom=0.11)
+            if self.analysis_mode == '2D':
+                self.ax = self.fig.add_subplot(111)
+            else:
+                self.ax = self.fig.add_subplot(111, projection='3d')
             if not self._buttons_created:
                 self._add_buttons()
                 self._add_right_panel()
                 self._buttons_created = True
-        self.fig.suptitle(title, fontsize=16, fontweight='bold')
+        self._remove_empty_text()
+        self.fig.suptitle(title, fontsize=14, fontweight='bold', y=0.995)
         self._draw_lines()
         self._setup_axes()
         self.fig.canvas.draw_idle()
@@ -202,16 +252,27 @@ class CascadeSpectrumViewer:
                 except: pass
         self.lines = []
         self.peak_points = []
+        self.peak_points_by_band = {0: [], 1: [], 2: []}
         self.band_line_objects = [None, None, None]
-        dates_sorted = sorted(self.spectra_data.keys())
+        dates_sorted = self._sorted_labels()
         band_peaks = {0: [], 1: [], 2: []}
         for i, date in enumerate(dates_sorted):
             pts = self.spectra_data[date]
             freq = np.array([p[0] for p in pts])
             amp = np.array([p[1] for p in pts])
             zone = self._get_zone(np.max(amp))
-            line, = self.ax.plot(freq, [i]*len(freq), amp, color=colors[zone],
-                               linewidth=1.2, label=f'{date} ({zone})', alpha=0.9)
+            # В легенду добавляем время записи (из метаданных .rd2)
+            t = self.record_times.get(date, '')
+            if t:
+                disp = re.sub(r'^(\d{2}\.\d{2}\.\d{4})', lambda m: f'{m.group(1)} {t}', date)
+            else:
+                disp = date
+            if self.analysis_mode == '2D':
+                line, = self.ax.plot(freq, amp, color=colors[zone],
+                                   linewidth=1.2, label=f'{disp} ({zone})', alpha=0.9)
+            else:
+                line, = self.ax.plot(freq, [i]*len(freq), amp, color=colors[zone],
+                                   linewidth=1.2, label=f'{disp} ({zone})', alpha=0.9)
             self.lines.append(line)
             for band_idx, (f_min, f_max) in enumerate(self.peak_bands):
                 mask = (freq >= f_min) & (freq < f_max)
@@ -221,11 +282,18 @@ class CascadeSpectrumViewer:
                     max_idx = np.argmax(band_amp)
                     peak_f, peak_a = band_freq[max_idx], band_amp[max_idx]
                     band_peaks[band_idx].append((i, peak_f, peak_a))
-                    pt = self.ax.scatter([peak_f], [i], [peak_a],
-                                       color=self.band_colors[band_idx], s=10, depthshade=True, zorder=10)
+                    if self.analysis_mode == '2D':
+                        pt = self.ax.scatter([peak_f], [peak_a],
+                                           color=self.band_colors[band_idx], s=14, zorder=10)
+                    else:
+                        pt = self.ax.scatter([peak_f], [i], [peak_a],
+                                           color=self.band_colors[band_idx], s=10, depthshade=True, zorder=10)
+                    pt.set_visible(self.show_peaks[band_idx])
                     self.peak_points.append(pt)
+                    self.peak_points_by_band[band_idx].append(pt)
         for band_idx in range(3):
-            if self.show_band_lines[band_idx] and len(band_peaks[band_idx]) > 1:
+            if (self.analysis_mode == '3D' and self.show_band_lines[band_idx]
+                    and len(band_peaks[band_idx]) > 1):
                 peaks = band_peaks[band_idx]
                 ys = [p[0] for p in peaks]
                 freqs = [p[1] for p in peaks]
@@ -247,8 +315,10 @@ class CascadeSpectrumViewer:
         self.blink_state = True
         def toggle_blink():
             self.blink_state = not self.blink_state
-            for pt in self.peak_points:
-                pt.set_visible(self.blink_state)
+            for band_idx, pts in self.peak_points_by_band.items():
+                vis = self.blink_state and self.show_peaks[band_idx]
+                for pt in pts:
+                    pt.set_visible(vis)
             self.fig.canvas.draw_idle()
             self.fig.canvas.flush_events()
             return 500
@@ -257,25 +327,43 @@ class CascadeSpectrumViewer:
         timer.start()
         self.animation_timers.append(timer)
 
+    def _sorted_labels(self):
+        """Хронологический порядок записей: дата → время → номер записи."""
+        def key(lbl):
+            m = re.match(r'^(\d{2})\.(\d{2})\.(\d{4})', lbl)
+            date_key = (m.group(3), m.group(2), m.group(1)) if m else ('', '', '')
+            t = self.record_times.get(lbl, '')
+            rec = re.search(r'#(\d+)', lbl)
+            rec_key = int(rec.group(1)) if rec else 0
+            return (date_key, t, rec_key)
+        return sorted(self.spectra_data.keys(), key=key)
+
     def _setup_axes(self):
-        dates = sorted(self.spectra_data.keys())
-        short_labels = []
-        for d in dates:
-            m = re.match(r'(\d{2}\.\d{2}\.\d{4}) \((WTG\d+)\)', d)
-            if m:
-                date_str, wtg = m.group(1), m.group(2)
-                rec_m = re.search(r'#(\d+)', d)
-                rec_num = f"#{rec_m.group(1)}" if rec_m else ""
-                short_labels.append(f"{date_str} ({wtg}) {rec_num}")
-            else:
-                short_labels.append(d[:16] if len(d) > 16 else d)
+        dates = self._sorted_labels()
         self.ax.set_xlabel('Frequency (Hz)', fontsize=12, fontweight='bold', labelpad=15)
-        self.ax.set_ylabel('Records (by date)', fontsize=12, fontweight='bold', labelpad=27)
-        self.ax.set_zlabel('Amplitude', fontsize=12, fontweight='bold', labelpad=15)
-        self.ax.set_yticks(range(len(dates)))
-        self.ax.set_yticklabels(short_labels, fontsize=8)
-        self.ax.view_init(elev=25, azim=-60)
-        self.ax.grid(True, alpha=0.3)
+        if self.analysis_mode == '2D':
+            self.ax.set_ylabel('Amplitude', fontsize=12, fontweight='bold', labelpad=15)
+            self.ax.grid(True, alpha=0.3)
+        else:
+            short_labels = []
+            for d in dates:
+                m = re.match(r'(\d{2}\.\d{2}\.\d{4}) \((WTG\d+)\)', d)
+                if m:
+                    date_str, wtg = m.group(1), m.group(2)
+                    rec_m = re.search(r'#(\d+)', d)
+                    rec_num = f"#{rec_m.group(1)}" if rec_m else ""
+                    time_str = self.record_times.get(d, '')
+                    time_hm = time_str[:5] if time_str else ''
+                    first = f'{date_str}, {time_hm}' if time_hm else date_str
+                    short_labels.append(f'{first}\n{wtg}\n{rec_num}')
+                else:
+                    short_labels.append(d[:16] if len(d) > 16 else d)
+            self.ax.set_ylabel('Records (by date)', fontsize=12, fontweight='bold', labelpad=30)
+            self.ax.set_zlabel('Amplitude', fontsize=12, fontweight='bold', labelpad=15)
+            self.ax.set_yticks(range(len(dates)))
+            self.ax.set_yticklabels(short_labels, fontsize=7)
+            self.ax.view_init(elev=25, azim=-60)
+            self.ax.grid(True, alpha=0.3)
         # Легенда слева
         handles, labels = self.ax.get_legend_handles_labels()
         if handles:
@@ -284,6 +372,22 @@ class CascadeSpectrumViewer:
                                           fontsize=7, frameon=True,
                                           facecolor='#F5F5F5', edgecolor='#CCC',
                                           title='Записи (ISO зоны)')
+        self._fit_axes_left()
+
+    def _fit_axes_left(self):
+        """Сдвинуть график вправо, чтобы он не наезжал на фрейм легенды."""
+        base = 0.20 if self.analysis_mode == '2D' else 0.15
+        left = base
+        if self.legend is not None:
+            try:
+                self.fig.canvas.draw()
+                renderer = self.fig.canvas.get_renderer()
+                bbox = self.legend.get_window_extent(renderer=renderer)
+                fig_w = self.fig.bbox.width
+                left = max(base, bbox.x1 / fig_w + 0.015)
+            except Exception:
+                pass
+        self.fig.subplots_adjust(top=0.90, right=0.70, left=left, bottom=0.11)
 
     def _make_button(self, rect, label, color, hovercolor, fontsize=9):
         """Создать кнопку с закруглёнными углами."""
@@ -312,10 +416,10 @@ class CascadeSpectrumViewer:
             btn.label.set_weight('bold')
             btn.on_clicked(lambda e, s=sid: self._sensor_click(s))
             self.buttons.append(btn)
-        plt.figtext(0.01, 0.965, 'Sensor:', fontsize=11, fontweight='bold')
+        plt.figtext(0.01, 0.958, 'Sensor:', fontsize=11, fontweight='bold')
 
         # Компактные кнопки диапазонов справа от датчиков
-        plt.figtext(0.30, 0.965, 'Bands:', fontsize=11, fontweight='bold')
+        plt.figtext(0.30, 0.958, 'Bands:', fontsize=11, fontweight='bold')
         for i, name in enumerate(self.band_names):
             rect = [0.33 + i*0.037, 0.92, 0.032, btn_h]
             col = self.band_colors[i] if self.show_band_lines[i] else '#666666'
@@ -324,6 +428,17 @@ class CascadeSpectrumViewer:
             btn.label.set_weight('bold')
             btn.on_clicked(lambda e, idx=i: self._band_click(idx))
             self.band_buttons.append(btn)
+
+        # Кнопки выделения пиков (маркеров) по диапазонам
+        plt.figtext(0.47, 0.958, 'Peaks:', fontsize=11, fontweight='bold')
+        for i, name in enumerate(self.band_names):
+            rect = [0.50 + i*0.037, 0.92, 0.032, btn_h]
+            col = '#FF9800' if self.show_peaks[i] else '#666666'
+            btn = self._make_button(rect, name, col, '#FFB74D', fontsize=8)
+            btn.label.set_color('white')
+            btn.label.set_weight('bold')
+            btn.on_clicked(lambda e, idx=i: self._peak_click(idx))
+            self.peak_buttons.append(btn)
 
     # ─── ПРАВАЯ ПАНЕЛЬ ───
 
@@ -334,14 +449,20 @@ class CascadeSpectrumViewer:
         self.select_btn.label.set_weight('bold')
         self.select_btn.on_clicked(self._select_archives)
 
-        self.clear_btn = self._make_button([0.72, 0.86, 0.26, 0.03], 'Очистить список', '#F44336', '#EF9A9A', fontsize=9)
+        # Переключение режима анализа: 2D (1 запись) / 3D (4-7 записей)
+        self.mode_btn = self._make_button([0.72, 0.86, 0.26, 0.03], '2D анализ (0/1)', '#666666', '#8BC34A', fontsize=9)
+        self.mode_btn.label.set_color('white')
+        self.mode_btn.label.set_weight('bold')
+        self.mode_btn.on_clicked(self._mode_click)
+
+        self.clear_btn = self._make_button([0.72, 0.82, 0.26, 0.03], 'Очистить список', '#F44336', '#EF9A9A', fontsize=9)
         self.clear_btn.label.set_color('white')
         self.clear_btn.label.set_weight('bold')
         self.clear_btn.on_clicked(self._clear_archives)
 
-        plt.figtext(0.72, 0.83, 'Архивы:', fontsize=11, fontweight='bold')
+        plt.figtext(0.72, 0.79, 'Архивы:', fontsize=11, fontweight='bold')
 
-        self.check_axes = plt.axes([0.72, 0.40, 0.26, 0.41])
+        self.check_axes = plt.axes([0.72, 0.36, 0.26, 0.41])
         self.check_axes.set_facecolor('#F5F5F5')
         self.check_axes.set_xticks([])
         self.check_axes.set_yticks([])
@@ -349,7 +470,7 @@ class CascadeSpectrumViewer:
         self.check_axes.set_ylim(0, 7)
         self.check_axes.set_title('Нет данных', fontsize=9, color='#999')
 
-        self.process_btn = self._make_button([0.72, 0.36, 0.26, 0.03], 'Обработать (0%)', '#666666', '#8BC34A', fontsize=10)
+        self.process_btn = self._make_button([0.72, 0.32, 0.26, 0.03], 'Обработать (0%)', '#666666', '#8BC34A', fontsize=10)
         self.process_btn.label.set_color('white')
         self.process_btn.label.set_weight('bold')
         self.process_btn.on_clicked(self._process_archives)
@@ -361,6 +482,36 @@ class CascadeSpectrumViewer:
 
     # ─── АРХИВЫ ───
 
+    @staticmethod
+    def _extract_time_str(record_datetime):
+        """Извлечь время ЧЧ:ММ:СС из строки метаданных .rd2."""
+        if not record_datetime:
+            return ''
+        m = re.search(r'(\d{2}:\d{2}:\d{2})', str(record_datetime))
+        return m.group(1) if m else ''
+
+    def _load_last_dir(self):
+        """Папка последнего выбора архивов (или домашняя директория)."""
+        try:
+            if SETTINGS_PATH.exists():
+                data = json.loads(SETTINGS_PATH.read_text(encoding='utf-8'))
+                d = data.get('last_dir', '')
+                if d and Path(d).exists():
+                    return d
+        except Exception:
+            pass
+        return str(Path.home())
+
+    def _save_last_dir(self, directory):
+        """Запомнить папку выбора архивов между запусками."""
+        try:
+            SETTINGS_PATH.write_text(
+                json.dumps({'last_dir': str(directory)}, ensure_ascii=False),
+                encoding='utf-8'
+            )
+        except Exception:
+            pass
+
     def _select_archives(self, event):
         if self.is_loading: return
         root = tk.Tk()
@@ -369,14 +520,22 @@ class CascadeSpectrumViewer:
         file_paths = filedialog.askopenfilenames(
             title='Выберите архивы ВЭУ (ZIP)',
             filetypes=[('ZIP архивы', '*.zip'), ('RD2 файлы', '*.rd2'), ('Все файлы', '*.*')],
-            initialdir=str(Path.home())
+            initialdir=self._load_last_dir()
         )
         root.destroy()
         if not file_paths:
             return
+        # Запоминаем папку для следующего выбора
+        self._save_last_dir(Path(file_paths[0]).parent)
         print(f'Selected {len(file_paths)} archives')
+        total = len(file_paths)
+        # Блокируем UI и показываем прогресс парсинга на кнопке
+        self.is_loading = True
+        self.select_btn.label.set_text('Выбрать архивы (0%)')
+        self.fig.canvas.draw_idle()
+        self.fig.canvas.flush_events()
         self.archives = []
-        for fp in file_paths:
+        for i, fp in enumerate(file_paths, 1):
             try:
                 parser = MultiSensorRD2Parser(fp)
                 if parser.parse():
@@ -394,21 +553,37 @@ class CascadeSpectrumViewer:
                     wtg = metrics.get('wtg_id', 'WTG??')
                     gen_speed = metrics.get('generator_speed_rpm', 0)
                     active_power = metrics.get('power_kw', 0)
+                    time_str = self._extract_time_str(metrics.get('record_datetime'))
                     label = f"{date_formatted} ({wtg}) {int(gen_speed)}rpm/{int(active_power)}kW #{record_num}"
                     self.archives.append({
                         'label': label, 'wtg': wtg, 'date': date_formatted,
+                        'time': time_str,
                         'record_num': record_num,
                         'generator_speed': gen_speed,
                         'active_power': active_power,
                         'path': fp, 'parsed': parser
                     })
-                    print(f'  Parsed: {label}')
+                    print(f'  Parsed: {label} ({time_str})')
             except Exception as e:
                 print(f'  Error parsing {fp}: {e}')
+            # Обновляем процент на кнопке после каждого архива
+            pct = int(i / total * 100)
+            self.select_btn.label.set_text(f'Выбрать архивы ({pct}%)')
+            self.fig.canvas.draw_idle()
+            self.fig.canvas.flush_events()
+        self.select_btn.label.set_text('Выбрать архивы')
+        self.is_loading = False
         self._update_checkboxes()
 
     def _update_checkboxes(self):
         if self.check_buttons is not None:
+            # Отписываем старый виджет от draw_event, иначе он падает
+            # при повторном выборе архивов (ссылки на удалённые artists)
+            try:
+                self.check_buttons.disconnect_events()
+            except Exception:
+                pass
+            self.check_buttons = None
             self.check_axes.clear()
         self.check_axes.set_facecolor('#F5F5F5')
         self.check_axes.set_xticks([])
@@ -417,6 +592,8 @@ class CascadeSpectrumViewer:
         self.check_axes.set_ylim(0, max(7, len(self.archives)))
         if not self.archives:
             self.check_axes.set_title('Нет данных', fontsize=9, color='#999')
+            self._update_process_btn()
+            self._update_mode_btn()
             self.fig.canvas.draw_idle()
             return
         labels = [a['label'] for a in self.archives]
@@ -427,6 +604,7 @@ class CascadeSpectrumViewer:
             label.set_fontsize(7)
         self.selected_indices = set()
         self._update_process_btn()
+        self._update_mode_btn()
         self.fig.canvas.draw_idle()
 
     def _on_checkbox_change(self, label):
@@ -438,37 +616,121 @@ class CascadeSpectrumViewer:
             if a['label'] == label:
                 idx = i
                 break
+        max_sel = 1 if self.analysis_mode == '2D' else 7
         if idx is not None:
             if idx in self.selected_indices:
                 self.selected_indices.discard(idx)
             else:
-                if len(self.selected_indices) >= 7:
+                if len(self.selected_indices) >= max_sel:
                     self.check_buttons.set_active(idx)
-                    print('Максимум 7 архивов!')
+                    print(f'Максимум {max_sel} архивов!')
                 else:
                     self.selected_indices.add(idx)
         count = len(self.selected_indices)
         print(f'Выбрано: {count} архивов')
         self._update_process_btn()
+        self._update_mode_btn()
         self.fig.canvas.draw_idle()
         self._in_callback = False
 
     def _update_process_btn(self):
         count = len(self.selected_indices)
-        pct = min(int(count / 4 * 100), 100)
-        if count < 4:
-            self.process_btn.color = '#666666'
-            self.process_btn.label.set_text(f'Обработать ({pct}%)')
+        if self.analysis_mode == '2D':
+            pct = 100 if count == 1 else 0
+            ready = count == 1
         else:
+            pct = min(int(count / 4 * 100), 100)
+            ready = 4 <= count <= 7
+        if ready:
             self.process_btn.color = '#4CAF50'
             self.process_btn.label.set_text(f'Обработать ({pct}% ✓)')
+        else:
+            self.process_btn.color = '#666666'
+            self.process_btn.label.set_text(f'Обработать ({pct}%)')
         # Обновляем цвет фона кнопки
         self.process_btn.ax.patch.set_facecolor(self.process_btn.color)
+
+    def _update_mode_btn(self):
+        """Обновить надпись и цвет кнопки переключения 2D/3D режима."""
+        if self.mode_btn is None:
+            return
+        count = len(self.selected_indices)
+        if self.analysis_mode == '3D':
+            # Кнопка предлагает перейти в 2D (нужна ровно 1 запись)
+            self.mode_btn.label.set_text(f'2D анализ ({count}/1)')
+            ready = count == 1
+        else:
+            # Кнопка предлагает перейти в 3D (нужно 4-7 записей)
+            self.mode_btn.label.set_text(f'3D анализ ({count}/7)')
+            ready = 4 <= count <= 7
+        col = '#4CAF50' if ready else '#666666'
+        self.mode_btn.color = col
+        self.mode_btn.ax.patch.set_facecolor(col)
+
+    def _mode_click(self, event):
+        """Переключить режим анализа 2D ⇄ 3D."""
+        if self.is_loading:
+            return
+        count = len(self.selected_indices)
+        if self.analysis_mode == '3D':
+            if count != 1:
+                print(f'Для 2D анализа выберите ровно 1 архив (выбрано: {count})')
+                return
+            target = '2D'
+        else:
+            # Из 2D в 3D переключаемся всегда: в 2D-режиме список
+            # ограничен одной записью, иначе выйти из режима невозможно.
+            target = '3D'
+        self.analysis_mode = target
+        self._rebuild_axes(target)
+        self._show_empty_state()
+        self._update_process_btn()
+        self._update_mode_btn()
+        self.fig.canvas.draw_idle()
+        self.fig.canvas.flush_events()
+        print(f'Режим анализа: {target}')
+
+    def _rebuild_axes(self, mode):
+        """Пересоздать область графика под 2D или 3D."""
+        if self.ax is not None:
+            try:
+                self.ax.remove()
+            except Exception:
+                pass
+        if mode == '2D':
+            self.ax = self.fig.add_subplot(111)
+            left = 0.20
+        else:
+            self.ax = self.fig.add_subplot(111, projection='3d')
+            left = 0.15
+        self.fig.subplots_adjust(top=0.90, right=0.70, left=left, bottom=0.11)
+
+    def _show_empty_state(self):
+        """Сбросить график и показать инструкцию для текущего режима."""
+        self._stop_animation()
+        if self.legend:
+            try:
+                self.legend.remove()
+            except Exception:
+                pass
+            self.legend = None
+        self.ax.clear()
+        self.spectra_data = {}
+        self.record_times = {}
+        self._has_data = False
+        self.lines = []
+        self.peak_points = []
+        self.peak_points_by_band = {0: [], 1: [], 2: []}
+        self.band_line_objects = [None, None, None]
+        self._setup_empty_axes()
+        self.fig.suptitle('MINIMODUL 4-7 — Выберите архивы для анализа',
+                          fontsize=14, fontweight='bold', y=0.995)
 
     def _clear_archives(self, event):
         if self.is_loading: return
         self.archives = []
         self.selected_indices = set()
+        self.record_times = {}
         self.use_archives = False
         self._has_data = False
         self._update_checkboxes()
@@ -476,12 +738,17 @@ class CascadeSpectrumViewer:
 
     def _process_archives(self, event):
         count = len(self.selected_indices)
-        if count < 4:
-            print(f'Нужно минимум 4 архива (выбрано: {count})')
-            return
-        if count > 7:
-            print(f'Максимум 7 архивов (выбрано: {count})')
-            return
+        if self.analysis_mode == '2D':
+            if count != 1:
+                print(f'Для 2D анализа нужен ровно 1 архив (выбрано: {count})')
+                return
+        else:
+            if count < 4:
+                print(f'Нужно минимум 4 архива (выбрано: {count})')
+                return
+            if count > 7:
+                print(f'Максимум 7 архивов (выбрано: {count})')
+                return
         # Блокировка UI
         self.is_loading = True
         self.process_btn.label.set_text('Обработка...')
@@ -494,7 +761,11 @@ class CascadeSpectrumViewer:
         print(f'Processing {count} archives...')
         if self.load_spectra(self.current_sensor, 'HIGH'):
             self._has_data = True
-            title = f'Sensor {self.current_sensor} (HIGH) - {len(self.spectra_data)} records'
+            n = len(self.spectra_data)
+            if self.analysis_mode == '2D':
+                title = f'Sensor {self.current_sensor} (HIGH) - 2D, {n} record'
+            else:
+                title = f'Sensor {self.current_sensor} (HIGH) - {n} records'
             self.plot_cascade(title)
             print(f'Обработано {count} архивов')
         else:
@@ -523,7 +794,7 @@ class CascadeSpectrumViewer:
 
     def _get_help_text(self):
         return """══════════════════════════════════════════════════════════
-    MINIMODUL 4-7 — CASCADE SPECTRUM VIEWER v1.2
+    MINIMODUL 4-7 — CASCADE SPECTRUM VIEWER v1.3
     3D визуализация спектров вибрации ВЭУ
 ══════════════════════════════════════════════════════════
 
@@ -537,11 +808,15 @@ class CascadeSpectrumViewer:
     ---------------
     1. Нажмите «Выбрать архивы» и выберите ZIP-архивы ВЭУ
     2. Архивы распарсятся (извлекаются данные 8 датчиков)
-    3. В списке «Архивы» отметьте чек-боксами нужные записи
-       (от 4 до 7 архивов). Формат: «ДД.ММ.ГГГГ (WTGxx) xxxxrpm/xxxxkW #yyyy»
-    4. Нажмите «Обработать» — построится 3D каскад спектров
-    5. Кнопками 1-8 переключайте датчики
-    6. Кнопками Low/Med/High — трендовые линии по диапазонам
+    3. В списке «Архивы» отметьте чек-боксами нужные записи:
+       - 1 запись для 2D анализа;
+       - от 4 до 7 записей для 3D анализа.
+       Формат: «ДД.ММ.ГГГГ (WTGxx) xxxxrpm/xxxxkW #yyyy»
+    4. Кнопка «2D анализ (N/1)» / «3D анализ (N/7)» переключает
+       режим; она подсвечивается зелёным, когда условие выполнено
+    5. Нажмите «Обработать» — построится 2D или 3D график
+    6. Кнопками 1-8 переключайте датчики
+    7. Кнопками Low/Med/High — трендовые линии по диапазонам
 
     АЛГОРИТМЫ АНАЛИЗА
     -----------------
@@ -601,9 +876,23 @@ class CascadeSpectrumViewer:
     УПРАВЛЕНИЕ
     ----------
     1-8          — выбор датчика
-    Low/Med/High — трендовые линии пиков
-    ЛКМ+drag     — вращение 3D камеры
+    Bands        — трендовые линии пиков (Low/Med/High)
+    Peaks        — вкл/выкл маркеры пиков по диапазонам
+    2D/3D анализ — переключение режима (1 запись / 4-7 записей)
+    Обработать   — построение графика в текущем режиме
+    ЛКМ+drag     — вращение 3D камеры (только режим 3D)
     Колёсико     — масштабирование
+
+    ЛЕГЕНДА
+    -------
+    «Записи (ISO зоны)» — слева под кнопками Sensor.
+    Формат: дата, время записи, WTG, режим, № записи, зона.
+    Время записи берётся из метаданных .rd2 (поле record_datetime).
+
+    ПАМЯТЬ ПАПКИ
+    ------------
+    Диалог «Выбрать архивы» открывается в папке последнего
+    выбора (сохраняется в ~/.minimodul_4-7_settings.json).
 
     АВТОРЫ
     ------
@@ -625,8 +914,12 @@ class CascadeSpectrumViewer:
         if self.load_spectra(sid, 'HIGH'):
             self._draw_lines()
             self._setup_axes()
-            self.fig.suptitle(f'Sensor {sid} (HIGH) - {len(self.spectra_data)} records',
-                            fontsize=16, fontweight='bold')
+            n = len(self.spectra_data)
+            if self.analysis_mode == '2D':
+                title = f'Sensor {sid} (HIGH) - 2D, {n} record'
+            else:
+                title = f'Sensor {sid} (HIGH) - {n} records'
+            self.fig.suptitle(title, fontsize=14, fontweight='bold', y=0.995)
             self.fig.canvas.draw_idle()
             self.fig.canvas.flush_events()
 
@@ -643,6 +936,23 @@ class CascadeSpectrumViewer:
         self.fig.canvas.draw_idle()
         self.fig.canvas.flush_events()
 
+    def _peak_click(self, band_idx):
+        """Вкл/выкл маркеры пиков выбранного диапазона."""
+        if self.is_loading or not self._has_data: return
+        self.show_peaks[band_idx] = not self.show_peaks[band_idx]
+        name = self.band_names[band_idx]
+        col = '#FF9800' if self.show_peaks[band_idx] else '#666666'
+        self.peak_buttons[band_idx].color = col
+        self.peak_buttons[band_idx].ax.patch.set_facecolor(col)
+        for pt in self.peak_points_by_band[band_idx]:
+            try:
+                pt.set_visible(self.show_peaks[band_idx] and self.blink_state)
+            except Exception:
+                pass
+        print(f'Peaks {name}: {"ON" if self.show_peaks[band_idx] else "OFF"}')
+        self.fig.canvas.draw_idle()
+        self.fig.canvas.flush_events()
+
     def _get_zone(self, v):
         v = v * 10
         return 'A' if v < 2.3 else 'B' if v < 4.5 else 'C' if v < 7.8 else 'D'
@@ -650,7 +960,7 @@ class CascadeSpectrumViewer:
 
 def main():
     print('='*70)
-    print('MINIMODUL 4-7 v1.2 - Cascade Spectrum Viewer')
+    print('MINIMODUL 4-7 v1.3 - Cascade Spectrum Viewer')
     print('3D визуализация спектров вибрации ВЭУ')
     print('Стандарт: ISO 10816-21:2015 / ГОСТ 10816-21:2021')
     print('='*70)
@@ -660,7 +970,8 @@ def main():
     print('Window closed')
     print('\nControls:')
     print('  Выбрать архивы = Загрузка ZIP')
-    print('  Обработать = Построение 3D графика')
+    print('  Обработать = Построение 2D/3D графика')
+    print('  2D/3D анализ = Переключение режима')
     print('  1-8 = Выбор датчика (после обработки)')
     print('  Low/Med/High = Трендовые линии')
     print('  ? = Справка')
