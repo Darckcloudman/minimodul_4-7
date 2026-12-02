@@ -1,7 +1,7 @@
 ﻿# -*- coding: utf-8 -*-
 """
-MINIMODUL 4-7 v1.3 - Cascade Spectrum Viewer
-3D визуализация спектров вибрации ветрогенераторов
+MINIMODUL 4-7 v1.4 - Cascade Spectrum Viewer
+2D/3D визуализация спектров вибрации ветрогенераторов
 
 Стандарт: ISO 10816-21:2015 / ГОСТ 10816-21:2021
 Данные: файлы .rd2 (SMP12C), ZIP-архивы
@@ -12,6 +12,7 @@ MINIMODUL 4-7 v1.3 - Cascade Spectrum Viewer
 import matplotlib; matplotlib.use('TkAgg')
 import sys
 import json
+import threading
 from pathlib import Path
 from datetime import datetime
 import numpy as np
@@ -75,6 +76,14 @@ class CascadeSpectrumViewer:
         self.empty_text = None
         # Режим анализа: '2D' (1 запись) или '3D' (4-7 записей)
         self.analysis_mode = '3D'
+        # Кэш спектров: (label, sensor_id, filter_type) -> [(freq, amp), ...]
+        self.spectrum_cache = {}
+        # Фоновый парсинг архивов
+        self._parse_timer = None
+        self._parse_total = 0
+        self._parse_done = 0
+        self._parse_results = []
+        self._parse_finished = False
 
     # ─── ЗАГРУЗКА ДАННЫХ ───
 
@@ -131,26 +140,33 @@ class CascadeSpectrumViewer:
         print(f'Loading {len(selected)} archives for sensor {sensor_id}, {filter_type}')
         for arch in selected:
             try:
-                sd = arch['parsed'].get_sensor_data(sensor_id)
-                if not sd: continue
-                if filter_type == 'HIGH':
-                    values = sd.get('high_freq')
-                    fs = sd.get('high_freq_fs', 25600)
-                elif filter_type == 'LOW':
-                    values = sd.get('velocity')
-                    fs = sd.get('velocity_fs', 25600)
+                label = arch['label']
+                cache_key = (label, sensor_id, filter_type)
+                points = self.spectrum_cache.get(cache_key)
+                if points is not None:
+                    print(f'  Cache: {label}')
                 else:
-                    values = sd.get('acceleration')
-                    fs = sd.get('acceleration_fs', 25600)
-                if values is None or len(values) == 0: continue
-                freq, amp = self.analyzer.calculate_spectrum(values, fs)
-                if len(freq) > 0 and len(amp) > 0:
-                    label = arch['label']
-                    self.spectra_data[label] = list(zip(freq, amp))
-                    t = arch.get('time', '')
-                    if t:
-                        self.record_times[label] = t
+                    sd = arch['parsed'].get_sensor_data(sensor_id)
+                    if not sd: continue
+                    if filter_type == 'HIGH':
+                        values = sd.get('high_freq')
+                        fs = sd.get('high_freq_fs', 25600)
+                    elif filter_type == 'LOW':
+                        values = sd.get('velocity')
+                        fs = sd.get('velocity_fs', 25600)
+                    else:
+                        values = sd.get('acceleration')
+                        fs = sd.get('acceleration_fs', 25600)
+                    if values is None or len(values) == 0: continue
+                    freq, amp = self.analyzer.calculate_spectrum(values, fs)
+                    if len(freq) == 0 or len(amp) == 0: continue
+                    points = list(zip(freq, amp))
+                    self.spectrum_cache[cache_key] = points
                     print(f'  OK: {label}')
+                self.spectra_data[label] = points
+                t = arch.get('time', '')
+                if t:
+                    self.record_times[label] = t
             except Exception as e:
                 print(f'  Error: {e}')
         self.is_loading = False
@@ -237,6 +253,7 @@ class CascadeSpectrumViewer:
     def _draw_lines(self):
         colors = {'A': '#2E7D32', 'B': '#F9A825', 'C': '#EF6C00', 'D': '#C62828'}
         self._stop_animation()
+        self._remove_empty_text()
         # Удаляем старую легенду
         if self.legend:
             try: self.legend.remove()
@@ -480,6 +497,10 @@ class CascadeSpectrumViewer:
         self.help_btn.label.set_weight('bold')
         self.help_btn.on_clicked(self._show_help)
 
+        # Начальные hover-цвета: серые, пока условия не выполнены
+        self._update_process_btn()
+        self._update_mode_btn()
+
     # ─── АРХИВЫ ───
 
     @staticmethod
@@ -528,52 +549,92 @@ class CascadeSpectrumViewer:
         # Запоминаем папку для следующего выбора
         self._save_last_dir(Path(file_paths[0]).parent)
         print(f'Selected {len(file_paths)} archives')
-        total = len(file_paths)
-        # Блокируем UI и показываем прогресс парсинга на кнопке
+        self._start_parsing(list(file_paths))
+
+    def _start_parsing(self, file_paths):
+        """Запустить разбор архивов в фоновом потоке."""
         self.is_loading = True
+        self.spectrum_cache = {}
+        self.archives = []
+        self.selected_indices = set()
+        self._parse_total = len(file_paths)
+        self._parse_done = 0
+        self._parse_results = []
+        self._parse_finished = False
         self.select_btn.label.set_text('Выбрать архивы (0%)')
         self.fig.canvas.draw_idle()
         self.fig.canvas.flush_events()
-        self.archives = []
+        thread = threading.Thread(target=self._parse_worker, args=(file_paths,), daemon=True)
+        thread.start()
+        self._poll_parsing()
+
+    def _parse_worker(self, file_paths):
+        """Фоновый разбор ZIP-архивов (без обращения к UI)."""
+        results = []
         for i, fp in enumerate(file_paths, 1):
             try:
                 parser = MultiSensorRD2Parser(fp)
                 if parser.parse():
-                    fname = Path(fp).name
-                    m = re.search(r'SMP_(\d{8})_(\d+)', fname)
-                    if m:
-                        date_str = m.group(1)
-                        record_num = m.group(2)
-                    else:
-                        date_str = '00000000'
-                        record_num = '------'
-                    dt = datetime.strptime(date_str, '%Y%m%d')
-                    date_formatted = dt.strftime('%d.%m.%Y')
-                    metrics = parser.get_turbine_metrics()
-                    wtg = metrics.get('wtg_id', 'WTG??')
-                    gen_speed = metrics.get('generator_speed_rpm', 0)
-                    active_power = metrics.get('power_kw', 0)
-                    time_str = self._extract_time_str(metrics.get('record_datetime'))
-                    label = f"{date_formatted} ({wtg}) {int(gen_speed)}rpm/{int(active_power)}kW #{record_num}"
-                    self.archives.append({
-                        'label': label, 'wtg': wtg, 'date': date_formatted,
-                        'time': time_str,
-                        'record_num': record_num,
-                        'generator_speed': gen_speed,
-                        'active_power': active_power,
-                        'path': fp, 'parsed': parser
-                    })
-                    print(f'  Parsed: {label} ({time_str})')
+                    archive = self._build_archive(fp, parser)
+                    if archive:
+                        results.append(archive)
+                        print(f"  Parsed: {archive['label']} ({archive['time']})")
             except Exception as e:
                 print(f'  Error parsing {fp}: {e}')
-            # Обновляем процент на кнопке после каждого архива
-            pct = int(i / total * 100)
+            self._parse_done = i
+        self._parse_results = results
+        self._parse_finished = True
+
+    def _build_archive(self, fp, parser):
+        """Собрать словарь архива из разобранного парсера."""
+        fname = Path(fp).name
+        m = re.search(r'SMP_(\d{8})_(\d+)', fname)
+        if m:
+            date_str = m.group(1)
+            record_num = m.group(2)
+        else:
+            date_str = '00000000'
+            record_num = '------'
+        dt = datetime.strptime(date_str, '%Y%m%d')
+        date_formatted = dt.strftime('%d.%m.%Y')
+        metrics = parser.get_turbine_metrics()
+        wtg = metrics.get('wtg_id', 'WTG??')
+        gen_speed = metrics.get('generator_speed_rpm', 0)
+        active_power = metrics.get('power_kw', 0)
+        time_str = self._extract_time_str(metrics.get('record_datetime'))
+        label = f"{date_formatted} ({wtg}) {int(gen_speed)}rpm/{int(active_power)}kW #{record_num}"
+        return {
+            'label': label, 'wtg': wtg, 'date': date_formatted,
+            'time': time_str,
+            'record_num': record_num,
+            'generator_speed': gen_speed,
+            'active_power': active_power,
+            'path': fp, 'parsed': parser
+        }
+
+    def _poll_parsing(self):
+        """Опрос прогресса фонового парсинга (главный поток)."""
+        def poll():
+            total = self._parse_total or 1
+            pct = int(self._parse_done / total * 100)
             self.select_btn.label.set_text(f'Выбрать архивы ({pct}%)')
             self.fig.canvas.draw_idle()
             self.fig.canvas.flush_events()
-        self.select_btn.label.set_text('Выбрать архивы')
-        self.is_loading = False
-        self._update_checkboxes()
+            if not self._parse_finished:
+                return True
+            # Финализация в главном потоке: чек-боксы и разблокировка UI
+            self.archives = self._parse_results
+            self.select_btn.label.set_text('Выбрать архивы')
+            self.is_loading = False
+            self._update_checkboxes()
+            self.fig.canvas.draw_idle()
+            self.fig.canvas.flush_events()
+            print(f'Parsed {len(self.archives)} archives')
+            return False
+        timer = self.fig.canvas.new_timer(interval=150)
+        timer.add_callback(poll)
+        timer.start()
+        self._parse_timer = timer
 
     def _update_checkboxes(self):
         if self.check_buttons is not None:
@@ -643,9 +704,11 @@ class CascadeSpectrumViewer:
             ready = 4 <= count <= 7
         if ready:
             self.process_btn.color = '#4CAF50'
+            self.process_btn.hovercolor = '#8BC34A'
             self.process_btn.label.set_text(f'Обработать ({pct}% ✓)')
         else:
             self.process_btn.color = '#666666'
+            self.process_btn.hovercolor = '#8A8A8A'
             self.process_btn.label.set_text(f'Обработать ({pct}%)')
         # Обновляем цвет фона кнопки
         self.process_btn.ax.patch.set_facecolor(self.process_btn.color)
@@ -665,6 +728,7 @@ class CascadeSpectrumViewer:
             ready = 4 <= count <= 7
         col = '#4CAF50' if ready else '#666666'
         self.mode_btn.color = col
+        self.mode_btn.hovercolor = '#8BC34A' if ready else '#8A8A8A'
         self.mode_btn.ax.patch.set_facecolor(col)
 
     def _mode_click(self, event):
@@ -731,6 +795,7 @@ class CascadeSpectrumViewer:
         self.archives = []
         self.selected_indices = set()
         self.record_times = {}
+        self.spectrum_cache = {}
         self.use_archives = False
         self._has_data = False
         self._update_checkboxes()
@@ -769,7 +834,9 @@ class CascadeSpectrumViewer:
             self.plot_cascade(title)
             print(f'Обработано {count} архивов')
         else:
-            print('Ошибка загрузки данных!')
+            self._has_data = True
+            self._show_sensor_missing(self.current_sensor)
+            print(f'Датчик {self.current_sensor}: записей нет')
         
         # Разблокировка UI
         self.is_loading = False
@@ -794,7 +861,7 @@ class CascadeSpectrumViewer:
 
     def _get_help_text(self):
         return """══════════════════════════════════════════════════════════
-    MINIMODUL 4-7 — CASCADE SPECTRUM VIEWER v1.3
+    MINIMODUL 4-7 — CASCADE SPECTRUM VIEWER v1.4
     3D визуализация спектров вибрации ВЭУ
 ══════════════════════════════════════════════════════════
 
@@ -883,6 +950,9 @@ class CascadeSpectrumViewer:
     ЛКМ+drag     — вращение 3D камеры (только режим 3D)
     Колёсико     — масштабирование
 
+    Если в записи нет выбранного датчика, вместо графика
+    выводится сообщение «Запись по этому датчику отсутствует».
+
     ЛЕГЕНДА
     -------
     «Записи (ISO зоны)» — слева под кнопками Sensor.
@@ -893,6 +963,13 @@ class CascadeSpectrumViewer:
     ------------
     Диалог «Выбрать архивы» открывается в папке последнего
     выбора (сохраняется в ~/.minimodul_4-7_settings.json).
+
+    ПРОИЗВОДИТЕЛЬНОСТЬ
+    ------------------
+    - Архивы разбираются в фоновом потоке: окно остаётся
+      отзывчивым, прогресс виден на кнопке «Выбрать архивы».
+    - Спектры кэшируются по (запись, датчик, фильтр), поэтому
+      повторное переключение датчиков выполняется мгновенно.
 
     АВТОРЫ
     ------
@@ -920,8 +997,47 @@ class CascadeSpectrumViewer:
             else:
                 title = f'Sensor {sid} (HIGH) - {n} records'
             self.fig.suptitle(title, fontsize=14, fontweight='bold', y=0.995)
-            self.fig.canvas.draw_idle()
-            self.fig.canvas.flush_events()
+        else:
+            self._show_sensor_missing(sid)
+        self.fig.canvas.draw_idle()
+        self.fig.canvas.flush_events()
+
+    def _show_sensor_missing(self, sid):
+        """Показать сообщение вместо графика, если датчика нет в записях."""
+        self._stop_animation()
+        if self.legend:
+            try: self.legend.remove()
+            except Exception: pass
+            self.legend = None
+        self.ax.clear()
+        self.spectra_data = {}
+        self.lines = []
+        self.peak_points = []
+        self.peak_points_by_band = {0: [], 1: [], 2: []}
+        self.band_line_objects = [None, None, None]
+        self._remove_empty_text()
+        # Оси без данных
+        self.ax.set_xlabel('Frequency (Hz)', fontsize=12, fontweight='bold', labelpad=15)
+        if self.analysis_mode == '2D':
+            self.ax.set_ylabel('Amplitude', fontsize=12, fontweight='bold', labelpad=15)
+            self.ax.set_xticks([])
+            self.ax.set_yticks([])
+        else:
+            self.ax.set_ylabel('Records (by date)', fontsize=12, fontweight='bold', labelpad=30)
+            self.ax.set_zlabel('Amplitude', fontsize=12, fontweight='bold', labelpad=15)
+            self.ax.set_xticks([])
+            self.ax.set_yticks([])
+            self.ax.set_zticks([])
+            self.ax.view_init(elev=25, azim=-60)
+        self.ax.grid(False)
+        self.empty_text = self.fig.text(
+            0.42, 0.55,
+            f'Датчик {sid}\n\nЗапись по этому датчику отсутствует',
+            fontsize=13, ha='center', va='center', color='#C62828',
+            linespacing=1.6, fontweight='bold')
+        self.fig.suptitle(f'Sensor {sid} (HIGH) - нет данных',
+                          fontsize=14, fontweight='bold', y=0.995)
+        print(f'Датчик {sid}: запись отсутствует')
 
     def _band_click(self, band_idx):
         if self.is_loading or not self._has_data: return
@@ -960,8 +1076,8 @@ class CascadeSpectrumViewer:
 
 def main():
     print('='*70)
-    print('MINIMODUL 4-7 v1.3 - Cascade Spectrum Viewer')
-    print('3D визуализация спектров вибрации ВЭУ')
+    print('MINIMODUL 4-7 v1.4 - Cascade Spectrum Viewer')
+    print('2D/3D визуализация спектров вибрации ВЭУ')
     print('Стандарт: ISO 10816-21:2015 / ГОСТ 10816-21:2021')
     print('='*70)
     print('\nЗапуск... Окно появится через момент.\n')
