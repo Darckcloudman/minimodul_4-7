@@ -1,6 +1,6 @@
 ﻿# -*- coding: utf-8 -*-
 """
-KUBATRON v1.5 - Cascade Spectrum Viewer
+KUBATRON v1.6 - Cascade Spectrum Viewer
 2D/3D визуализация спектров вибрации ветрогенераторов
 
 Стандарт: ISO 10816-21:2015 / ГОСТ 10816-21:2021
@@ -29,7 +29,7 @@ from parsers.rd2_parser import RD2Parser, VibrationAnalyzer, MultiSensorRD2Parse
 
 # Название и версия приложения
 APP_NAME = 'KUBATRON'
-APP_VERSION = '1.5'
+APP_VERSION = '1.6'
 APP_TITLE = f'{APP_NAME} v{APP_VERSION}'
 
 # Файл настроек пользователя (запоминает последнюю папку выбора архивов)
@@ -190,8 +190,6 @@ class CascadeSpectrumViewer:
             pass
         self.fig.suptitle(f'{APP_NAME} — Выберите архивы для анализа',
                           fontsize=14, fontweight='bold', y=0.995)
-        left = 0.20 if self.analysis_mode == '2D' else 0.15
-        plt.subplots_adjust(top=0.90, right=0.71, left=left, bottom=0.11)
         self.ax = self.fig.add_subplot(111, projection='3d')
         self._setup_empty_axes()
         self._add_buttons()
@@ -235,19 +233,17 @@ class CascadeSpectrumViewer:
                       fontsize=12, ha='center', va='center', color='#555',
                       linespacing=1.6)
         self.ax.grid(False)
-        left = 0.20 if self.analysis_mode == '2D' else 0.15
-        self.fig.subplots_adjust(top=0.90, right=0.71, left=left, bottom=0.11)
+        self._apply_layout()
 
     def plot_cascade(self, title):
         """Построить каскад спектров (2D или 3D по текущему режиму)."""
         if not self.fig or not self.ax:
             self.fig = plt.figure(figsize=(16, 10))
-            left = 0.20 if self.analysis_mode == '2D' else 0.15
-            plt.subplots_adjust(top=0.90, right=0.71, left=left, bottom=0.11)
             if self.analysis_mode == '2D':
                 self.ax = self.fig.add_subplot(111)
             else:
                 self.ax = self.fig.add_subplot(111, projection='3d')
+            self._apply_layout()
             if not self._buttons_created:
                 self._add_buttons()
                 self._add_right_panel()
@@ -392,34 +388,23 @@ class CascadeSpectrumViewer:
             self.ax.set_yticklabels(short_labels, fontsize=7)
             self.ax.view_init(elev=25, azim=-60)
             self.ax.grid(True, alpha=0.3)
-        # Легенда слева
+        # Легенда — внутри графика, в верхнем левом углу (как ключ к схеме)
         handles, labels = self.ax.get_legend_handles_labels()
         if handles:
-            self.legend = self.fig.legend(handles, labels, loc='upper left',
-                                          bbox_to_anchor=(0.01, 0.84),
-                                          fontsize=7, frameon=True,
-                                          facecolor='#F5F5F5', edgecolor='#CCC',
-                                          title='Записи (ISO зоны)')
-        self._fit_axes_left()
+            self.legend = self.ax.legend(handles, labels, loc='upper left',
+                                         fontsize=7, frameon=True,
+                                         facecolor='white', edgecolor='#BBBBBB',
+                                         framealpha=0.95,
+                                         title='Записи (ISO зоны)',
+                                         borderpad=0.45, labelspacing=0.3,
+                                         handlelength=1.6, handletextpad=0.5)
+            self.legend.get_title().set_fontsize(8)
+            self.legend.get_title().set_fontweight('bold')
+        self._apply_layout()
 
-    def _fit_axes_left(self):
-        """Сдвинуть график вправо, чтобы он не наезжал на фрейм легенды.
-
-        Зазор минимальный (0.004 ширины фигуры), чтобы рамка графика была
-        как можно шире и начиналась сразу за фреймом «Записи (ISO зоны)».
-        """
-        base = 0.20 if self.analysis_mode == '2D' else 0.15
-        left = base
-        if self.legend is not None:
-            try:
-                self.fig.canvas.draw()
-                renderer = self.fig.canvas.get_renderer()
-                bbox = self.legend.get_window_extent(renderer=renderer)
-                fig_w = self.fig.bbox.width
-                left = max(base, bbox.x1 / fig_w + 0.004)
-            except Exception:
-                pass
-        self.fig.subplots_adjust(top=0.90, right=0.71, left=left, bottom=0.11)
+    def _apply_layout(self):
+        """Единая компоновка: легенда внутри осей, поля минимальные."""
+        self.fig.subplots_adjust(top=0.90, right=0.71, left=0.08, bottom=0.11)
 
     def _make_button(self, rect, label, color, hovercolor, fontsize=9):
         """Создать кнопку с закруглёнными углами."""
@@ -792,11 +777,9 @@ class CascadeSpectrumViewer:
                 pass
         if mode == '2D':
             self.ax = self.fig.add_subplot(111)
-            left = 0.20
         else:
             self.ax = self.fig.add_subplot(111, projection='3d')
-            left = 0.15
-        self.fig.subplots_adjust(top=0.90, right=0.71, left=left, bottom=0.11)
+        self._apply_layout()
 
     def _show_empty_state(self):
         """Сбросить график и показать инструкцию для текущего режима."""

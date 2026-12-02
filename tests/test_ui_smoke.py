@@ -32,7 +32,7 @@ def test_plot_empty_creates_ui(viewer):
     assert viewer.process_btn.hovercolor == '#8A8A8A'
     assert viewer.mode_btn.hovercolor == '#8A8A8A'
 
-    assert main.APP_TITLE == 'KUBATRON v1.5'
+    assert main.APP_TITLE == 'KUBATRON v1.6'
     assert 'KUBATRON' in viewer.fig._suptitle.get_text()
     assert viewer.empty_text is not None
 
