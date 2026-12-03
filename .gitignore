@@ -12,3 +12,6 @@ build/
 
 stdout.txt
 stderr.txt
+
+# Local vendor data (Service Panel, manuals, ~1.1 GB)
+SGRE/
