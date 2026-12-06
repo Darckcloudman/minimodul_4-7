@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
 """
-KUBATRON v1.6.1 - Cascade Spectrum Viewer
+KUBATRON v1.8.0 - Cascade Spectrum Viewer
 2D/3D визуализация спектров вибрации ветрогенераторов
 
 Стандарт: ISO 10816-21:2015 / ГОСТ 10816-21:2021
 Данные: файлы .rd2 (SMP12C), ZIP-архивы
+Каналы: HIGH / FILTER / BOTH, диагностика и заключение (analysis/)
 
 Запуск: python main.py
 """
@@ -26,11 +27,39 @@ from tkinter import filedialog, scrolledtext
 
 sys.path.insert(0, str(Path(__file__).parent))
 from parsers.rd2_parser import RD2Parser, VibrationAnalyzer, MultiSensorRD2Parser
+from analysis import (
+    envelope_spectrum,
+    cepstrum,
+    band_rms,
+    crest_factor,
+    kurtosis,
+    classify_peaks,
+    detect_signatures,
+    linear_prognosis,
+    channel_limitations,
+    build_conclusion,
+    conclusion_to_markdown,
+)
 
 # Название и версия приложения
 APP_NAME = 'KUBATRON'
-APP_VERSION = '1.7.0'
+APP_VERSION = '1.8.0'
 APP_TITLE = f'{APP_NAME} v{APP_VERSION}'
+
+# Каналы: HIGH — роторная/редукторная диагностика, FILTER — ВЧ,
+# BOTH — наложение. Зона ISO всегда считается по HIGH.
+CHANNELS = ('HIGH', 'FILTER', 'BOTH')
+
+# Методы анализа в окне «Заключение»: код -> подпись
+METHODS = [
+    ('FFT', 'FFT (пики)'),
+    ('ENVELOPE', 'Огибающая'),
+    ('CEPSTRUM', 'Кепстр'),
+    ('BAND_RMS', 'Полосные СКЗ'),
+    ('STATS', 'Пик-фактор / эксцесс'),
+    ('TREND', 'Тренд и прогноз'),
+]
+DEFAULT_METHODS = ('FFT', 'BAND_RMS', 'STATS', 'TREND')
 
 # Характерные частоты парка (Гц): подписи на графике
 CHAR_FREQS = [
@@ -90,6 +119,25 @@ class CascadeSpectrumViewer:
         self.db_btn = None
         self.freq_btn = None
 
+        # Каналы HIGH / FILTER / BOTH. Зона ISO всегда считается по HIGH.
+        self.channel_mode = 'HIGH'
+        self.channel_buttons = {}
+        self.spectra_high = {}   # label -> [(freq, amp)] — всегда HIGH, для ISO
+        self.spectra_alt = {}    # label -> [(freq, amp)] — FILTER в режиме BOTH
+        self.raw_values = {}     # label -> (values, fs) текущего канала — для методов
+        # Заключение и методы
+        self.methods_enabled = set(DEFAULT_METHODS)
+        self.conclusion_btn = None
+        self.conclusion_win = None
+        self.last_conclusion = ''
+        # Панель архивов
+        self.archive_scroll = 0
+        self.archive_sort = 'date'   # 'date' | 'zone'
+        self.scroll_up_btn = None
+        self.scroll_down_btn = None
+        self.sort_btn = None
+        self.archive_iso = {}        # (label, sensor_id) -> (level, zone)
+
         # Архивы
         self.archives = []
         self.selected_indices = set()
@@ -141,6 +189,9 @@ class CascadeSpectrumViewer:
         selected = self.all_dates[:7]
         print(f'Dates ({len(selected)}, chronological): {selected}')
         self.spectra_data = {}
+        self.spectra_high = {}
+        self.spectra_alt = {}
+        self.raw_values = {}
         for date_str in selected:
             files = [f for f in rd2_files if date_str in f.name]
             if not files: continue
@@ -156,6 +207,8 @@ class CascadeSpectrumViewer:
                     if len(freq) > 0 and len(amp) > 0:
                         label = dt.strftime('%d.%m.%Y')
                         self.spectra_data[label] = list(zip(freq, amp))
+                        self.spectra_high[label] = self.spectra_data[label]
+                        self.raw_values[label] = (values, fs)
                         t = self._extract_time_str(res['metadata'].get('record_datetime'))
                         if t:
                             self.record_times[label] = t
@@ -164,37 +217,73 @@ class CascadeSpectrumViewer:
         self.is_loading = False
         return len(self.spectra_data) > 0
 
+    def _channel_values(self, arch, sensor_id, filter_type):
+        """Сырые отсчёты и Fs выбранного канала записи."""
+        try:
+            sd = arch['parsed'].get_sensor_data(sensor_id)
+        except Exception:
+            return None, None
+        if not sd:
+            return None, None
+        if filter_type == 'HIGH':
+            return sd.get('high_freq'), sd.get('high_freq_fs')
+        if filter_type == 'FILTER':
+            return sd.get('acceleration'), sd.get('acceleration_fs')
+        if filter_type == 'LOW':
+            return sd.get('low_freq'), sd.get('low_freq_fs')
+        return None, None
+
+    def _spectrum_for(self, arch, sensor_id, filter_type):
+        """Спектр записи по каналу, с кэшем (label, sensor, channel)."""
+        label = arch['label']
+        key = (label, sensor_id, filter_type)
+        cached = self.spectrum_cache.get(key)
+        if cached is not None:
+            return cached
+        values, fs = self._channel_values(arch, sensor_id, filter_type)
+        if values is None or len(values) == 0:
+            return None
+        freq, amp = self.analyzer.calculate_spectrum(values, fs or 25600)
+        if len(freq) == 0 or len(amp) == 0:
+            return None
+        points = list(zip(freq, amp))
+        self.spectrum_cache[key] = points
+        return points
+
     def _load_from_archives(self, sensor_id=2, filter_type='HIGH'):
         self.is_loading = True
         self.spectra_data = {}
+        self.spectra_high = {}
+        self.spectra_alt = {}
+        self.raw_values = {}
         selected = [self.archives[i] for i in sorted(self.selected_indices)]
         print(f'Loading {len(selected)} archives for sensor {sensor_id}, {filter_type}')
         for arch in selected:
             try:
                 label = arch['label']
-                cache_key = (label, sensor_id, filter_type)
-                points = self.spectrum_cache.get(cache_key)
-                if points is not None:
-                    print(f'  Cache: {label}')
-                else:
-                    sd = arch['parsed'].get_sensor_data(sensor_id)
-                    if not sd: continue
-                    if filter_type == 'HIGH':
-                        values = sd.get('high_freq')
-                        fs = sd.get('high_freq_fs', 25600)
-                    elif filter_type == 'LOW':
-                        values = sd.get('velocity')
-                        fs = sd.get('velocity_fs', 25600)
+                # HIGH грузим всегда: по нему считаются зона и индикатор запаса
+                pts_high = self._spectrum_for(arch, sensor_id, 'HIGH')
+                if pts_high is None:
+                    continue
+                self.spectra_high[label] = pts_high
+                if filter_type == 'BOTH':
+                    self.spectra_data[label] = pts_high
+                    pts_f = self._spectrum_for(arch, sensor_id, 'FILTER')
+                    if pts_f is not None:
+                        self.spectra_alt[label] = pts_f
+                        values, fs = self._channel_values(arch, sensor_id, 'FILTER')
                     else:
-                        values = sd.get('acceleration')
-                        fs = sd.get('acceleration_fs', 25600)
-                    if values is None or len(values) == 0: continue
-                    freq, amp = self.analyzer.calculate_spectrum(values, fs)
-                    if len(freq) == 0 or len(amp) == 0: continue
-                    points = list(zip(freq, amp))
-                    self.spectrum_cache[cache_key] = points
-                    print(f'  OK: {label}')
-                self.spectra_data[label] = points
+                        values, fs = self._channel_values(arch, sensor_id, 'HIGH')
+                elif filter_type == 'HIGH':
+                    self.spectra_data[label] = pts_high
+                    values, fs = self._channel_values(arch, sensor_id, 'HIGH')
+                else:
+                    pts = self._spectrum_for(arch, sensor_id, filter_type)
+                    if pts is None:
+                        continue
+                    self.spectra_data[label] = pts
+                    values, fs = self._channel_values(arch, sensor_id, filter_type)
+                self.raw_values[label] = (values, fs)
                 t = arch.get('time', '')
                 if t:
                     self.record_times[label] = t
@@ -202,6 +291,23 @@ class CascadeSpectrumViewer:
                 print(f'  Error: {e}')
         self.is_loading = False
         return len(self.spectra_data) > 0
+
+    def _iso_for(self, label, sensor_id=None):
+        """ISO-уровень (мм/с) и зона. Всегда по каналу HIGH, с кэшем."""
+        sensor_id = sensor_id or self.current_sensor
+        key = (label, sensor_id)
+        cached = self.archive_iso.get(key)
+        if cached is not None:
+            return cached
+        pts = self.spectra_high.get(label) or self.spectra_data.get(label)
+        if not pts:
+            return (0.0, 'A')
+        freq = np.array([p[0] for p in pts], dtype=float)
+        amp = np.array([p[1] for p in pts], dtype=float)
+        level = self.analyzer.iso_velocity_rms(freq, amp)
+        result = (level, self.analyzer.determine_zone(level))
+        self.archive_iso[key] = result
+        return result
 
     # ─── ОТРИСОВКА ───
 
@@ -277,6 +383,35 @@ class CascadeSpectrumViewer:
         self.fig.canvas.draw_idle()
         self.fig.canvas.flush_events()
 
+    def _peak_bands(self):
+        """Диапазоны маркеров. В FILTER/BOTH полоса High расширена до 12.8 кГц."""
+        if self.channel_mode in ('FILTER', 'BOTH'):
+            return [(0, 50), (50, 500), (500, 12800)]
+        return self.peak_bands
+
+    def _channel_label(self):
+        """Подпись канала для заголовка: HIGH (0.1–5120 Hz)."""
+        if self.channel_mode == 'BOTH':
+            return 'HIGH + FILTER'
+        nyq = 0.0
+        for pts in self.spectra_data.values():
+            if pts:
+                nyq = max(nyq, float(pts[-1][0]))
+        return f'{self.channel_mode} (0.1–{nyq:.0f} Hz)' if nyq else self.channel_mode
+
+    def _display_series(self, label):
+        """Список (points, tag) для отрисовки в текущем режиме канала."""
+        out = []
+        main = self.spectra_data.get(label)
+        if main:
+            tag = 'HIGH' if self.channel_mode == 'BOTH' else self.channel_mode
+            out.append((main, tag))
+        if self.channel_mode == 'BOTH':
+            alt = self.spectra_alt.get(label)
+            if alt:
+                out.append((alt, 'FILTER'))
+        return out
+
     def _draw_lines(self):
         colors = {'A': '#2E7D32', 'B': '#F9A825', 'C': '#EF6C00', 'D': '#C62828'}
         self._stop_animation()
@@ -306,53 +441,67 @@ class CascadeSpectrumViewer:
         band_peaks = {0: [], 1: [], 2: []}
         all_amp = []
         all_freq = []
+        bands = self._peak_bands()
         for i, date in enumerate(dates_sorted):
-            pts = self.spectra_data[date]
-            freq = np.array([p[0] for p in pts])
-            amp_raw = np.array([p[1] for p in pts])
-            # ISO-уровень всегда по исходному ускорению, полоса 10-1000 Гц
-            self.iso_levels[date] = self.analyzer.iso_velocity_rms(freq, amp_raw)
-            # Отображаемая величина: g или мм/с, при необходимости в dB
-            if self.y_mode == 'velocity':
-                amp = self.analyzer.accel_spectrum_to_velocity(freq, amp_raw)
-            else:
-                # Сырые данные в м/с² — для подписи «g» пересчитываем
-                amp = self.analyzer.to_g(amp_raw)
-            if self.db_scale:
-                amp = self._to_db(amp)
-            all_amp.append(amp)
-            all_freq.append(freq)
-            zone = self.analyzer.determine_zone(self.iso_levels[date])
-            # В легенду добавляем время записи (из метаданных .rd2)
+            # ISO всегда по HIGH — независимо от отображаемого канала
+            level, zone = self._iso_for(date)
+            self.iso_levels[date] = level
+            series = self._display_series(date)
+            if not series:
+                continue
             t = self.record_times.get(date, '')
             if t:
                 disp = re.sub(r'^(\d{2}\.\d{2}\.\d{4})', lambda m: f'{m.group(1)} {t}', date)
             else:
                 disp = date
-            if self.analysis_mode == '2D':
-                line, = self.ax.plot(freq, amp, color=colors[zone],
-                                   linewidth=1.2, label=f'{disp} ({zone})', alpha=0.9)
-            else:
-                line, = self.ax.plot(freq, [i]*len(freq), amp, color=colors[zone],
-                                   linewidth=1.2, label=f'{disp} ({zone})', alpha=0.9)
-            self.lines.append(line)
-            for band_idx, (f_min, f_max) in enumerate(self.peak_bands):
-                mask = (freq >= f_min) & (freq < f_max)
-                if np.any(mask):
-                    band_freq = freq[mask]
-                    band_amp = amp[mask]
-                    max_idx = np.argmax(band_amp)
-                    peak_f, peak_a = band_freq[max_idx], band_amp[max_idx]
-                    band_peaks[band_idx].append((i, peak_f, peak_a))
-                    if self.analysis_mode == '2D':
-                        pt = self.ax.scatter([peak_f], [peak_a],
-                                           color=self.band_colors[band_idx], s=14, zorder=10)
-                    else:
-                        pt = self.ax.scatter([peak_f], [i], [peak_a],
-                                           color=self.band_colors[band_idx], s=10, depthshade=True, zorder=10)
-                    pt.set_visible(self.show_peaks[band_idx])
-                    self.peak_points.append(pt)
-                    self.peak_points_by_band[band_idx].append(pt)
+            for k, (pts, tag) in enumerate(series):
+                freq = np.array([p[0] for p in pts])
+                amp_raw = np.array([p[1] for p in pts])
+                if self.y_mode == 'velocity':
+                    amp = self.analyzer.accel_spectrum_to_velocity(freq, amp_raw)
+                else:
+                    # Сырые данные в м/с² — для подписи «g» пересчитываем
+                    amp = self.analyzer.to_g(amp_raw)
+                if self.db_scale:
+                    amp = self._to_db(amp)
+                all_amp.append(amp)
+                all_freq.append(freq)
+                is_main = (k == 0)
+                if is_main:
+                    color, style, alpha, width = colors[zone], '-', 0.9, 1.2
+                    suffix = f' ({zone})'
+                else:
+                    color, style, alpha, width = '#37474F', '--', 0.55, 0.9
+                    suffix = ' · FILTER'
+                label_text = f'{disp}{suffix}' if is_main or self.analysis_mode == '2D' else None
+                if self.analysis_mode == '2D':
+                    line, = self.ax.plot(freq, amp, color=color, linestyle=style,
+                                         linewidth=width, label=label_text, alpha=alpha)
+                else:
+                    line, = self.ax.plot(freq, [i] * len(freq), amp, color=color,
+                                         linestyle=style, linewidth=width,
+                                         label=label_text, alpha=alpha)
+                self.lines.append(line)
+                if not is_main:
+                    continue
+                for band_idx, (f_min, f_max) in enumerate(bands):
+                    mask = (freq >= f_min) & (freq < f_max)
+                    if np.any(mask):
+                        band_freq = freq[mask]
+                        band_amp = amp[mask]
+                        max_idx = np.argmax(band_amp)
+                        peak_f, peak_a = band_freq[max_idx], band_amp[max_idx]
+                        band_peaks[band_idx].append((i, peak_f, peak_a))
+                        if self.analysis_mode == '2D':
+                            pt = self.ax.scatter([peak_f], [peak_a],
+                                               color=self.band_colors[band_idx], s=14, zorder=10)
+                        else:
+                            pt = self.ax.scatter([peak_f], [i], [peak_a],
+                                               color=self.band_colors[band_idx], s=10,
+                                               depthshade=True, zorder=10)
+                        pt.set_visible(self.show_peaks[band_idx])
+                        self.peak_points.append(pt)
+                        self.peak_points_by_band[band_idx].append(pt)
         for band_idx in range(3):
             if (self.analysis_mode == '3D' and self.show_band_lines[band_idx]
                     and len(band_peaks[band_idx]) > 1):
@@ -587,6 +736,8 @@ class CascadeSpectrumViewer:
             ratio = c / level if level > 0 else float('inf')
             text = (f'{level:.1f} мм/с · зона {zone} · до D: {margin:.1f} мм/с'
                     f' (x{ratio:.1f})')
+        if self.channel_mode != 'HIGH':
+            text += ' · по HIGH'
         ax.set_title(text, fontsize=7.5, color='#222222', pad=2)
 
     def _current_iso_level(self):
@@ -696,9 +847,39 @@ class CascadeSpectrumViewer:
         self.clear_btn.label.set_weight('bold')
         self.clear_btn.on_clicked(self._clear_archives)
 
-        plt.figtext(0.72, 0.79, 'Архивы:', fontsize=11, fontweight='bold')
+        # Канал: HIGH / FILTER / BOTH
+        plt.figtext(0.72, 0.782, 'Канал:', fontsize=10, fontweight='bold')
+        self.channel_buttons = {}
+        channel_rects = {
+            'HIGH': [0.775, 0.772, 0.055, 0.026],
+            'FILTER': [0.833, 0.772, 0.060, 0.026],
+            'BOTH': [0.896, 0.772, 0.052, 0.026],
+        }
+        for mode in CHANNELS:
+            btn = self._make_button(channel_rects[mode], mode, '#455A64', '#4DB6AC', fontsize=8)
+            btn.label.set_color('white')
+            btn.label.set_weight('bold')
+            btn.on_clicked(lambda e, m=mode: self._channel_click(m))
+            self.channel_buttons[mode] = btn
+        self._update_channel_buttons()
 
-        self.check_axes = plt.axes([0.72, 0.44, 0.26, 0.33])
+        # Заголовок списка архивов + сортировка + прокрутка
+        plt.figtext(0.72, 0.738, 'Архивы:', fontsize=11, fontweight='bold')
+        self.sort_btn = self._make_button([0.815, 0.733, 0.075, 0.024],
+                                          'дата', '#546E7A', '#78909C', fontsize=7)
+        self.sort_btn.label.set_color('white')
+        self.sort_btn.label.set_weight('bold')
+        self.sort_btn.on_clicked(self._sort_click)
+        self.scroll_up_btn = self._make_button([0.896, 0.733, 0.037, 0.024],
+                                               '▲', '#546E7A', '#78909C', fontsize=7)
+        self.scroll_up_btn.label.set_color('white')
+        self.scroll_up_btn.on_clicked(lambda e: self._scroll_archives(-1))
+        self.scroll_down_btn = self._make_button([0.938, 0.733, 0.042, 0.024],
+                                                 '▼', '#546E7A', '#78909C', fontsize=7)
+        self.scroll_down_btn.label.set_color('white')
+        self.scroll_down_btn.on_clicked(lambda e: self._scroll_archives(1))
+
+        self.check_axes = plt.axes([0.72, 0.45, 0.26, 0.275])
         self.check_axes.set_facecolor('#F5F5F5')
         self.check_axes.set_xticks([])
         self.check_axes.set_yticks([])
@@ -706,19 +887,26 @@ class CascadeSpectrumViewer:
         self.check_axes.set_ylim(0, 7)
         self.check_axes.set_title('Нет данных', fontsize=9, color='#999')
 
-        self.process_btn = self._make_button([0.72, 0.40, 0.26, 0.03], 'Обработать (0%)', '#666666', '#8BC34A', fontsize=10)
+        self.process_btn = self._make_button([0.72, 0.41, 0.26, 0.03], 'Обработать (0%)', '#666666', '#8BC34A', fontsize=10)
         self.process_btn.label.set_color('white')
         self.process_btn.label.set_weight('bold')
         self.process_btn.on_clicked(self._process_archives)
 
+        # Заключение: методы, сигнатуры, прогноз
+        self.conclusion_btn = self._make_button([0.72, 0.37, 0.26, 0.03],
+                                                'Заключение и прогноз', '#6A1B9A', '#AB47BC', fontsize=9)
+        self.conclusion_btn.label.set_color('white')
+        self.conclusion_btn.label.set_weight('bold')
+        self.conclusion_btn.on_clicked(self._show_conclusion)
+
         # Индикатор ISO: уровень виброскорости и запас до зоны D
-        self.gauge_ax = plt.axes([0.72, 0.265, 0.26, 0.105])
+        self.gauge_ax = plt.axes([0.72, 0.25, 0.26, 0.105])
         self.gauge_ax.set_xticks([])
         self.gauge_ax.set_yticks([])
         self._draw_iso_gauge()
 
         # Легенда записей — в правой панели (не перекрывает спектр)
-        self.legend_ax = plt.axes([0.72, 0.035, 0.26, 0.215])
+        self.legend_ax = plt.axes([0.72, 0.035, 0.26, 0.20])
         self.legend_ax.set_xticks([])
         self.legend_ax.set_yticks([])
         self.legend_ax.set_facecolor('white')
@@ -731,6 +919,64 @@ class CascadeSpectrumViewer:
         # Начальные hover-цвета: серые, пока условия не выполнены
         self._update_process_btn()
         self._update_mode_btn()
+
+    def _update_channel_buttons(self):
+        """Подсветить активный канал."""
+        for mode, btn in self.channel_buttons.items():
+            active = (mode == self.channel_mode)
+            col = '#00897B' if active else '#455A64'
+            btn.color = col
+            btn.ax.patch.set_facecolor(col)
+
+    def _channel_click(self, mode):
+        """Переключить канал отображения: HIGH / FILTER / BOTH."""
+        if self.is_loading:
+            return
+        if mode == self.channel_mode:
+            return
+        self.channel_mode = mode
+        self._update_channel_buttons()
+        self.archive_iso = {}
+        print(f'Канал: {mode}')
+        if not self._has_data:
+            self.fig.canvas.draw_idle()
+            return
+        if self.load_spectra(self.current_sensor, mode):
+            self._redraw_current()
+        else:
+            self._show_sensor_missing(self.current_sensor)
+        self.fig.canvas.draw_idle()
+        self.fig.canvas.flush_events()
+
+    def _redraw_current(self):
+        """Перерисовать график с текущим заголовком (канал/датчик/режим)."""
+        n = len(self.spectra_data)
+        if self.analysis_mode == '2D':
+            title = f'Sensor {self.current_sensor} · {self._channel_label()} — 2D, {n} record'
+        else:
+            title = f'Sensor {self.current_sensor} · {self._channel_label()} — {n} records'
+        self.plot_cascade(title)
+
+    def _scroll_archives(self, delta):
+        """Прокрутка списка архивов (крупный шрифт, окно 7 строк)."""
+        if self.is_loading or not self.archives:
+            return
+        max_offset = max(0, len(self.archives) - 7)
+        self.archive_scroll = min(max(0, self.archive_scroll + delta), max_offset)
+        self._update_checkboxes()
+        self.fig.canvas.draw_idle()
+        self.fig.canvas.flush_events()
+
+    def _sort_click(self, event):
+        """Переключить сортировку списка архивов: дата ⇄ зона."""
+        if self.is_loading:
+            return
+        self.archive_sort = 'zone' if self.archive_sort == 'date' else 'date'
+        self.sort_btn.label.set_text('зона' if self.archive_sort == 'zone' else 'дата')
+        self.archive_scroll = 0
+        self._update_checkboxes()
+        self.fig.canvas.draw_idle()
+        self.fig.canvas.flush_events()
 
     # ─── АРХИВЫ ───
 
@@ -868,6 +1114,18 @@ class CascadeSpectrumViewer:
         timer.start()
         self._parse_timer = timer
 
+    def _sorted_archives(self):
+        """Архивы в порядке отображения: дата или зона ISO."""
+        if self.archive_sort == 'zone':
+            return sorted(self.archives,
+                          key=lambda a: (-self._iso_for(a['label'])[0], a['label']))
+        return list(self.archives)
+
+    def _archive_display_label(self, arch):
+        """Метка архива с бейджем зоны и уровнем ISO (по HIGH)."""
+        level, zone = self._iso_for(arch['label'])
+        return f'{arch["label"]} · {zone} {level:.1f} мм/с'
+
     def _update_checkboxes(self):
         if self.check_buttons is not None:
             # Отписываем старый виджет от draw_event, иначе он падает
@@ -882,20 +1140,34 @@ class CascadeSpectrumViewer:
         self.check_axes.set_xticks([])
         self.check_axes.set_yticks([])
         self.check_axes.set_xlim(0, 1)
-        self.check_axes.set_ylim(0, max(7, len(self.archives)))
         if not self.archives:
+            self.check_axes.set_ylim(0, 7)
             self.check_axes.set_title('Нет данных', fontsize=9, color='#999')
             self._update_process_btn()
             self._update_mode_btn()
             self.fig.canvas.draw_idle()
             return
-        labels = [a['label'] for a in self.archives]
-        self.check_axes.set_title(f'Архивов: {len(labels)}', fontsize=9, fontweight='bold')
-        self.check_buttons = CheckButtons(self.check_axes, labels, [False]*len(labels))
+        ordered = self._sorted_archives()
+        total = len(ordered)
+        # Окно прокрутки: не больше 7 строк, крупный шрифт
+        visible = min(7, total)
+        max_offset = max(0, total - visible)
+        self.archive_scroll = min(max(0, self.archive_scroll), max_offset)
+        window = ordered[self.archive_scroll:self.archive_scroll + visible]
+        self.check_axes.set_ylim(0, visible)
+        labels = [self._archive_display_label(a) for a in window]
+        active = [a['label'] in {self.archives[i]['label'] for i in self.selected_indices}
+                  for a in window]
+        title = f'Архивов: {total}'
+        if total > visible:
+            title += f' · {self.archive_scroll + 1}-{self.archive_scroll + visible}'
+        self.check_axes.set_title(title, fontsize=9, fontweight='bold')
+        self.check_buttons = CheckButtons(self.check_axes, labels, active)
         self.check_buttons.on_clicked(self._on_checkbox_change)
-        for label in self.check_buttons.labels:
-            label.set_fontsize(7)
-        self.selected_indices = set()
+        for lbl in self.check_buttons.labels:
+            lbl.set_fontsize(9)
+        # Отображаемая метка -> исходная метка архива (метка содержит бейдж зоны)
+        self._checkbox_labels = {disp: arch['label'] for disp, arch in zip(labels, window)}
         self._update_process_btn()
         self._update_mode_btn()
         self.fig.canvas.draw_idle()
@@ -904,9 +1176,11 @@ class CascadeSpectrumViewer:
         if self._in_callback or self.is_loading:
             return
         self._in_callback = True
+        # Метка в чекбоксе содержит бейдж зоны — приводим к метке архива
+        arch_label = getattr(self, '_checkbox_labels', {}).get(label, label)
         idx = None
         for i, a in enumerate(self.archives):
-            if a['label'] == label:
+            if a['label'] == arch_label:
                 idx = i
                 break
         max_sel = 1 if self.analysis_mode == '2D' else 7
@@ -915,7 +1189,11 @@ class CascadeSpectrumViewer:
                 self.selected_indices.discard(idx)
             else:
                 if len(self.selected_indices) >= max_sel:
-                    self.check_buttons.set_active(idx)
+                    # Откатить отметку: ищем позицию в текущем окне
+                    for pos, lbl in enumerate(self.check_buttons.labels):
+                        if lbl.get_text() == label:
+                            self.check_buttons.set_active(pos)
+                            break
                     print(f'Максимум {max_sel} архивов!')
                 else:
                     self.selected_indices.add(idx)
@@ -1022,8 +1300,12 @@ class CascadeSpectrumViewer:
             self.legend = None
         self.ax.clear()
         self.spectra_data = {}
+        self.spectra_high = {}
+        self.spectra_alt = {}
+        self.raw_values = {}
         self.record_times = {}
         self.iso_levels = {}
+        self.archive_iso = {}
         self._has_data = False
         self.lines = []
         self.peak_points = []
@@ -1044,6 +1326,11 @@ class CascadeSpectrumViewer:
         self.use_archives = False
         self._has_data = False
         self.iso_levels = {}
+        self.archive_iso = {}
+        self.spectra_high = {}
+        self.spectra_alt = {}
+        self.raw_values = {}
+        self.archive_scroll = 0
         self._update_checkboxes()
         self._update_legend()
         self._draw_iso_gauge()
@@ -1073,14 +1360,9 @@ class CascadeSpectrumViewer:
         
         self.use_archives = True
         print(f'Processing {count} archives...')
-        if self.load_spectra(self.current_sensor, 'HIGH'):
+        if self.load_spectra(self.current_sensor, self.channel_mode):
             self._has_data = True
-            n = len(self.spectra_data)
-            if self.analysis_mode == '2D':
-                title = f'Sensor {self.current_sensor} (HIGH) - 2D, {n} record'
-            else:
-                title = f'Sensor {self.current_sensor} (HIGH) - {n} records'
-            self.plot_cascade(title)
+            self._redraw_current()
             print(f'Обработано {count} архивов')
         else:
             self._has_data = True
@@ -1107,6 +1389,180 @@ class CascadeSpectrumViewer:
         text.insert(tk.END, self._get_help_text())
         text.config(state=tk.DISABLED)
         win.mainloop()
+
+    # ─── ЗАКЛЮЧЕНИЕ И МЕТОДЫ ───
+
+    def _record_days(self, labels):
+        """Дни от первой записи для тренда. None, если даты не разобрать."""
+        dates = []
+        for lbl in labels:
+            m = re.match(r'^(\d{2})\.(\d{2})\.(\d{4})', lbl)
+            if not m:
+                return None
+            try:
+                dates.append(datetime(int(m.group(3)), int(m.group(2)), int(m.group(1))))
+            except ValueError:
+                return None
+        if not dates:
+            return None
+        base = min(dates)
+        return [(d - base).days for d in dates]
+
+    def _compute_record_analysis(self, label):
+        """Анализ одной записи включёнными методами."""
+        rec = {'label': label, 'rpm': 1120.0, 'power': 0.0}
+        for arch in self.archives:
+            if arch['label'] == label:
+                rec['rpm'] = float(arch.get('generator_speed') or 1120.0)
+                rec['power'] = float(arch.get('active_power') or 0.0)
+                break
+        level, zone = self._iso_for(label)
+        rec['iso_level'] = level
+        rec['zone'] = zone
+
+        pts = self.spectra_data.get(label)
+        if not pts:
+            return rec
+        freq = np.array([p[0] for p in pts], dtype=float)
+        amp = np.array([p[1] for p in pts], dtype=float)
+        df = float(freq[1] - freq[0]) if len(freq) > 1 else 1.0
+
+        if 'FFT' in self.methods_enabled:
+            rec['peaks'] = classify_peaks(freq, amp, rec['rpm'], top_n=5, df=df)
+
+        values, fs = self.raw_values.get(label, (None, None))
+        if values is None or len(values) == 0:
+            return rec
+        fs = float(fs or 0)
+        nyq = fs / 2.0
+
+        if 'STATS' in self.methods_enabled:
+            rec['crest_factor'] = crest_factor(values)
+            rec['kurtosis'] = kurtosis(values)
+
+        if 'BAND_RMS' in self.methods_enabled and nyq > 100:
+            stats = {}
+            for name, band in (('10-50', (10, 50)), ('50-500', (50, 500)),
+                               ('0.5-2k', (500, 2000))):
+                if band[1] < nyq:
+                    stats[name] = band_rms(values, fs, band)
+            if nyq > 5000:
+                stats['5-10k'] = band_rms(values, fs, (5000, 10000))
+            if nyq > 12000:
+                stats['10-12.5k'] = band_rms(values, fs, (10000, 12500))
+            rec['band_stats'] = stats
+
+        if 'ENVELOPE' in self.methods_enabled and nyq > 1000:
+            hi = min(5000.0, nyq * 0.95)
+            ef, ea = envelope_spectrum(values, fs, (500.0, hi))
+            edf = float(ef[1] - ef[0]) if len(ef) > 1 else 1.0
+            rec['envelope_peaks'] = classify_peaks(ef, ea, rec['rpm'], top_n=3, df=edf)
+
+        if 'CEPSTRUM' in self.methods_enabled:
+            q, cep = cepstrum(values, fs)
+            mask = (q > 0.001) & (q < 0.05)
+            if np.any(mask):
+                qm = q[mask]
+                cm = cep[mask]
+                idx = np.argsort(cm)[::-1][:3]
+                rec['cepstrum_peaks'] = [(float(qm[i]), float(cm[i])) for i in idx]
+
+        rec['signatures'] = detect_signatures(freq, amp, values, fs,
+                                              rec['rpm'], self.current_sensor)
+        return rec
+
+    def _build_conclusion_text(self):
+        """Текст заключения по текущим данным и включённым методам."""
+        labels = self._sorted_labels()
+        records = [self._compute_record_analysis(lbl) for lbl in labels]
+        prognosis = None
+        if 'TREND' in self.methods_enabled and len(records) >= 3:
+            days = self._record_days(labels)
+            if days is not None:
+                levels = [r.get('iso_level', 0.0) for r in records]
+                prognosis = linear_prognosis(days, levels)
+        limitations = channel_limitations(self.channel_mode, self.current_sensor)
+        methods = [code for code, _ in METHODS if code in self.methods_enabled]
+        return build_conclusion(records, self.current_sensor, self._channel_label(),
+                                methods, prognosis, limitations)
+
+    def _show_conclusion(self, event):
+        """Окно «Заключение»: чекбоксы методов, текст, экспорт."""
+        if self.is_loading:
+            return
+        if not self.spectra_data:
+            print('Заключение: сначала обработайте архивы')
+            return
+        win = tk.Tk()
+        win.title(f'{APP_NAME} — Заключение и прогноз')
+        win.geometry('920x780')
+        win.configure(bg='#2B2B2B')
+        self.conclusion_win = win
+
+        top = tk.Frame(win, bg='#2B2B2B')
+        top.pack(fill=tk.X, padx=8, pady=6)
+        tk.Label(top, text='Методы:', bg='#2B2B2B', fg='#E0E0E0',
+                 font=('Segoe UI', 10, 'bold')).pack(side=tk.LEFT)
+
+        text = scrolledtext.ScrolledText(win, wrap=tk.WORD, font=('Consolas', 10),
+                                         bg='#1E1E1E', fg='#E0E0E0',
+                                         insertbackground='white')
+        text.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 6))
+
+        vars_ = {}
+
+        def refresh():
+            self.methods_enabled = {code for code, var in vars_.items() if var.get()}
+            body = self._build_conclusion_text()
+            self.last_conclusion = body
+            text.config(state=tk.NORMAL)
+            text.delete('1.0', tk.END)
+            text.insert(tk.END, body)
+            text.config(state=tk.DISABLED)
+
+        for code, name in METHODS:
+            var = tk.BooleanVar(value=code in self.methods_enabled)
+            vars_[code] = var
+            tk.Checkbutton(top, text=name, variable=var, command=refresh,
+                           bg='#2B2B2B', fg='#E0E0E0', selectcolor='#455A64',
+                           activebackground='#2B2B2B', activeforeground='white',
+                           font=('Segoe UI', 9)).pack(side=tk.LEFT, padx=3)
+
+        bottom = tk.Frame(win, bg='#2B2B2B')
+        bottom.pack(fill=tk.X, padx=8, pady=(0, 8))
+        tk.Button(bottom, text='Экспорт .md', command=self._export_conclusion,
+                  bg='#6A1B9A', fg='white',
+                  font=('Segoe UI', 9, 'bold')).pack(side=tk.LEFT)
+        tk.Button(bottom, text='Копировать',
+                  command=lambda: self._copy_conclusion(win),
+                  bg='#455A64', fg='white',
+                  font=('Segoe UI', 9)).pack(side=tk.LEFT, padx=6)
+        tk.Button(bottom, text='Закрыть', command=win.destroy,
+                  bg='#C62828', fg='white',
+                  font=('Segoe UI', 9)).pack(side=tk.RIGHT)
+
+        refresh()
+        win.mainloop()
+
+    def _export_conclusion(self):
+        """Сохранить заключение в Markdown рядом с программой."""
+        if not self.last_conclusion:
+            self.last_conclusion = self._build_conclusion_text()
+        out = Path(__file__).parent / f'kubatron_conclusion_{datetime.now():%Y%m%d_%H%M%S}.md'
+        try:
+            out.write_text(conclusion_to_markdown(self.last_conclusion), encoding='utf-8')
+            print(f'Заключение сохранено: {out.name}')
+        except Exception as e:
+            print(f'Ошибка экспорта заключения: {e}')
+
+    def _copy_conclusion(self, win):
+        """Скопировать заключение в буфер обмена."""
+        try:
+            win.clipboard_clear()
+            win.clipboard_append(self.last_conclusion)
+            print('Заключение скопировано в буфер')
+        except Exception as e:
+            print(f'Копирование не удалось: {e}')
 
     def _get_help_text(self):
         return f"""══════════════════════════════════════════════════════════
@@ -1196,6 +1652,68 @@ class CascadeSpectrumViewer:
     а сверху появляется подпись «▲ пик … вне шкалы» —
     так видна и шумовая дорожка, и величина выброса.
 
+    КАНАЛЫ HIGH / FILTER / BOTH
+    ---------------------------
+    Кнопки «HIGH | FILTER | BOTH» под кнопкой «Очистить список».
+
+    HIGH   — Fs 2560/5120/10240 Гц (зависит от датчика),
+             Nyquist 1280/2560/5120 Гц. Роторная и редукторная
+             диагностика: 1X, GMF3, 3P LSS, электрика 100 Гц.
+    FILTER — Fs 25600 Гц, Nyquist 12800 Гц. ВЧ-диагностика:
+             резонансы подшипников 3-8 кГц, смазка 5-10 кГц,
+             электроэрозия (EDM) 10-12.5 кГц, ШИМ.
+    BOTH   — наложение: HIGH сплошной линией, FILTER пунктиром.
+
+    ВАЖНО: зона ISO и индикатор запаса всегда считаются по HIGH —
+    FILTER имеет более широкую полосу и завышает абсолютный
+    уровень виброскорости. Тренды HIGH и FILTER не смешивать.
+    В режимах FILTER/BOTH полоса High-маркеров расширяется
+    до 12800 Гц; последние 5 % полосы (12.2-12.8 кГц) —
+    спад антиалиасинга, не интерпретировать.
+
+    МЕТОДЫ АНАЛИЗА
+    --------------
+    Кнопка «Заключение и прогноз» открывает окно с чекбоксами:
+
+    FFT (пики)        — топ-5 пиков спектра с привязкой к узлам:
+                        1X/2X HSS, GMF3 и гармоники, 3P LSS,
+                        100/200 Гц, частоты подшипников 32038/32238.
+    Огибающая         — полоса 500-5000 Гц -> Гильберт -> спектр
+                        модуляции; выделяет дефекты подшипников,
+                        модуляцию зубцовой частоты.
+    Кепстр            — IFFT(log|FFT|); пик по квефренси (мс) даёт
+                        период повторения импульсов и семейств
+                        гармоник (например, 1/GMF3).
+    Полосные СКЗ      — СКЗ в полосах 10-50, 50-500, 0.5-2к,
+                        5-10к, 10-12.5к Гц (полосы выше Nyquist
+                        не считаются).
+    Пик-фактор / эксцесс — форма сигнала: синус 1.41/1.5,
+                        гаусс ~3/3, удары > 4/> 5.
+    Тренд и прогноз    — линейная регрессия ISO-уровня по датам
+                        (нужно >= 3 записей); R2 < 0.30 — тренд
+                        не значим.
+
+    ЗАКЛЮЧЕНИЕ И ПРОГНОЗ
+    --------------------
+    Текст заключения содержит блоки:
+    - СОСТОЯНИЕ: худшая запись по ISO, запас до зоны D;
+    - ПРИЗНАКИ В ЗАПИСИ: пики, огибающая, кепстр, полосные СКЗ,
+      пик-фактор/эксцесс по каждой записи;
+    - ПРЕДПОЛАГАЕМЫЕ НЕИСПРАВНОСТИ: сигнатуры IMPACT, HF_RISE,
+      EDM_SUSPECT, GMF3_SIDEBANDS, ELECTRICAL_100HZ, LSS_3P;
+    - ПРОГНОЗ РАЗВИТИЯ: наклон мм/с за неделю и срок до порога D;
+    - ОГРАНИЧЕНИЯ: что не видно в выбранном канале.
+    Кнопки: «Экспорт .md» (файл kubatron_conclusion_*.md рядом
+    с программой) и «Копировать» (в буфер обмена).
+
+    ОГРАНИЧЕНИЯ КАНАЛОВ
+    -------------------
+    HIGH не видит ВЧ-признаки (смазка 5-10 кГц, EDM 10-12.5 кГц,
+    резонансы подшипников) — для них переключите канал на FILTER.
+    FILTER завышает абсолютный уровень (полоса шире ISO 10-1000 Гц),
+    разрешение df = 0.48 Гц; тренды не смешивать с HIGH.
+    LOW (Fs 64/128/256 Гц) для ISO-оценки не используется.
+
     ТЕОРЕМА Найквиста
     -----------------
     Частота дискретизации должна быть минимум в 2 раза
@@ -1213,10 +1731,10 @@ class CascadeSpectrumViewer:
     ZIP-архивы содержат 24 файла .rd2:
     8 датчиков × 3 фильтра (FILTER/LOW/HIGH)
 
-    Фильтры:
-    FILTER: 0.1-10 Гц (НЧ, ускорение)
-    LOW:    10-1000 Гц (ВЧ, скорость)
-    HIGH:   0-12000 Гц (широкополосный)
+    Каналы (Fs — частота дискретизации, Nyq — Найквист):
+    HIGH:   Fs 2560/5120/10240 Гц, Nyq 1280/2560/5120 Гц
+    FILTER: Fs 25600 Гц, Nyq 12800 Гц (широкополосный)
+    LOW:    Fs 64/128/256 Гц, Nyq 32/64/128 Гц (для ISO бесполезен)
 
     УПРАВЛЕНИЕ
     ----------
@@ -1226,6 +1744,10 @@ class CascadeSpectrumViewer:
     Y: g/мм/с    — величина оси Y и пороги ISO
     dB           — логарифмическая шкала амплитуды
     Hz           — линии характерных частот
+    HIGH/FILTER/BOTH — канал отображения (зона ISO всегда по HIGH)
+    дата/зона    — сортировка списка архивов
+    ▲ ▼          — прокрутка списка архивов (окно 7 строк)
+    Заключение и прогноз — окно с методами и текстом заключения
     2D/3D анализ — переключение режима (1 запись / 4-7 записей)
     Обработать   — построение графика в текущем режиме
     Снимок       — сохранить текущий график в PNG
@@ -1273,17 +1795,11 @@ class CascadeSpectrumViewer:
             b.color = '#4CAF50' if i+1 == sid else '#E0E0E0'
             b.ax.patch.set_facecolor(b.color)
             b.label.set_color('white' if i+1 == sid else 'black')
-        if self.load_spectra(sid, 'HIGH'):
-            self._draw_lines()
-            self._setup_axes()
-            n = len(self.spectra_data)
-            if self.analysis_mode == '2D':
-                title = f'Sensor {sid} (HIGH) - 2D, {n} record'
-            else:
-                title = f'Sensor {sid} (HIGH) - {n} records'
-            self.fig.suptitle(title, fontsize=14, fontweight='bold', y=0.995)
+        if self.load_spectra(sid, self.channel_mode):
+            self._redraw_current()
         else:
             self._show_sensor_missing(sid)
+        self._update_checkboxes()
         self.fig.canvas.draw_idle()
         self.fig.canvas.flush_events()
 
@@ -1296,6 +1812,9 @@ class CascadeSpectrumViewer:
             self.legend = None
         self.ax.clear()
         self.spectra_data = {}
+        self.spectra_high = {}
+        self.spectra_alt = {}
+        self.raw_values = {}
         self.iso_levels = {}
         self.lines = []
         self.peak_points = []
@@ -1321,7 +1840,7 @@ class CascadeSpectrumViewer:
             f'Датчик {sid}\n\nЗапись по этому датчику отсутствует',
             fontsize=13, ha='center', va='center', color='#C62828',
             linespacing=1.6, fontweight='bold')
-        self.fig.suptitle(f'Sensor {sid} (HIGH) - нет данных',
+        self.fig.suptitle(f'Sensor {sid} ({self.channel_mode}) - нет данных',
                           fontsize=14, fontweight='bold', y=0.995)
         self._update_legend()
         self._draw_iso_gauge()

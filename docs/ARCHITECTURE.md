@@ -13,15 +13,29 @@ minimodul_4-7/
 ├── requirements.txt                 # Зависимости
 ├── README.md                        # Главное описание
 ├── CHANGELOG.md                     # История версий
+├── analysis/                        # Диагностика (v1.8.0), только numpy
+│   ├── __init__.py                  # Реэкспорт публичных функций
+│   ├── methods.py                   # Огибающая, кепстр, полосовые СКЗ, статистика
+│   ├── diagnosis.py                 # Частоты узлов, сигнатуры, прогноз
+│   └── report.py                    # Текст заключения и Markdown
 ├── parsers/
 │   ├── __init__.py
 │   └── rd2_parser.py               # Парсер .rd2 + анализатор вибрации
 ├── utils/
 │   ├── __init__.py
-│   └── conversions.py              # Преобразование единиц├── docs/
-│   ├── ISO_10816.md                # Стандарт ISO 10816
-│   ├── ALGORITHMS.md               # Алгоритмы (FFT, RMS, пики)
-│   └── ARCHITECTURE.md             # Этот файл
+│   └── conversions.py              # Преобразование единиц
+├── tests/                           # pytest: 78 тестов, backend Agg
+│   ├── conftest.py                  # Фикстуры: синтетические .rd2/ZIP, viewer
+│   ├── test_parser.py
+│   ├── test_analyzer.py
+│   ├── test_methods.py              # Огибающая, кепстр, СКЗ, пик-фактор, эксцесс
+│   ├── test_diagnosis.py            # Частоты, сигнатуры, прогноз, отчёт
+│   └── test_ui_smoke.py             # UI: каналы, панель, заключение
+├── docs/
+│   ├── ISO_10816.md                 # Стандарт ISO 10816
+│   ├── ALGORITHMS.md                # Алгоритмы (FFT, RMS, пики, огибающая, прогноз)
+│   ├── DIAGNOSTICS.md               # Каталог сигнатур и пороги
+│   └── ARCHITECTURE.md              # Этот файл
 ├── test_data/                       # Тестовые данные
 │   └── cascade_extracted/           # .rd2 файлы
 └── cascade_spectrum.png             # Скриншот (создаётся при запуске)
@@ -46,16 +60,55 @@ minimodul_4-7/
 |-------|------------|
 | `__init__(data_path)` | Инициализация, настройка диапазонов |
 | `load_spectra(sensor_id, filter_type)` | Загрузка и FFT анализ данных |
-| `plot_cascade(title)` | Создание 3D графика |
+| `_load_from_archives(sensor_id, channel)` | Загрузка выбранных архивов; HIGH — всегда |
+| `_spectrum_for(arch, sensor, channel)` | Спектр записи с кэшем (label, sensor, channel) |
+| `_channel_click(mode)` | Переключение канала HIGH/FILTER/BOTH |
+| `_display_series(label)` | Ряды для отрисовки (BOTH → HIGH + FILTER) |
+| `_iso_for(label)` | ISO-уровень и зона — всегда по HIGH |
 | `_draw_lines()` | Отрисовка спектров и маркеров |
 | `_setup_axes()` | Настройка осей и легенды |
 | `_add_buttons()` | Создание кнопок управления |
+| `_add_right_panel()` | Каналы, список архивов, индикатор ISO, заключение |
+| `_update_checkboxes()` | Список архивов: окно 7 строк, бейдж зоны |
 | `_sensor_click(sid)` | Обработчик выбора датчика |
-| `_toggle_click(e)` | Обработчик переключения 4/7 |
 | `_band_click(band_idx)` | Обработчик трендовых линий |
-| `_get_zone(v)` | Определение зоны ISO 10816 |
+| `_compute_record_analysis(label)` | Метрики одной записи включёнными методами |
+| `_build_conclusion_text()` | Текст заключения по всем записям |
+| `_show_conclusion(event)` | Окно «Заключение и прогноз» |
+| `_export_conclusion()` | Экспорт в `kubatron_conclusion_*.md` |
 
-### 2. parsers/rd2_parser.py
+### 2. analysis/ — диагностика (v1.8.0)
+
+#### methods.py
+
+| Функция | Назначение |
+|---------|------------|
+| `bandpass_fft(values, fs, band)` | Полосовая фильтрация маской спектра |
+| `envelope_spectrum(values, fs, band)` | Спектр огибающей (Гильберт) |
+| `cepstrum(values, fs)` | Кепстр: квефренси (с) и амплитуда |
+| `band_rms(values, fs, band)` | СКЗ в полосе |
+| `crest_factor(values)` | Пик-фактор |
+| `kurtosis(values)` | Эксцесс |
+
+#### diagnosis.py
+
+| Функция | Назначение |
+|---------|------------|
+| `characteristic_freqs(rpm)` | Частоты узлов из RPM записи |
+| `bearing_freqs(model, fr)` | BPFO/BPFI/FTF/BSF подшипника |
+| `classify_peaks(freq, amp, rpm)` | Топ-N пиков с привязкой к узлам |
+| `detect_signatures(...)` | Сигнатуры IMPACT / HF_RISE / EDM_SUSPECT / … |
+| `linear_prognosis(days, levels)` | Наклон, R², срок до порога D |
+| `channel_limitations(channel, sensor)` | Что не видно в канале |
+
+#### report.py
+
+| Функция | Назначение |
+|---------|------------|
+| `build_conclusion(records, ...)` | Текст заключения (5 блоков) |
+| `conclusion_to_markdown(text)` | Обёртка в Markdown-блок |
+
+### 3. parsers/rd2_parser.py
 
 #### RD2Parser
 
@@ -84,7 +137,7 @@ minimodul_4-7/
 **Единицы:** `INPUT_UNITS = 'm/s2'` — сырые данные SMP12C в м/с², не в g
 (проверено на парке: RMS 5.85 м/с² = 0.6 g, норма).
 
-### 3. utils/conversions.py
+### 4. utils/conversions.py
 
 Преобразование единиц измерения.
 
@@ -100,25 +153,35 @@ minimodul_4-7/
 ## 📊 Поток данных
 
 ```
-.r2 файл → RD2Parser.parse() → {metadata, values, timestamps}
-                                        │
-                                        ▼
-                         VibrationAnalyzer.calculate_spectrum()
-                                        │
-                                        ▼
-                              {frequencies, amplitudes}
-                                        │
-                                        ▼
-                          CascadeSpectrumViewer.load_spectra()
-                                        │
-                                        ▼
-                          spectra_data = {date: [(freq, amp), ...]}
-                                        │
-                                        ▼
-                          CascadeSpectrumViewer.plot_cascade()
-                                        │
-                                        ▼
-                              3D график matplotlib
+ZIP-архив
+    │
+    ▼
+MultiSensorRD2Parser.parse() → sensor_data[sid][filter]
+    │
+    ├── HIGH  (Fs 2560/5120/10240) ──► spectra_high ──► ISO-зона, индикатор
+    ├── FILTER (Fs 25600)          ──► spectra_alt  ──► ВЧ-диагностика
+    └── LOW   (Fs 64/128/256)      ──► не используется для ISO
+    │
+    ▼
+VibrationAnalyzer.calculate_spectrum() → [(freq, amp), ...]
+    │
+    ▼
+spectra_data / spectra_high / spectra_alt / raw_values
+    │
+    ├──► plot_cascade() → 2D/3D график matplotlib
+    │
+    └──► _compute_record_analysis()
+             │
+             ├── classify_peaks()      — привязка пиков к узлам
+             ├── envelope_spectrum()   — модуляция
+             ├── cepstrum()            — период гармоник
+             ├── band_rms()            — полосные СКЗ
+             ├── crest_factor()/kurtosis()
+             ├── detect_signatures()   — сигнатуры неисправностей
+             └── linear_prognosis()    — тренд по датам
+                     │
+                     ▼
+             build_conclusion() → окно «Заключение» / .md
 ```
 
 ---
@@ -184,5 +247,5 @@ zlabel_pad = 15
 
 ---
 
-**Версия документа:** 1.0  
-**Дата:** 2026-01-28
+**Версия документа:** 1.1  
+**Дата:** 2026-12-06

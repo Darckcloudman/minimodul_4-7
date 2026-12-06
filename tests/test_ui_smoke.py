@@ -35,7 +35,7 @@ def test_plot_empty_creates_ui(viewer):
     assert viewer.process_btn.hovercolor == '#8A8A8A'
     assert viewer.mode_btn.hovercolor == '#8A8A8A'
 
-    assert main.APP_TITLE == 'KUBATRON v1.7.0'
+    assert main.APP_TITLE == 'KUBATRON v1.8.0'
     assert 'KUBATRON' in viewer.fig._suptitle.get_text()
     assert viewer.empty_text is not None
     # Кнопки отображения: Y (g/мм/с), dB, Hz, Снимок
@@ -299,3 +299,153 @@ def test_legend_in_right_panel(viewer, sample_zip):
     assert viewer.legend is not None
     assert viewer.legend.axes is viewer.legend_ax
     assert viewer.ax.get_legend() is None
+
+
+# ─── Блок 2: каналы HIGH/FILTER/BOTH, панель архивов, заключение ───
+
+def test_channel_buttons_exist(viewer):
+    """Три кнопки каналов; активен HIGH."""
+    assert set(viewer.channel_buttons) == {'HIGH', 'FILTER', 'BOTH'}
+    assert viewer.channel_mode == 'HIGH'
+    assert viewer.channel_buttons['HIGH'].color == '#00897B'
+    assert viewer.channel_buttons['FILTER'].color == '#455A64'
+    assert viewer.conclusion_btn is not None
+
+
+def test_filter_channel_keeps_iso_from_high(viewer, sample_zip):
+    """ISO-зона всегда по HIGH: FILTER не меняет уровень."""
+    _plot_2d(viewer, sample_zip)
+    label = next(iter(viewer.spectra_data))
+    level_high = viewer._iso_for(label)[0]
+
+    viewer._channel_click('FILTER')
+
+    assert viewer.channel_mode == 'FILTER'
+    assert viewer._channel_label().startswith('FILTER')
+    assert label in viewer.spectra_high
+    # Даже 10x FILTER не меняет ISO-уровень: он считается по HIGH
+    viewer.archive_iso = {}
+    viewer.spectra_data = {lbl: [(f, a * 10.0) for f, a in pts]
+                           for lbl, pts in viewer.spectra_data.items()}
+    viewer._draw_lines()
+    assert viewer.iso_levels[label] == pytest.approx(level_high)
+
+
+def test_both_mode_draws_two_lines(viewer, sample_zip):
+    """BOTH: HIGH сплошной + FILTER пунктиром."""
+    _plot_2d(viewer, sample_zip)
+    viewer._channel_click('BOTH')
+
+    assert viewer.channel_mode == 'BOTH'
+    assert len(viewer.lines) == 2
+    assert viewer.lines[1].get_linestyle() == '--'
+    assert 'HIGH + FILTER' in viewer.fig._suptitle.get_text()
+
+
+def test_peak_bands_expand_in_filter(viewer):
+    """В FILTER/BOTH полоса High-маркеров расширяется до 12800 Гц."""
+    assert viewer._peak_bands()[-1] == (500, 5000)
+    viewer.channel_mode = 'FILTER'
+    assert viewer._peak_bands()[-1] == (500, 12800)
+    viewer.channel_mode = 'BOTH'
+    assert viewer._peak_bands()[-1] == (500, 12800)
+    viewer.channel_mode = 'HIGH'
+
+
+def _fake_archives(n=8):
+    return [{'label': f'{i:02d}.10.2025 (WTG35) 1120rpm/3416kW #{36100 + i}'}
+            for i in range(1, n + 1)]
+
+
+def test_archive_panel_scroll(viewer):
+    """Окно списка — 7 строк, прокрутка с клампингом."""
+    viewer.archives = _fake_archives(8)
+    viewer._update_checkboxes()
+    assert viewer.check_axes.get_title() == 'Архивов: 8 · 1-7'
+
+    viewer._scroll_archives(1)
+    assert viewer.archive_scroll == 1
+    assert viewer.check_axes.get_title() == 'Архивов: 8 · 2-8'
+
+    viewer._scroll_archives(5)
+    assert viewer.archive_scroll == 1
+
+    viewer._scroll_archives(-9)
+    assert viewer.archive_scroll == 0
+
+
+def test_archive_sort_toggle(viewer):
+    """Сортировка дата ⇄ зона."""
+    viewer.archives = _fake_archives(3)
+    viewer._update_checkboxes()
+    assert viewer.archive_sort == 'date'
+    assert viewer.sort_btn.label.get_text() == 'дата'
+
+    viewer._sort_click(None)
+    assert viewer.archive_sort == 'zone'
+    assert viewer.sort_btn.label.get_text() == 'зона'
+
+    viewer._sort_click(None)
+    assert viewer.archive_sort == 'date'
+    assert viewer.sort_btn.label.get_text() == 'дата'
+
+
+def test_archive_badge_shows_zone(viewer, sample_zip):
+    """Метка архива содержит бейдж зоны и уровень ISO."""
+    archive = _add_archive(viewer, sample_zip)
+    badge = viewer._archive_display_label(archive)
+    assert badge.startswith(archive['label'])
+    assert '· A' in badge
+    assert 'мм/с' in badge
+
+
+def test_record_days(viewer):
+    """Дни от первой записи для тренда."""
+    days = viewer._record_days([
+        '03.10.2025 (WTG35) 1120rpm/3416kW #1',
+        '10.10.2025 (WTG35) 1120rpm/3416kW #2',
+        '24.10.2025 (WTG35) 1120rpm/3416kW #3',
+    ])
+    assert days == [0, 7, 21]
+    assert viewer._record_days(['без даты']) is None
+
+
+def test_conclusion_text_has_blocks(viewer, sample_zip):
+    """Текст заключения содержит все блоки."""
+    _plot_2d(viewer, sample_zip)
+    text = viewer._build_conclusion_text()
+    for block in ('СОСТОЯНИЕ', 'ПРИЗНАКИ В ЗАПИСИ',
+                  'ПРЕДПОЛАГАЕМЫЕ НЕИСПРАВНОСТИ', 'ПРОГНОЗ РАЗВИТИЯ',
+                  'ОГРАНИЧЕНИЯ'):
+        assert block in text
+    assert 'HIGH' in text
+    assert 'мм/с' in text
+
+
+def test_export_conclusion_writes_md(viewer, sample_zip, tmp_path, monkeypatch):
+    """Экспорт .md пишет Markdown-файл с текстом заключения."""
+    import main
+
+    _plot_2d(viewer, sample_zip)
+    viewer.last_conclusion = 'ТЕКСТ ЗАКЛЮЧЕНИЯ'
+    real_path = main.Path
+
+    class FakePath:
+        def __init__(self, *args):
+            self._p = real_path(*args)
+
+        @property
+        def parent(self):
+            return tmp_path
+
+        def __truediv__(self, other):
+            return tmp_path / other
+
+    monkeypatch.setattr(main, 'Path', FakePath)
+    viewer._export_conclusion()
+
+    files = list(tmp_path.glob('kubatron_conclusion_*.md'))
+    assert len(files) == 1
+    content = files[0].read_text(encoding='utf-8')
+    assert content.startswith('# KUBATRON')
+    assert 'ТЕКСТ ЗАКЛЮЧЕНИЯ' in content

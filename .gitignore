@@ -13,5 +13,9 @@ build/
 stdout.txt
 stderr.txt
 
+# Снимки экрана и выгрузки заключений (пользовательские артефакты)
+kubatron_*.png
+kubatron_conclusion_*.md
+
 # Local vendor data (Service Panel, manuals, ~1.1 GB)
 SGRE/
