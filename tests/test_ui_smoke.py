@@ -3,6 +3,9 @@
 
 import time
 
+import numpy as np
+import pytest
+
 from parsers.rd2_parser import MultiSensorRD2Parser
 
 
@@ -32,9 +35,16 @@ def test_plot_empty_creates_ui(viewer):
     assert viewer.process_btn.hovercolor == '#8A8A8A'
     assert viewer.mode_btn.hovercolor == '#8A8A8A'
 
-    assert main.APP_TITLE == 'KUBATRON v1.6.1'
+    assert main.APP_TITLE == 'KUBATRON v1.7.0'
     assert 'KUBATRON' in viewer.fig._suptitle.get_text()
     assert viewer.empty_text is not None
+    # Кнопки отображения: Y (g/мм/с), dB, Hz, Снимок
+    assert viewer.y_btn.label.get_text() == 'g'
+    assert viewer.db_btn is not None
+    assert viewer.freq_btn is not None
+    assert viewer.snapshot_btn is not None
+    assert viewer.gauge_ax is not None
+    assert viewer.legend_ax is not None
 
 
 def test_hover_colors_follow_state(viewer):
@@ -151,3 +161,141 @@ def test_build_archive_label(viewer, sample_zip):
     assert archive['time'] == '00:43:39'
     assert archive['wtg'] == 'WTG35'
     assert archive['record_num'] == '36106'
+
+
+# ─── Блок 1: пороги ISO, индикатор запаса, ось Y ───
+
+def _plot_2d(viewer, sample_zip):
+    """Подготовить 2D-график по одной записи."""
+    _add_archive(viewer, sample_zip)
+    viewer._update_checkboxes()
+    viewer.selected_indices = {0}
+    viewer._mode_click(None)
+    assert viewer.analysis_mode == '2D'
+    assert viewer.load_spectra(2, 'HIGH') is True
+    viewer._has_data = True
+    viewer.plot_cascade('2D test')
+
+
+def test_y_mode_adds_iso_thresholds(viewer, sample_zip):
+    """В режиме мм/с появляются линии порогов и заливка зон."""
+    _plot_2d(viewer, sample_zip)
+    assert viewer.y_mode == 'accel'
+    assert viewer.threshold_lines == []
+    assert viewer.zone_spans == []
+
+    viewer._y_mode_click(None)
+
+    assert viewer.y_mode == 'velocity'
+    assert viewer.y_btn.label.get_text() == 'мм/с'
+    assert len(viewer.threshold_lines) == 3
+    assert len(viewer.zone_spans) == 4
+    assert 'Velocity' in viewer.ax.get_ylabel()
+
+    viewer._y_mode_click(None)
+    assert viewer.y_mode == 'accel'
+    assert viewer.threshold_lines == []
+    assert 'Acceleration (g)' == viewer.ax.get_ylabel()
+
+
+def test_iso_gauge_shows_level_and_margin(viewer, sample_zip):
+    """Индикатор показывает уровень, зону и запас до D."""
+    _plot_2d(viewer, sample_zip)
+
+    level = viewer._current_iso_level()
+    assert level is not None
+    # Синтетика: 1 м/с² @ 50 Гц -> ~2.25 мм/с -> зона A
+    assert 0.1 < level < 2.3
+    title = viewer.gauge_ax.get_title()
+    assert 'мм/с' in title
+    assert 'зона A' in title
+    assert 'до D' in title
+
+
+def test_iso_gauge_empty_state(viewer):
+    """Без данных индикатор не падает и пишет «нет данных»."""
+    assert viewer._current_iso_level() is None
+    assert 'нет данных' in viewer.gauge_ax.get_title()
+
+
+def test_db_scale(viewer, sample_zip):
+    """Логарифмическая шкала: 0 dB = 1 mg."""
+    _plot_2d(viewer, sample_zip)
+    assert not viewer.db_scale
+
+    viewer._db_click(None)
+
+    assert viewer.db_scale is True
+    assert 'dB' in viewer.ax.get_ylabel()
+    y0, y1 = viewer.ax.get_ylim()
+    assert y1 - y0 == pytest.approx(100.0, abs=1e-6)
+
+    viewer._db_click(None)
+    assert viewer.db_scale is False
+    assert 'Acceleration (g)' == viewer.ax.get_ylabel()
+
+
+def test_char_freq_lines(viewer, sample_zip):
+    """Линии характерных частот: 100 Гц, GMF3, 2xGMF3."""
+    _plot_2d(viewer, sample_zip)
+    assert viewer.char_lines == []
+
+    viewer._char_freq_click(None)
+
+    assert viewer.show_char_freqs is True
+    assert len(viewer.char_lines) == 3
+    xdata = sorted(line.get_xdata()[0] for line in viewer.char_lines)
+    assert xdata == [100.0, 541.0, 1082.0]
+
+
+def test_auto_ylim_clips_single_outlier(viewer):
+    """Одиночный выброс (x20 над полом) не сжимает шумовую дорожку."""
+    viewer.analysis_mode = '2D'
+    viewer._rebuild_axes('2D')
+
+    freq = np.linspace(0.625, 5120.0, 1001)
+    amp = np.concatenate([np.full(1000, 0.01), [1.0]])
+    viewer._apply_auto_ylim([amp], [freq])
+    top = viewer.ax.get_ylim()[1]
+    assert 0 < top < 0.5
+
+    # Много пиков (реальный спектр) — масштаб по максимуму, без обрезки
+    amp = np.linspace(0.0, 1.0, 1001) ** 3
+    viewer._apply_auto_ylim([amp], [freq])
+    assert viewer.ax.get_ylim()[1] == pytest.approx(1.05, rel=0.02)
+
+
+def test_auto_ylim_velocity_keeps_iso_bounds(viewer):
+    """В мм/с ось включает порог D=7.8, а X — полосу ISO с запасом до 2xGMF3."""
+    viewer.analysis_mode = '2D'
+    viewer._rebuild_axes('2D')
+    viewer.y_mode = 'velocity'
+
+    freq = np.linspace(0.625, 5120.0, 1001)
+    viewer._apply_auto_ylim([np.full(1001, 0.01)], [freq])
+
+    assert viewer.ax.get_ylim()[1] >= 7.8
+    assert viewer.ax.get_xlim() == (10.0, 1100.0)
+
+
+def test_no_autosave_on_plot(viewer, sample_zip, monkeypatch):
+    """PNG сохраняется только по кнопке «Снимок»."""
+    import main
+
+    calls = []
+    monkeypatch.setattr(main.plt, 'savefig', lambda *a, **k: calls.append(a))
+    monkeypatch.setattr(viewer.fig, 'savefig', lambda *a, **k: calls.append(a))
+
+    _plot_2d(viewer, sample_zip)
+    assert calls == []
+
+    viewer._save_snapshot(None)
+    assert len(calls) == 1
+
+
+def test_legend_in_right_panel(viewer, sample_zip):
+    """Легенда вынесена из области графика в правую панель."""
+    _plot_2d(viewer, sample_zip)
+    assert viewer.legend is not None
+    assert viewer.legend.axes is viewer.legend_ax
+    assert viewer.ax.get_legend() is None

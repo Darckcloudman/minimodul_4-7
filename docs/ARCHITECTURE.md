@@ -18,8 +18,7 @@ minimodul_4-7/
 │   └── rd2_parser.py               # Парсер .rd2 + анализатор вибрации
 ├── utils/
 │   ├── __init__.py
-│   └── conversions.py              # Преобразование единиц
-├── docs/
+│   └── conversions.py              # Преобразование единиц├── docs/
 │   ├── ISO_10816.md                # Стандарт ISO 10816
 │   ├── ALGORITHMS.md               # Алгоритмы (FFT, RMS, пики)
 │   └── ARCHITECTURE.md             # Этот файл
@@ -76,8 +75,14 @@ minimodul_4-7/
 |-------|------------|
 | `calculate_rms(values)` | Расчёт RMS (СКЗ) |
 | `calculate_spectrum(values, fs)` | FFT анализ |
-| `determine_zone(rms)` | Зона по ISO 10816 |
+| `determine_zone(rms)` | Зона по ISO 10816 (вход — мм/с) |
 | `find_spectrum_peaks(freq, amp)` | Поиск пиков |
+| `accel_spectrum_to_velocity(freq, amp)` | Спектр ускорения → виброскорость (мм/с) |
+| `iso_velocity_rms(freq, amp)` | СКЗ виброскорости в полосе 10–1000 Гц |
+| `to_g(values)` | м/с² → g (для отображения) |
+
+**Единицы:** `INPUT_UNITS = 'm/s2'` — сырые данные SMP12C в м/с², не в g
+(проверено на парке: RMS 5.85 м/с² = 0.6 g, норма).
 
 ### 3. utils/conversions.py
 
