@@ -4,6 +4,52 @@
 
 ---
 
+## [Unreleased]
+
+### 🧩 Ядро анализа M0–M3 и конспект в документации
+
+#### Новое
+
+- **Пакет `kubatron/`** — ядро анализа, независимое от интерфейса
+  (только `numpy`):
+  - `kubatron/parsers/` (M0) — `ArchiveReader` для ZIP, RWD, каталога
+    и одиночного `.rd2`, CRC-32, `ARCHIVE_CORRUPTED`, единый разбор
+    5-строчной шапки (`HeaderParserMixin`), модели `ChannelData`,
+    `RecordData`, `ArchiveResult`;
+  - `kubatron/quality/` (M1) — 10 базовых проверок, 11 гейтов,
+    серьёзности INFO/WARNING/BLOCK, матрица блокировки методов,
+    зоны ISO с `NOT_COMPUTED` при неподтверждённых единицах;
+  - `kubatron/analysis/frequency_model.py` (M2) — частоты от RPM
+    конкретной записи, подшипники, ШИМ, наблюдаемость;
+  - `kubatron/analysis/resolvability.py` (M2) — `RESOLVED` /
+    `AMBIGUOUS` / `NOT_RESOLVABLE` / `OUT_OF_BAND`, коллизии,
+    правило «неподтверждённая геометрия подшипника не даёт вывода»;
+  - `kubatron/analysis/analysis_stat_spectrum.py` (M3) — статистики,
+    спектр с окном Ханна и ENBW, поиск пиков без `scipy`,
+    виброскорость в полосе 10–1000 Гц.
+- **Конфиги** `config/quality_gates.json` и
+  `config/kubatron_frequencies.json`: все пороги, полосы, допуски,
+  геометрия подшипников и передаточное число вынесены из кода.
+- **Конспект** `docs/KUBATRON_CORE.md` — назначение, правила,
+  статусы, конфиги, пример использования и ограничения M0–M3.
+- **Справка «?»** — раздел «Ядро анализа (M0–M3)» с пояснениями
+  по чтению записей, контролю качества, частотной модели и статистике.
+
+#### Изменено
+
+- `parsers/rd2_parser.py` переведён на общий `HeaderParserMixin`:
+  две копии `_parse_header` удалены, файл сократился с 434 до 366 строк.
+
+#### Тесты
+
+- `tests/test_kubatron_parser.py` (M0, 23), `tests/test_quality_gates.py`
+  (M1, 32), `tests/test_resolvability.py` (M2, 26),
+  `tests/test_stat_spectrum.py` (M3, 18). Полный набор — **177 тестов**.
+- Тестовая запись `test_data/m2_record/` (24 файла `.rd2`) для проверки
+  разрешимости на реальных данных.
+
+---
+
 ## [1.8.0] - 2026-12-06
 
 ### 🔬 Каналы HIGH/FILTER/BOTH, методы анализа и автоматическое заключение

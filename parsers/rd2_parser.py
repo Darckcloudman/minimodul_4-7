@@ -16,6 +16,8 @@ import re
 import zipfile
 from pathlib import Path
 
+from kubatron.parsers.header_parser import HeaderParserMixin
+
 
 def extract_number(value: str) -> float:
     """Извлечь число из строки с единицами (например, '25600 Hz' -> 25600.0)"""
@@ -31,7 +33,7 @@ def _parse_key_value_line(metadata: dict, line: str, mapping: dict):
             metadata[mapping[part]] = parts[i + 1]
 
 
-class RD2Parser:
+class RD2Parser(HeaderParserMixin):
     """Парсер файлов .rd2/.rw2 SMP12C"""
 
     def __init__(self, filepath: str):
@@ -49,74 +51,6 @@ class RD2Parser:
         self._parse_data(lines[5:])
         return {'metadata': self.metadata, 'timestamps': self.timestamps, 'values': self.data}
 
-    def _parse_header(self, header_lines: list):
-        line1 = header_lines[0].strip().split(', ')
-        self.metadata['record_number'] = line1[0]
-        self.metadata['sensor_serial'] = line1[0]
-        self.metadata['record_datetime'] = line1[1]
-        self.metadata['turbine_id'] = line1[2]
-        self.metadata['wtg_id'] = line1[3]
-        self.metadata['sensor_name'] = line1[4]
-
-        line2_mapping = {'Sampling Time': 'sampling_time', 'Sampling Frequency': 'sampling_frequency',
-                         'Samples': 'samples', 'Duration': 'record_length'}
-        _parse_key_value_line(self.metadata, header_lines[1], line2_mapping)
-        if 'sampling_time' not in self.metadata:
-            line2 = header_lines[1].strip().split(', ')
-            self.metadata['sampling_time'] = extract_number(line2[0])
-            self.metadata['sampling_frequency'] = extract_number(line2[1])
-            self.metadata['samples'] = int(extract_number(line2[2]))
-            self.metadata['record_length'] = extract_number(line2[4]) if len(line2) > 4 else 0.0
-        else:
-            self.metadata['sampling_time'] = float(extract_number(self.metadata['sampling_time']))
-            self.metadata['sampling_frequency'] = float(extract_number(self.metadata['sampling_frequency']))
-            self.metadata['samples'] = int(extract_number(self.metadata['samples']))
-            self.metadata['record_length'] = float(extract_number(self.metadata['record_length']))
-
-        line3_mapping = {'Generator Speed': 'generator_speed', 'Active Power': 'active_power',
-                         'Wind Speed': 'wind_speed', 'Cumulative Power': 'cumulative_power'}
-        _parse_key_value_line(self.metadata, header_lines[2], line3_mapping)
-        if 'generator_speed' not in self.metadata:
-            line3 = header_lines[2].strip().split(', ')
-            self.metadata['generator_speed'] = int(extract_number(line3[0]))
-            self.metadata['active_power'] = int(extract_number(line3[1]))
-            self.metadata['wind_speed'] = extract_number(line3[2])
-            self.metadata['cumulative_power'] = extract_number(line3[4]) if len(line3) > 4 else 0.0
-        else:
-            self.metadata['generator_speed'] = int(extract_number(self.metadata['generator_speed']))
-            self.metadata['active_power'] = int(extract_number(self.metadata['active_power']))
-            self.metadata['wind_speed'] = extract_number(self.metadata['wind_speed'])
-            self.metadata['cumulative_power'] = extract_number(self.metadata['cumulative_power'])
-
-        line4_mapping = {'Device': 'device', 'Serial Number': 'device_serial',
-                         'MAC': 'mac_address', 'IP': 'ip_address', 'FW version': 'firmware_version'}
-        _parse_key_value_line(self.metadata, header_lines[3], line4_mapping)
-        if 'device' not in self.metadata:
-            line4 = header_lines[3].strip().split(', ')
-            self.metadata['device'] = line4[0].replace('Device: ', '')
-            if len(line4) > 1: self.metadata['device_serial'] = line4[1].replace('SN: ', '')
-            if len(line4) > 2: self.metadata['mac_address'] = line4[2].replace('MAC: ', '')
-            if len(line4) > 3: self.metadata['ip_address'] = line4[3].replace('IP: ', '')
-            if len(line4) > 4: self.metadata['firmware_version'] = line4[4].replace('FW: ', '')
-
-        line5_mapping = {'Number of Configuration': 'config_number',
-                         'Configuration Table Version': 'config_table_version',
-                         'Layout Version': 'layout_version', 'Exception Applied': 'exception_applied',
-                         'PLC IP Address': 'plc_ip'}
-        _parse_key_value_line(self.metadata, header_lines[4], line5_mapping)
-        if 'config_number' not in self.metadata:
-            line5 = header_lines[4].strip().split(', ')
-            self.metadata['config_number'] = int(extract_number(line5[0].replace('Config: ', '')))
-            if len(line5) > 1: self.metadata['config_table_version'] = int(extract_number(line5[1].replace('Table: ', '')))
-            if len(line5) > 2: self.metadata['layout_version'] = int(extract_number(line5[2].replace('Layout: ', '')))
-            if len(line5) > 3: self.metadata['exception_applied'] = int(extract_number(line5[3].replace('Exception: ', '')))
-            if len(line5) > 4: self.metadata['plc_ip'] = line5[4].replace('PLC: ', '')
-        else:
-            self.metadata['config_number'] = int(extract_number(self.metadata['config_number']))
-            self.metadata['config_table_version'] = int(extract_number(self.metadata['config_table_version']))
-            self.metadata['layout_version'] = int(extract_number(self.metadata['layout_version']))
-            self.metadata['exception_applied'] = int(extract_number(self.metadata['exception_applied']))
-
     def _parse_data(self, data_lines: list):
         timestamps, values = [], []
         for line in data_lines:
@@ -131,7 +65,7 @@ class RD2Parser:
         self.data = np.array(values)
 
 
-class RD2ParserFromContent:
+class RD2ParserFromContent(HeaderParserMixin):
     """Парсер для чтения .rd2 из строкового содержимого (для ZIP)."""
 
     def __init__(self, content: str):
@@ -148,74 +82,6 @@ class RD2ParserFromContent:
         self._parse_header(lines[:5])
         self._parse_data(lines[5:])
         return {'metadata': self.metadata, 'timestamps': self.timestamps, 'values': self.data}
-
-    def _parse_header(self, header_lines: list):
-        line1 = header_lines[0].strip().split(', ')
-        self.metadata['record_number'] = line1[0]
-        self.metadata['sensor_serial'] = line1[0]
-        self.metadata['record_datetime'] = line1[1]
-        self.metadata['turbine_id'] = line1[2]
-        self.metadata['wtg_id'] = line1[3]
-        self.metadata['sensor_name'] = line1[4]
-
-        line2_mapping = {'Sampling Time': 'sampling_time', 'Sampling Frequency': 'sampling_frequency',
-                         'Samples': 'samples', 'Duration': 'record_length'}
-        _parse_key_value_line(self.metadata, header_lines[1], line2_mapping)
-        if 'sampling_time' not in self.metadata:
-            line2 = header_lines[1].strip().split(', ')
-            self.metadata['sampling_time'] = extract_number(line2[0])
-            self.metadata['sampling_frequency'] = extract_number(line2[1])
-            self.metadata['samples'] = int(extract_number(line2[2]))
-            self.metadata['record_length'] = extract_number(line2[4]) if len(line2) > 4 else 0.0
-        else:
-            self.metadata['sampling_time'] = float(extract_number(self.metadata['sampling_time']))
-            self.metadata['sampling_frequency'] = float(extract_number(self.metadata['sampling_frequency']))
-            self.metadata['samples'] = int(extract_number(self.metadata['samples']))
-            self.metadata['record_length'] = float(extract_number(self.metadata['record_length']))
-
-        line3_mapping = {'Generator Speed': 'generator_speed', 'Active Power': 'active_power',
-                         'Wind Speed': 'wind_speed', 'Cumulative Power': 'cumulative_power'}
-        _parse_key_value_line(self.metadata, header_lines[2], line3_mapping)
-        if 'generator_speed' not in self.metadata:
-            line3 = header_lines[2].strip().split(', ')
-            self.metadata['generator_speed'] = int(extract_number(line3[0]))
-            self.metadata['active_power'] = int(extract_number(line3[1]))
-            self.metadata['wind_speed'] = extract_number(line3[2])
-            self.metadata['cumulative_power'] = extract_number(line3[4]) if len(line3) > 4 else 0.0
-        else:
-            self.metadata['generator_speed'] = int(extract_number(self.metadata['generator_speed']))
-            self.metadata['active_power'] = int(extract_number(self.metadata['active_power']))
-            self.metadata['wind_speed'] = extract_number(self.metadata['wind_speed'])
-            self.metadata['cumulative_power'] = extract_number(self.metadata['cumulative_power'])
-
-        line4_mapping = {'Device': 'device', 'Serial Number': 'device_serial',
-                         'MAC': 'mac_address', 'IP': 'ip_address', 'FW version': 'firmware_version'}
-        _parse_key_value_line(self.metadata, header_lines[3], line4_mapping)
-        if 'device' not in self.metadata:
-            line4 = header_lines[3].strip().split(', ')
-            self.metadata['device'] = line4[0].replace('Device: ', '')
-            if len(line4) > 1: self.metadata['device_serial'] = line4[1].replace('SN: ', '')
-            if len(line4) > 2: self.metadata['mac_address'] = line4[2].replace('MAC: ', '')
-            if len(line4) > 3: self.metadata['ip_address'] = line4[3].replace('IP: ', '')
-            if len(line4) > 4: self.metadata['firmware_version'] = line4[4].replace('FW: ', '')
-
-        line5_mapping = {'Number of Configuration': 'config_number',
-                         'Configuration Table Version': 'config_table_version',
-                         'Layout Version': 'layout_version', 'Exception Applied': 'exception_applied',
-                         'PLC IP Address': 'plc_ip'}
-        _parse_key_value_line(self.metadata, header_lines[4], line5_mapping)
-        if 'config_number' not in self.metadata:
-            line5 = header_lines[4].strip().split(', ')
-            self.metadata['config_number'] = int(extract_number(line5[0].replace('Config: ', '')))
-            if len(line5) > 1: self.metadata['config_table_version'] = int(extract_number(line5[1].replace('Table: ', '')))
-            if len(line5) > 2: self.metadata['layout_version'] = int(extract_number(line5[2].replace('Layout: ', '')))
-            if len(line5) > 3: self.metadata['exception_applied'] = int(extract_number(line5[3].replace('Exception: ', '')))
-            if len(line5) > 4: self.metadata['plc_ip'] = line5[4].replace('PLC: ', '')
-        else:
-            self.metadata['config_number'] = int(extract_number(self.metadata['config_number']))
-            self.metadata['config_table_version'] = int(extract_number(self.metadata['config_table_version']))
-            self.metadata['layout_version'] = int(extract_number(self.metadata['layout_version']))
-            self.metadata['exception_applied'] = int(extract_number(self.metadata['exception_applied']))
 
     def _parse_data(self, data_lines: list):
         timestamps, values = [], []

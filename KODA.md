@@ -23,6 +23,11 @@
 ```
 minimodul_4-7/                    # историческое имя папки; продукт — KUBATRON
 ├── main.py                       # Главный модуль — класс CascadeSpectrumViewer (UI + визуализация)
+├── kubatron/                     # ядро анализа M0–M3 (без UI, только numpy)
+│   ├── parsers/                  # M0: ArchiveReader, ChannelData, HeaderParserMixin
+│   ├── quality/                  # M1: базовые проверки, гейты, зоны NOT_COMPUTED
+│   └── analysis/                 # M2–M3: FrequencyModel, resolvability, analysis_stat_spectrum
+├── config/                       # kubatron_frequencies.json, quality_gates.json
 ├── parsers/
 │   ├── __init__.py
 │   └── rd2_parser.py             # Парсеры .rd2/ZIP + VibrationAnalyzer (FFT, RMS, пики, зоны)
@@ -33,10 +38,15 @@ minimodul_4-7/                    # историческое имя папки; 
 │   ├── conftest.py               # Agg-backend, синтетические .rd2/ZIP, фикстура viewer
 │   ├── test_parser.py            # .rd2, ZIP, одиночный файл, ошибки
 │   ├── test_analyzer.py          # FFT, RMS, зоны ISO, пики
+│   ├── test_kubatron_parser.py   # M0: шапка, каналы, архивы
+│   ├── test_quality_gates.py     # M1: проверки, гейты, зоны
+│   ├── test_resolvability.py     # M2: частоты, коллизии, выводы
+│   ├── test_stat_spectrum.py     # M3: статистики, спектр, пики, виброскорость
 │   └── test_ui_smoke.py          # UI, режимы, чек-боксы, кэш, фоновый парсинг
 ├── docs/
 │   ├── ISO_10816.md              # Стандарт ISO 10816-21:2015: зоны A/B/C/D, пороги
 │   ├── ALGORITHMS.md             # FFT, RMS, поиск пиков, каскад, анимация, парсинг
+│   ├── KUBATRON_CORE.md          # Конспект M0–M3: правила, статусы, конфиги
 │   └── ARCHITECTURE.md           # Архитектура (частично устарел — см. раздел 9)
 ├── test_data/
 │   └── cascade_extracted/        # 384 файла .rd2 (8 датчиков × 3 фильтра × ~16 дат)
@@ -67,10 +77,11 @@ pip install -r requirements.txt
 ### Запуск
 
 ```powershell
-# Вариант 1 — BAT-файл
-.\CascadeSpectrumTest.bat
+# Вариант 1 — BAT-файл с рабочего стола
+C:\Users\79537\Desktop\KUBATRON.bat
 
 # Вариант 2 — напрямую
+cd D:\Coding\minimodul_4-7
 python main.py
 ```
 
@@ -87,10 +98,16 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-29 тестов, GUI не требуется (`Agg`):
+29 базовых тестов UI и парсеров, GUI не требуется (`Agg`):
 - `tests/test_parser.py` — `RD2Parser`, `RD2ParserFromContent`, `MultiSensorRD2Parser` (ZIP, одиночный `.rd2`, неполный архив, ошибки);
 - `tests/test_analyzer.py` — FFT, RMS, зоны ISO, поиск пиков;
 - `tests/test_ui_smoke.py` — UI, 2D⇄3D, Bands, `CheckButtons`, кэш, фоновый парсинг, отсутствующий датчик.
+
+Ядро M0–M3 (всего в наборе 177 тестов):
+- `tests/test_kubatron_parser.py` — M0: шапка, каналы, архивы;
+- `tests/test_quality_gates.py` — M1: проверки, гейты, зоны;
+- `tests/test_resolvability.py` — M2: частоты, коллизии, выводы;
+- `tests/test_stat_spectrum.py` — M3: статистики, спектр, пики, виброскорость.
 
 ---
 
@@ -151,8 +168,33 @@ python -m pytest
 | `_show_help(event)` | Окно справки на tkinter (алгоритмы, ISO, управление) |
 | `_get_zone(v)` | Зона ISO: `v*10` затем пороги 2.3 / 4.5 / 7.8 |
 
-### parsers/rd2_parser.py
+### kubatron/ — ядро анализа (M0–M3)
 
+Пакет не зависит от UI и от Prometheus. Импортируется как `kubatron.*`,
+используется тестами и доступен для подключения к `main.py` на этапе M9.
+
+| Модуль | Этап | Назначение |
+|--------|------|------------|
+| `kubatron/parsers/archive_reader.py` | M0 | чтение ZIP/RWD/каталога, CRC-32, `ARCHIVE_CORRUPTED` |
+| `kubatron/parsers/channel_data.py` | M0 | `ChannelData`, `RecordData`, `ArchiveResult` |
+| `kubatron/parsers/header_parser.py` | M0 | единый разбор шапки, `HeaderParserMixin` |
+| `kubatron/quality/` | M1 | 10 проверок §2.1, 11 гейтов §2.2, раздел B |
+| `kubatron/analysis/frequency_model.py` | M2 | частоты из RPM записи, подшипники, ШИМ |
+| `kubatron/analysis/resolvability.py` | M2 | `RESOLVED`/`AMBIGUOUS`/`NOT_RESOLVABLE`/`OUT_OF_BAND` |
+| `kubatron/analysis/analysis_stat_spectrum.py` | M3 | статистики §7.1–§7.2, FFT Hann, пики, виброскорость |
+
+Все числа — в `config/kubatron_frequencies.json` (частоты) и
+`config/quality_gates.json` (пороги гейтов). В коде констант нет.
+
+Тесты: `tests/test_kubatron_parser.py` (M0), `tests/test_quality_gates.py` (M1),
+`tests/test_resolvability.py` (M2), `tests/test_stat_spectrum.py` (M3).
+Реальная запись для тестов: `test_data/m2_record/` (24 `.rd2`).
+
+`parsers/rd2_parser.py` (старый парсер приложения) переведён на общий
+`HeaderParserMixin`; класс `VibrationAnalyzer` оставлен как есть — его
+использует UI.
+
+### parsers/rd2_parser.py
 | Класс | Назначение |
 |-------|------------|
 | `RD2Parser` | Парсинг файла .rd2 с диска (5 строк заголовка + данные) |

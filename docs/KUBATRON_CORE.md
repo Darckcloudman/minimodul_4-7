@@ -1,0 +1,335 @@
+# Ядро анализа KUBATRON (M0–M3)
+
+Конспект модулей `kubatron/`: что они делают, какие правила соблюдают
+и где лежат числа. Пакет не зависит от интерфейса и использует только
+`numpy`.
+
+---
+
+## 1. Назначение и границы
+
+`kubatron/` — слой анализа между файлами записей и интерфейсом:
+
+```text
+ZIP / .rd2
+   → M0: чтение и метаданные
+   → M1: можно ли анализировать эти данные
+   → M2: какие частоты искать и что из них можно выводить
+   → M3: статистики, спектр, пики, виброскорость
+```
+
+Правила, общие для всех модулей:
+
+- числа (передаточное число, зубья, пороги, полосы) не хранятся в коде —
+  только в `config/`;
+- RPM берётся из конкретной записи, а не из константы;
+- если данных недостаточно, модуль возвращает честный отказ
+  (`NOT_COMPUTED`, `NOT_RESOLVABLE`, `OUT_OF_BAND`), а не «красивый» вывод;
+- единицы величин проверяются до расчёта зон и порогов.
+
+---
+
+## 2. Структура пакета
+
+| Модуль | Этап | Назначение |
+| --- | --- | --- |
+| `kubatron/parsers/archive_reader.py` | M0 | чтение ZIP, RWD, каталога, одиночного `.rd2`; CRC-32 |
+| `kubatron/parsers/channel_data.py` | M0 | `ChannelData`, `RecordData`, `ArchiveResult`, статусы |
+| `kubatron/parsers/header_parser.py` | M0 | единый разбор 5-строчной шапки, `HeaderParserMixin` |
+| `kubatron/quality/basic_checks.py` | M1 | 10 базовых проверок канала и записи |
+| `kubatron/quality/gates.py` | M1 | 11 гейтов, серьёзности, матрица блокировки методов |
+| `kubatron/quality/checker.py` | M1 | `QualityChecker`, `QualityReport`, раздел B |
+| `kubatron/quality/zone_audit.py` | M1 | единицы, `NOT_COMPUTED`, отображение зон |
+| `kubatron/analysis/frequency_model.py` | M2 | частоты от RPM записи, подшипники, ШИМ |
+| `kubatron/analysis/resolvability.py` | M2 | `RESOLVED` / `AMBIGUOUS` / `NOT_RESOLVABLE` / `OUT_OF_BAND` |
+| `kubatron/analysis/analysis_stat_spectrum.py` | M3 | статистики, спектр, пики, виброскорость |
+
+---
+
+## 3. M0 — чтение записей
+
+### Форматы
+
+| Источник | Что читается |
+| --- | --- |
+| ZIP | 24 файла `.rd2`: 8 датчиков × 3 фильтра (`FILTER`, `LOW`, `HIGH`) |
+| RWD | архив с той же структурой каналов |
+| каталог | набор файлов `.rd2` на диске |
+| одиночный `.rd2` | одна запись одного датчика и фильтра |
+
+### Шапка записи
+
+Первые пять строк каждого файла разбираются один раз и одинаково
+для всех слоёв приложения (`HeaderParserMixin`):
+
+| Строка | Поля |
+| --- | --- |
+| 1 | ID замера, дата/время, парк, WTG, датчик |
+| 2 | Sampling Time, Sampling Frequency, Samples, Duration |
+| 3 | Generator Speed, Active Power, Wind Speed, Cumulative Power |
+| 4 | Device, Serial Number, MAC, IP, FW version |
+| 5 | Number of Configuration, Configuration Table Version, Layout Version, Exception Applied, PLC IP |
+
+Поддерживаются оба встречающихся варианта: с названиями полей
+(`Sampling Frequency, 25600, Hz`) и старый позиционный формат.
+
+### Модель данных
+
+- `ChannelData` — один канал: отсчёты, `fs`, метаданные, имя фильтра;
+- `RecordData` — запись: набор каналов и общая шапка;
+- `ArchiveResult` — результат чтения архива целиком.
+
+Ошибки чтения не маскируются: повреждённый архив получает статус
+`ARCHIVE_CORRUPTED`, а не пустые данные.
+
+---
+
+## 4. M1 — контроль качества
+
+### Базовые проверки (10)
+
+| Код | Что проверяется |
+| --- | --- |
+| `IDX_GAP` | пропуски в индексах отсчётов |
+| `TIME_STEP_MISMATCH` | шаг времени не соответствует `1/fs` |
+| `LENGTH_MISMATCH` | число отсчётов не совпадает с шапкой |
+| `DURATION_MISMATCH` | длительность не совпадает с `Samples/fs` |
+| `NON_FINITE` | `NaN` или `Inf` в данных |
+| `CLIPPING_ABSOLUTE` | абсолютный клиппинг по порогу канала |
+| `CLIPPING_PLATEAU` | «полка»: повторение максимума |
+| `RMS_TOO_LOW` | СКЗ ниже минимального уровня |
+| `DEVICE_ID_INCONSISTENT` | разные ID устройства внутри архива |
+| `RPM_MISSING` | в шапке нет оборотов |
+
+### Гейты (11)
+
+| Код | Смысл |
+| --- | --- |
+| `ARCHIVE_CORRUPTED` | архив не читается или повреждён |
+| `SPEED_TEST_MODE` | обороты в тестовом диапазоне 400–600 об/мин |
+| `WIND_SPEED_NOT_POPULATED` | скорость ветра не заполнена |
+| `STATIONARY_PROBABLY` | запись похожа на стоянку |
+| `CONFIG_EXCEPTION_ACTIVE` | `Exception Applied` не равно 0 |
+| `LAYOUT_INCOMPLETE` | Layout не соответствует ожидаемому |
+| `ENVELOPE_RESOLUTION_INSUFFICIENT` | `df` слишком велик для огибающей |
+| `PWM_BAND_NOT_OBSERVABLE` | полоса ШИМ выше Найквиста |
+| `METALSCAN_BIT_FAIL` | бит MetalSCAN не выставлен |
+| `CHANNEL_CONFIG_UNEXPECTED` | неожиданная конфигурация канала |
+| `EXTENDED_RECORD_CONFIG` | расширенная запись (другая длительность) |
+
+Сработавший гейт блокирует не весь анализ, а конкретные методы
+(`GATE_BLOCKED_METHODS`): например, `SPEED_TEST_MODE` запрещает тренды,
+парк и baseline, но не запрещает посмотреть спектр одной записи.
+
+### Серьёзности и статусы
+
+| Понятие | Значения |
+| --- | --- |
+| `Severity` | `INFO`, `WARNING`, `BLOCK` |
+| `GateStatus` | `PASS`, `FIRED`, `NOT_EVALUATED`, `ERROR` |
+| `GateScope` | `ARCHIVE`, `RECORD`, `CHANNEL`, `METHOD` |
+
+`NOT_EVALUATED` и `ERROR` — это не «всё хорошо»: причина пишется
+в отчёт, а не скрывается.
+
+### Зоны ISO
+
+Зона A/B/C/D считается только по виброскорости в мм/с.
+Если единицы не подтверждены, возвращается `NOT_COMPUTED`,
+а интерфейс показывает «—». Пороги зон — в
+`config/quality_gates.json`, раздел `zones.velocity_mm_s`.
+
+---
+
+## 5. M2 — частотная модель и разрешимость
+
+### Частоты от RPM записи
+
+`FrequencyModel(rpm)` строит признаки для конкретной записи:
+
+| Признак | Формула |
+| --- | --- |
+| `1X_HSS` | `rpm / 60` |
+| `2X_HSS` | `2 × f_HSS` |
+| `1X_LSS` | `f_HSS / 106.404` |
+| `3P_LSS` | `3 × f_LSS` |
+| `planet1` | `4 × f_LSS` |
+| `GMF3` | `29 × f_HSS` |
+| `2xGMF3` | `2 × GMF3` |
+| боковые GMF3 | `GMF3 ± k × f_HSS`, `k = 1, 2` |
+| электрика | `100`, `150`, `200` Гц |
+| подшипники | BPFO, BPFI, FTF, BSF по геометрии |
+| ШИМ | 2000–4000 Гц (оценка) |
+
+Передаточное число, число зубьев, полюса и геометрия подшипников —
+в `config/kubatron_frequencies.json`. В коде этих чисел нет.
+
+### Подшипники
+
+- `source: unknown` или отсутствие геометрии — подшипник пропускается
+  (`skipped_bearings`);
+- `verified: false` — частота рассчитывается, но в выводы не попадает;
+- два подшипника с одинаковым отношением `d_b/D` могут быть неразличимы
+  (`inseparable_with`), это отдельный запрет на вывод.
+
+### Разрешимость
+
+| Статус | Условие |
+| --- | --- |
+| `RESOLVED` | расстояние до соседней линии `Δ ≥ 3·df` |
+| `AMBIGUOUS` | `2·df ≤ Δ < 3·df` |
+| `NOT_RESOLVABLE` | `Δ < 2·df` |
+| `OUT_OF_BAND` | частота выше Найквиста канала |
+
+Вывод (`conclusion_allowed`) разрешён только если одновременно:
+
+- статус `RESOLVED` или `AMBIGUOUS`;
+- наблюдаемость `NORMAL`;
+- для подшипника геометрия подтверждена (`verified: true`);
+- нет неразличимого двойника;
+- нет коллизии, блокирующей вывод.
+
+### Проверка на реальной записи
+
+Запись 38408, WTG37, 1123 об/мин, 24 канала:
+
+| Статус | Количество |
+| --- | --- |
+| `RESOLVED` | 246 |
+| `AMBIGUOUS` | 29 |
+| `NOT_RESOLVABLE` | 101 |
+| `OUT_OF_BAND` | 188 |
+| Выводов разрешено | 224 |
+
+Подшипники 6036 и NU236 пропущены (нет геометрии); 32038, 32238,
+230/980 и 231/630 рассчитаны, но не подтверждены и в выводы не попали.
+
+---
+
+## 6. M3 — статистика и спектр
+
+### Статистики канала
+
+`compute_statistics(values, fs)` возвращает:
+
+| Величина | Смысл |
+| --- | --- |
+| `rms` | СКЗ сигнала |
+| `peak` | максимальное абсолютное значение |
+| `crest` | пик-фактор `peak / rms` |
+| `kurtosis` | эксцесс (нормальное распределение ≈ 3) |
+| `skewness` | асимметрия |
+| `peak_to_peak` | размах |
+| `outliers_4rms_per_1000` | выбросы > 4·СКЗ на 1000 отсчётов |
+| `outliers_6rms_per_1000` | выбросы > 6·СКЗ на 1000 отсчётов |
+| `zero_crossing_rate` | частота пересечений нуля |
+
+### Спектр
+
+`compute_spectrum(values, fs)`:
+
+- окно Ханна;
+- нормировка `|X| / Σw`;
+- удвоение амплитуд, кроме постоянной составляющей;
+- последний бин делится на 2 при чётном числе отсчётов;
+- `enbw = 1.5` для окна Ханна и `1.0` без окна.
+
+### Пики
+
+`find_peaks(spectrum)` ищет локальные максимумы и оценивает prominence
+без `scipy`:
+
+- порог `prominence ≥ 5 %` от максимальной амплитуды;
+- минимальное расстояние между пиками задаётся в герцах;
+- `classify_peaks(peaks, resolution)` привязывает пик к признаку M2
+  с допуском `max(3·df, uncertainty_hz)`.
+
+### Виброскорость
+
+`velocity_rms(spectrum)`:
+
+```text
+v = a · unit_scale / (2πf) · 1000     [мм/с]
+СКЗ = sqrt(0.5 / enbw · Σv²)
+```
+
+Полоса по умолчанию — 10–1000 Гц (`velocity_band_hz` в конфиге).
+Именно эта величина сравнивается с зонами A/B/C/D.
+
+### Полосные статистики
+
+Полосы LF / MF / HF / VHF берутся из `analysis_bands_hz`.
+`compute_band_statistics` считает СКЗ и долю энергии в каждой полосе,
+`band_ratios` — отношения полос (например, HF/LF).
+
+---
+
+## 7. Конфигурация
+
+| Файл | Что задаёт |
+| --- | --- |
+| `config/quality_gates.json` | RPM test/working, клиппинг, СКЗ-минимум, «полка», огибающая, ШИМ, план каналов, допуски, зоны |
+| `config/kubatron_frequencies.json` | передаточное число, зубья, полюса, электрика, подшипники, полосы, допуски, наблюдаемость, коллизии |
+
+Путь можно переопределить переменными окружения
+`KUBATRON_QUALITY_CONFIG` и `KUBATRON_FREQUENCY_CONFIG`.
+При отсутствии обязательного раздела модуль выбрасывает ошибку
+конфигурации, а не подставляет «запасное» число.
+
+---
+
+## 8. Тесты
+
+| Файл | Что покрывает | Тестов |
+| --- | --- | --- |
+| `tests/test_kubatron_parser.py` | M0: шапка, каналы, архивы | 23 |
+| `tests/test_quality_gates.py` | M1: проверки, гейты, зоны | 32 |
+| `tests/test_resolvability.py` | M2: частоты, коллизии, выводы | 26 |
+| `tests/test_stat_spectrum.py` | M3: статистики, спектр, пики, виброскорость | 18 |
+
+Запуск:
+
+```powershell
+cd D:\Coding\minimodul_4-7
+python -m pytest -q --no-header -p no:cacheprovider
+```
+
+Полный набор проекта — 177 тестов. Реальная запись для проверки M2:
+`test_data/m2_record/` (24 файла `.rd2`).
+
+---
+
+## 9. Пример использования
+
+```python
+from kubatron.analysis import FrequencyModel, resolve_channel
+from kubatron.analysis import compute_spectrum, find_peaks, classify_peaks
+from kubatron.parsers import read_archive
+
+archive = read_archive(r'D:\RAW_DATA\SMP_20251202_38408.zip')
+record = archive.records[0]
+channel = record.channel(2, 'HIGH')
+
+model = FrequencyModel()
+resolution = resolve_channel(channel, model=model, rpm=1123.0)
+spectrum = compute_spectrum(channel.values, channel.fs)
+peaks = classify_peaks(find_peaks(spectrum, count=10), resolution)
+
+for peak in peaks:
+    mark = 'вывод' if peak.conclusion_allowed else 'только упоминание'
+    print(f'{peak.frequency_hz:8.2f} Гц  {peak.feature_label:24s} {mark}')
+```
+
+---
+
+## 10. Ограничения и следующие этапы
+
+- M4: режимы RPM и проверка шапки (Layout 8, Config 188, Exception 0)
+  пока не выделены в отдельный модуль; пороги уже лежат в
+  `quality_gates.json`.
+- M5: огибающая, кепстр, ШИМ и кросс-анализ живут в старом
+  `analysis/` и ещё не переведены на модель M2.
+- M6–M8: хранилище, baseline, тренды, сигнатуры, отчёт и CLI —
+  впереди.
+- M9: интерфейс пока использует `parsers/rd2_parser.py` и
+  `analysis/`; переход на `kubatron.*` — отдельный этап.

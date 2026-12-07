@@ -1,0 +1,194 @@
+{
+  "version": 2,
+  "source": "docs/KUBATRON_DATA_FINDINGS.md; docs/KUBATRON_ANALYSIS_PROMPT.md §5-§6; отчёт SP по габаритам подшипников",
+  "grid_hz": 50.0,
+  "gearbox": {
+    "ratio": 106.404,
+    "source": "confirmed",
+    "note": "gBOX3.3 50 Гц; для 60 Гц — 127.286 (не используется)",
+    "stages": {
+      "3": {
+        "zp": 29,
+        "source": "confirmed",
+        "note": "GMF3 подтверждён по данным: 29 × f_HSS ≈ 541 Гц"
+      }
+    }
+  },
+  "generator": {
+    "poles": 6,
+    "source": "confirmed",
+    "note": "CR33-6P DFIG, Delta, n_sync = 1000 об/мин; RPM берётся из записи"
+  },
+  "electrical": {
+    "source": "confirmed",
+    "components": [
+      {
+        "key": "2x_line",
+        "multiplier": 2,
+        "observed": "96/100",
+        "note": "100 Гц доминирует в спектрах корпуса"
+      },
+      {
+        "key": "3x_line",
+        "multiplier": 3,
+        "observed": "2/100",
+        "note": "150 Гц почти отсутствует; не блокирует BPFO"
+      },
+      {
+        "key": "4x_line",
+        "multiplier": 4,
+        "observed": "Onix ВЭУ 24: доминирует",
+        "note": "200 Гц — сильнейшая линия непрерывной записи Onix-p8"
+      }
+    ]
+  },
+  "bearings": {
+    "32038": {
+      "designation": "32038",
+      "unit": "HSS-GEN-ROT",
+      "type": "TRB",
+      "shaft": "HSS",
+      "sensors": [4, 5],
+      "n": 18,
+      "d_mm": 23.0,
+      "D_mm": 240.0,
+      "alpha_deg": 15.5,
+      "source": "hypothesis",
+      "verified": false,
+      "note": "номинал SGRE; конфликт 32038/30238 не закрыт"
+    },
+    "32238": {
+      "designation": "32238",
+      "unit": "HSS-GEN-GEN",
+      "type": "TRB",
+      "shaft": "HSS",
+      "sensors": [4, 5],
+      "n": 18,
+      "d_mm": 29.0,
+      "D_mm": 265.0,
+      "alpha_deg": 15.5,
+      "source": "hypothesis",
+      "verified": false,
+      "note": "номинал SGRE; конфликт 32038/30238 не закрыт"
+    },
+    "230_980_E3N1": {
+      "designation": "230/980 E3N1",
+      "unit": "MAIN_BEARING",
+      "type": "SRB",
+      "shaft": "LSS",
+      "sensors": [1, 2, 3],
+      "n": 22,
+      "d_mm": 109.0,
+      "D_mm": 1090.0,
+      "alpha_deg": 10.0,
+      "source": "service_report",
+      "verified": false,
+      "uncertainty_pct": 5.0,
+      "note": "габариты из отчёта SP: n=22/ряд, d_b=109, d_p=1090; d_p не сверен с чертежом, alpha=10° принят"
+    },
+    "231_630_E3N1": {
+      "designation": "231/630 E3N1",
+      "unit": "GEARBOX_LSS",
+      "type": "SRB",
+      "shaft": "LSS",
+      "sensors": [1, 2, 3],
+      "n": 30,
+      "d_mm": 83.0,
+      "D_mm": 830.0,
+      "alpha_deg": 10.0,
+      "source": "service_report",
+      "verified": false,
+      "uncertainty_pct": 5.0,
+      "note": "d_p=830 совпадает с каталогом 231/630 (630/1030); n=30/ряд сомнительно (зазор 3.9 мм), возможно 15/ряд"
+    },
+    "6036": {
+      "designation": "6036 M/C3",
+      "unit": "GEN-DE",
+      "type": "DGBB",
+      "shaft": "HSS",
+      "sensors": [6, 7, 8],
+      "source": "unknown",
+      "verified": false,
+      "note": "геометрия не подтверждена — частоты не считаются"
+    },
+    "NU236": {
+      "designation": "NU236 MC3",
+      "unit": "GEN-DE/NDE",
+      "type": "CRB",
+      "shaft": "HSS",
+      "sensors": [6, 7, 8],
+      "source": "unknown",
+      "verified": false,
+      "note": "геометрия не подтверждена — частоты не считаются"
+    }
+  },
+  "channel_bands_hz": {
+    "LOW_W": {"low": 0.1, "high": null},
+    "HIGH_W": {"low": 10.0, "high": null},
+    "FILTER_W": {"low": 0.5, "high": 12000.0}
+  },
+  "analysis_bands_hz": {
+    "LF": [0.1, 30.0],
+    "MF": [30.0, 500.0],
+    "HF": [500.0, 2560.0],
+    "VHF": [2000.0, 8000.0]
+  },
+  "velocity_band_hz": [10.0, 1000.0],
+  "reference_orders": {
+    "LSS": {
+      "shaft": "LSS",
+      "orders": [0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0],
+      "max_hz": 5.0,
+      "note": "гармоники тихоходного вала: главный источник коллизий подшипников LSS"
+    },
+    "HSS": {
+      "shaft": "HSS",
+      "orders": [0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0],
+      "max_hz": 250.0,
+      "note": "гармоники быстроходного вала: коллизии с BPFO генератора"
+    }
+  },
+  "tolerances": {
+    "resolved_df": 3.0,
+    "ambiguous_df": 2.0,
+    "bearing_window_pct": {
+      "TRB": 5.0,
+      "SRB": 5.0,
+      "DGBB": 1.0,
+      "CRB": 1.0
+    },
+    "pwm_window_pct": 15.0
+  },
+  "observability": {
+    "1X_LSS": {"level": "LOW", "observed": "7/100", "note": "ниже среза канала; не использовать как признак"},
+    "3P_LSS": {"level": "NORMAL", "observed": "93/100"},
+    "1X_HSS": {"level": "NORMAL", "observed": "70/100"},
+    "3x_line": {"level": "LOW", "observed": "2/100", "note": "150 Гц почти отсутствует; не блокирует BPFO"}
+  },
+  "collision_overrides": {
+    "32238_BPFO->3x_line": {
+      "status": "AMBIGUOUS",
+      "blocks": false,
+      "note": "150 Гц на данных почти отсутствует (2/100); коллизия не блокирует BPFO"
+    },
+    "32038_BSF->2x_line": {
+      "status": "AMBIGUOUS",
+      "blocks": false,
+      "note": "100 Гц доминирует (96/100); BSF помечается, но не блокируется"
+    }
+  },
+  "pwm": {
+    "f_pwm_hz": [2000, 4000],
+    "source": "estimated",
+    "window_pct": 15.0
+  },
+  "onix": {
+    "source": "E:\\записи вибросигналов ВЭС 4 и 24\\02 12 2026 ВЭУ 24\\REC0001.atfx",
+    "fs_hz": 51200.0,
+    "channels": 8,
+    "samples": 480457728,
+    "duration_s": 9383.94,
+    "units": "m/s²",
+    "note": "непрерывная запись Onix-p8, 2.61 ч; RPM в файле нет"
+  }
+}

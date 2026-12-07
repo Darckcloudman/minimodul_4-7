@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "source": "docs/KUBATRON_ANALYSIS_PROMPT.md §2, §3",
+  "units": {
+    "acceleration": "g",
+    "acceleration_assumed": true,
+    "velocity": "mm_s"
+  },
+  "rpm": {
+    "test_mode": [400, 600],
+    "working": [600, 1400],
+    "stationary_max": 30
+  },
+  "power_kw": {
+    "wind_not_populated_min": 200,
+    "stationary_max": 50
+  },
+  "clipping_g": {
+    "FILTER_W": 50,
+    "HIGH_W": 20,
+    "LOW_W": 20
+  },
+  "rms_min_g": 0.001,
+  "plateau": {
+    "fraction_of_max": 0.99,
+    "min_repeats": 3,
+    "max_fraction": 0.01
+  },
+  "envelope": {
+    "max_df_hz": 1.0,
+    "preferred_channel": "FILTER_W",
+    "fallback_channel": "HIGH_W",
+    "forbidden_channel": "LOW_W"
+  },
+  "pwm": {
+    "f_pwm_hz": [2000, 4000],
+    "confidence": "estimated"
+  },
+  "channel_plan": {
+    "01": {
+      "LOW_W": [64, 4096, 64.0],
+      "HIGH_W": [2560, 8192, 3.2],
+      "FILTER_W": [25600, 53248, 2.08]
+    },
+    "02": {
+      "LOW_W": [128, 4096, 32.0],
+      "HIGH_W": [5120, 8192, 1.6],
+      "FILTER_W": [25600, 53248, 2.08]
+    },
+    "03": {
+      "LOW_W": [128, 4096, 32.0],
+      "HIGH_W": [5120, 8192, 1.6],
+      "FILTER_W": [25600, 53248, 2.08]
+    },
+    "04": {
+      "LOW_W": [256, 4096, 16.0],
+      "HIGH_W": [10240, 16384, 1.6],
+      "FILTER_W": [25600, 53248, 2.08]
+    },
+    "05": {
+      "LOW_W": [256, 4096, 16.0],
+      "HIGH_W": [10240, 16384, 1.6],
+      "FILTER_W": [25600, 53248, 2.08]
+    },
+    "06": {
+      "LOW_W": [256, 4096, 16.0],
+      "HIGH_W": [10240, 16384, 1.6],
+      "FILTER_W": [25600, 53248, 2.08]
+    },
+    "07": {
+      "LOW_W": [256, 4096, 16.0],
+      "HIGH_W": [10240, 16384, 1.6],
+      "FILTER_W": [25600, 53248, 2.08]
+    },
+    "08": {
+      "LOW_W": [256, 4096, 16.0],
+      "HIGH_W": [10240, 16384, 1.6],
+      "FILTER_W": [25600, 53248, 2.08]
+    }
+  },
+  "tolerances": {
+    "t_step_pct": 0.1,
+    "length_samples": 1,
+    "duration_s": 0.001
+  },
+  "record_types": {
+    "extended": ["Extended", "SecondWindow", "ExtendedSecondWindow"]
+  },
+  "zones": {
+    "velocity_mm_s": {
+      "A": 2.3,
+      "B": 4.5,
+      "C": 7.8
+    },
+    "velocity_source": "gost_10816_21",
+    "velocity_mm_s_legacy": {
+      "C": 11.2
+    },
+    "velocity_legacy_source": "project_legacy_not_used",
+    "acceleration_ms2": {
+      "A": 1.0,
+      "B": 2.5,
+      "C": 5.0
+    },
+    "acceleration_source": "project_heuristic",
+    "not_computed": "NOT_COMPUTED"
+  }
+}
