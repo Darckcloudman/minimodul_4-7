@@ -65,7 +65,7 @@ def test_checkboxes_recreated_without_crash(viewer, sample_zip):
     viewer._update_checkboxes()
     viewer._update_checkboxes()  # повторное создание не должно падать
     assert viewer.check_buttons is not None
-    assert viewer.check_axes.get_title() == 'Архивов: 1'
+    assert viewer.archives_header.get_text() == 'Архивы: 1'
 
 
 def test_mode_switch_hides_bands(viewer, sample_zip):
@@ -138,6 +138,36 @@ def test_missing_sensor_message(viewer, partial_zip):
     assert 'нет данных' in viewer.fig._suptitle.get_text()
 
 
+def test_sensor_buttons_neutral_in_3d(viewer, sample_zip):
+    """В 3D кнопки датчиков нейтральные, полос зон нет."""
+    _add_archive(viewer, sample_zip)
+    viewer._update_checkboxes()
+    assert viewer.analysis_mode == '3D'
+    assert viewer.buttons[1].color == '#212121'   # выбранный датчик 2
+    assert viewer.buttons[0].color == '#BDBDBD'
+    assert all(not strip.get_visible()
+               for strip in viewer.sensor_zone_strips.values())
+
+
+def test_sensor_zone_strips_in_2d(viewer, sample_zip):
+    """В 2D под кнопками датчиков — полосы зон ISO."""
+    from matplotlib import colors as mcolors
+
+    _add_archive(viewer, sample_zip)
+    viewer._update_checkboxes()
+    viewer.selected_indices = {0}
+    viewer._mode_click(None)
+    assert viewer.analysis_mode == '2D'
+
+    strips = viewer.sensor_zone_strips
+    assert len(strips) == 8
+    assert all(strip.get_visible() for strip in strips.values())
+    allowed = {mcolors.to_rgb(color) for color in
+               ('#2E7D32', '#F9A825', '#EF6C00', '#C62828')}
+    for strip in strips.values():
+        assert tuple(strip.get_facecolor()[:3]) in allowed
+
+
 def test_background_parsing(viewer, sample_zip):
     viewer._start_parsing([str(sample_zip)])
 
@@ -152,6 +182,65 @@ def test_background_parsing(viewer, sample_zip):
 
     assert viewer.is_loading is False
     assert len(viewer.archives) == 1
+    assert viewer.select_btn.label.get_text() == 'Выбрать архивы'
+
+
+def test_parsing_blocks_main_buttons(viewer, sample_zip):
+    """Пока идёт разбор, кнопки главного окна отключены, виден прогресс."""
+    viewer._start_parsing([str(sample_zip)])
+    assert viewer.select_btn.eventson is False
+    assert viewer.buttons[0].eventson is False
+    assert viewer.clear_btn.eventson is False
+    # Прогресс и «Отмена» на месте, «Обработать»/«Заключение» скрыты
+    assert viewer.progress_ax.get_visible() is True
+    assert viewer.cancel_btn.ax.get_visible() is True
+    assert viewer.process_btn.ax.get_visible() is False
+    assert viewer.conclusion_btn.ax.get_visible() is False
+
+    deadline = time.time() + 15
+    while not viewer._parse_finished and time.time() < deadline:
+        time.sleep(0.02)
+    viewer._parse_timer.callbacks[0]()
+
+    assert viewer.select_btn.eventson is True
+    assert viewer.buttons[0].eventson is True
+    assert viewer.progress_ax.get_visible() is False
+    assert viewer.cancel_btn.ax.get_visible() is False
+    assert viewer.process_btn.ax.get_visible() is True
+    assert viewer.conclusion_btn.ax.get_visible() is True
+
+
+def test_progress_bar_fills(viewer, sample_zip):
+    """Заполнение полосы прогресса соответствует доле разобранных файлов."""
+    viewer._start_parsing([str(sample_zip)] * 4)
+    viewer._update_progress(2, 4)
+    assert abs(viewer._progress_fill.get_width() - 0.5) < 1e-9
+    assert '2 из 4' in viewer._progress_text.get_text()
+
+    viewer._update_progress(4, 4)
+    assert abs(viewer._progress_fill.get_width() - 1.0) < 1e-9
+    assert '100%' in viewer._progress_text.get_text()
+
+    deadline = time.time() + 15
+    while not viewer._parse_finished and time.time() < deadline:
+        time.sleep(0.02)
+    viewer._parse_timer.callbacks[0]()
+
+
+def test_parsing_cancel_keeps_list_empty(viewer, sample_zip):
+    """Отмена разбора: список пуст, выбор архивов доступен снова."""
+    viewer._start_parsing([str(sample_zip)] * 10)
+    viewer._cancel_parsing()
+
+    deadline = time.time() + 15
+    while not viewer._parse_finished and time.time() < deadline:
+        time.sleep(0.02)
+    assert viewer._parse_timer.callbacks[0]() is False
+
+    assert viewer.archives == []
+    assert viewer.is_loading is False
+    assert viewer.select_btn.eventson is True
+    assert viewer.progress_ax.get_visible() is False
     assert viewer.select_btn.label.get_text() == 'Выбрать архивы'
 
 
@@ -358,20 +447,59 @@ def _fake_archives(n=8):
 
 
 def test_archive_panel_scroll(viewer):
-    """Окно списка — 7 строк, прокрутка с клампингом."""
-    viewer.archives = _fake_archives(8)
+    """Окно списка — 14 строк, прокрутка с клампингом."""
+    viewer.archives = _fake_archives(20)
     viewer._update_checkboxes()
-    assert viewer.check_axes.get_title() == 'Архивов: 8 · 1-7'
+    assert viewer.archives_header.get_text() == 'Архивы: 20 · 1-14'
 
     viewer._scroll_archives(1)
     assert viewer.archive_scroll == 1
-    assert viewer.check_axes.get_title() == 'Архивов: 8 · 2-8'
+    assert viewer.archives_header.get_text() == 'Архивы: 20 · 2-15'
 
-    viewer._scroll_archives(5)
+    viewer._scroll_archives(50)
+    assert viewer.archive_scroll == 6
+
+    viewer._scroll_archives(-99)
+    assert viewer.archive_scroll == 0
+
+
+class _ScrollEvent:
+    def __init__(self, inaxes, button):
+        self.inaxes = inaxes
+        self.button = button
+
+
+def test_archive_scroll_by_wheel(viewer):
+    """Колесо мыши над списком прокручивает его, вне списка — нет."""
+    viewer.archives = _fake_archives(20)
+    viewer._update_checkboxes()
+
+    viewer._on_archive_scroll(_ScrollEvent(viewer.check_axes, 'down'))
     assert viewer.archive_scroll == 1
 
-    viewer._scroll_archives(-9)
+    viewer._on_archive_scroll(_ScrollEvent(viewer.check_axes, 'up'))
     assert viewer.archive_scroll == 0
+
+    viewer._on_archive_scroll(_ScrollEvent(viewer.ax, 'down'))
+    assert viewer.archive_scroll == 0
+
+
+def test_archive_row_label_has_time(viewer):
+    """В списке архивов показывается время записи."""
+    archive = {'label': '01.09.2025 (WTG35) 1121rpm/2202kW #33680',
+               'time': '00:43:39'}
+    assert viewer._archive_row_label(archive) == (
+        '01.09.2025 00:43:39 (WTG35) 1121rpm/2202kW #33680')
+
+
+def test_archive_zone_badge_is_bold_and_colored(viewer):
+    """Буква зоны в списке — жирная и в цвете зоны."""
+    viewer.archives = _fake_archives(3)
+    viewer._update_checkboxes()
+    zone_texts = [t for t in viewer.check_axes.texts if t.get_text() == 'A']
+    assert zone_texts
+    assert zone_texts[0].get_fontweight() == 'bold'
+    assert zone_texts[0].get_color() == '#2E7D32'
 
 
 def test_archive_sort_toggle(viewer):
