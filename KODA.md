@@ -175,6 +175,7 @@ python -m pytest
 | `_selected_labels()` | Метки выбранных архивов для подсветки строк |
 | `_archive_row_label(arch)` | Метка строки: дата, время, WTG, режим (номер — отдельной колонкой) |
 | `_archives_header_text(total)` | «Архивов: N» или «Архивы [limit: M]: N» при `ARCHIVE_LIMIT` |
+| `_apply_archive_limit(paths)` | Обрезка выбора до `ARCHIVE_LIMIT` (60) файлов за разбор |
 | `_layout_archive_rows(window)` | Строки: метка, 8 букв зон, `#номер`, `мм/с`; шаг `1/ARCHIVE_ROWS` |
 | `_update_checkboxes()` | Перестройка списка `CheckButtons` (лимит 1 или 7) |
 | `_on_checkbox_change(label)` | Выбор записей, ограничение по режиму (1 / 4–7), обновление подсветки |
@@ -394,6 +395,7 @@ frequencies, amplitudes = frequencies[1:], amplitudes[1:]  # удаление DC
 15. **Цвет датчиков по режиму.** 3D — только нейтральные серые кнопки; зоны A/B/C/D показываются полосами под кнопками и только в 2D (`_update_sensor_buttons`).
 16. **Режим — две кнопки.** `mode_2d_btn` / `mode_3d_btn` 50/50; активная подсвечена `#2196F3`, неактивная `#546E7A` (`_update_mode_btn`). Переключение — `_set_mode`, переход в 2D требует ровно одну запись.
 17. **Список архивов — единая геометрия.** Позиции строк задаются в `_layout_archive_rows` (`_row_ys`, `_row_step`), подсветка — `_refresh_row_highlights` (выбранные) и `_on_archive_hover` (курсор). Скролл — колесо или ползунок `scroll_thumb` (`_update_scrollbar`, `_scroll_to_y`).
+18. **Лимит архивов.** `ARCHIVE_LIMIT = 60`: за один разбор принимается не более 60 файлов (`_apply_archive_limit`), в заголовке списка — «Архивы [limit: 60]: N». `0` отключает ограничение.
 
 ---
 

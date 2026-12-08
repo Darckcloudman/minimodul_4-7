@@ -74,7 +74,7 @@ DB_REF = 1e-3
 ARCHIVE_ROWS = 14
 
 # Лимит принятых архивов: 0 — без ограничения (в заголовке «Архивов: N»)
-ARCHIVE_LIMIT = 0
+ARCHIVE_LIMIT = 60
 
 # Цвета зон ISO для бейджа в списке архивов
 ZONE_COLORS = {'A': '#2E7D32', 'B': '#F9A825', 'C': '#EF6C00', 'D': '#C62828'}
@@ -1176,8 +1176,17 @@ class CascadeSpectrumViewer:
         print(f'Selected {len(file_paths)} archives')
         self._start_parsing(list(file_paths))
 
+    def _apply_archive_limit(self, file_paths):
+        """Ограничить число архивов за один разбор (буфер и время)."""
+        paths = list(file_paths)
+        if ARCHIVE_LIMIT and len(paths) > ARCHIVE_LIMIT:
+            print(f'Лимит архивов: {ARCHIVE_LIMIT} — отброшено {len(paths) - ARCHIVE_LIMIT}')
+            paths = paths[:ARCHIVE_LIMIT]
+        return paths
+
     def _start_parsing(self, file_paths):
         """Запустить разбор архивов в фоновом потоке."""
+        file_paths = self._apply_archive_limit(file_paths)
         self.is_loading = True
         self.spectrum_cache = {}
         self.archives = []
@@ -2224,6 +2233,10 @@ class CascadeSpectrumViewer:
 
     РАЗБОР АРХИВОВ
     --------------
+    За один раз принимается не более 60 архивов: если выбрано
+    больше, лишние файлы отбрасываются — ограничение буфера
+    и времени разбора. Лимит показан в заголовке списка:
+    «Архивы [limit: 60]: N».
     Пока идёт разбор архивов, вверху главного окна появляется
     полоса «Загрузка архивов» со счётчиком «N из M (P%)»
     и кнопка «Отмена» в едином стиле приложения.

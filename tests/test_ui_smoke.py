@@ -91,7 +91,7 @@ def test_checkboxes_recreated_without_crash(viewer, sample_zip):
     viewer._update_checkboxes()
     viewer._update_checkboxes()  # повторное создание не должно падать
     assert viewer.check_buttons is not None
-    assert viewer.archives_header.get_text() == 'Архивов: 1'
+    assert viewer.archives_header.get_text() == 'Архивы [limit: 60]: 1'
 
 
 def test_mode_switch_hides_bands(viewer, sample_zip):
@@ -474,17 +474,43 @@ def test_archive_panel_scroll(viewer):
     """Окно списка — 14 строк, прокрутка с клампингом, заголовок без диапазона."""
     viewer.archives = _fake_archives(20)
     viewer._update_checkboxes()
-    assert viewer.archives_header.get_text() == 'Архивов: 20'
+    assert viewer.archives_header.get_text() == 'Архивы [limit: 60]: 20'
 
     viewer._scroll_archives(1)
     assert viewer.archive_scroll == 1
-    assert viewer.archives_header.get_text() == 'Архивов: 20'
+    assert viewer.archives_header.get_text() == 'Архивы [limit: 60]: 20'
 
     viewer._scroll_archives(50)
     assert viewer.archive_scroll == 6
 
     viewer._scroll_archives(-99)
     assert viewer.archive_scroll == 0
+
+
+def test_archive_header_shows_limit(viewer):
+    """Заголовок списка показывает действующий лимит архивов."""
+    import main
+    assert main.ARCHIVE_LIMIT == 60
+    assert viewer._archives_header_text(21) == 'Архивы [limit: 60]: 21'
+
+
+def test_archive_limit_truncates_selection(viewer, monkeypatch):
+    """За один разбор принимается не более ARCHIVE_LIMIT архивов."""
+    import main
+    monkeypatch.setattr(main, 'ARCHIVE_LIMIT', 60)
+    paths = [f'archive_{i:03d}.zip' for i in range(100)]
+    kept = viewer._apply_archive_limit(paths)
+    assert len(kept) == 60
+    assert kept[0] == 'archive_000.zip'
+    assert kept[-1] == 'archive_059.zip'
+
+
+def test_archive_limit_can_be_disabled(viewer, monkeypatch):
+    """ARCHIVE_LIMIT = 0 — список файлов не обрезается."""
+    import main
+    monkeypatch.setattr(main, 'ARCHIVE_LIMIT', 0)
+    paths = [f'a{i}.zip' for i in range(80)]
+    assert viewer._apply_archive_limit(paths) == paths
 
 
 class _ScrollEvent:
