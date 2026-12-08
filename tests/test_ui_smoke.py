@@ -30,10 +30,13 @@ def test_plot_empty_creates_ui(viewer):
     assert len(viewer.band_buttons) == 3
     assert len(viewer.peak_buttons) == 3
 
-    assert viewer.mode_btn.label.get_text() == '2D анализ (0/1)'
+    assert viewer.mode_2d_btn.label.get_text() == '2D анализ (0/1)'
+    assert viewer.mode_3d_btn.label.get_text() == '3D анализ (0/7)'
     assert viewer.process_btn.label.get_text() == 'Обработать (0%)'
     assert viewer.process_btn.hovercolor == '#8A8A8A'
-    assert viewer.mode_btn.hovercolor == '#8A8A8A'
+    # Активен режим 3D по умолчанию
+    assert viewer.mode_3d_btn.color == '#2196F3'
+    assert viewer.mode_2d_btn.color == '#546E7A'
 
     assert main.APP_TITLE == 'KUBATRON v1.8.0'
     assert 'KUBATRON' in viewer.fig._suptitle.get_text()
@@ -47,16 +50,39 @@ def test_plot_empty_creates_ui(viewer):
     assert viewer.legend_ax is not None
 
 
+def test_mode_buttons_switch(viewer, sample_zip):
+    """Две кнопки режима: активная подсвечена, 2D требует ровно 1 запись."""
+    _add_archive(viewer, sample_zip)
+    viewer._update_checkboxes()
+
+    viewer._set_mode('2D')          # выбрана одна запись — можно
+    assert viewer.analysis_mode == '2D'
+    assert viewer.mode_2d_btn.color == '#2196F3'
+    assert viewer.mode_3d_btn.color == '#546E7A'
+    assert viewer.mode_2d_btn.label.get_text() == '2D анализ (1/1)'
+
+    viewer._set_mode('3D')
+    assert viewer.analysis_mode == '3D'
+    assert viewer.mode_3d_btn.color == '#2196F3'
+    assert viewer.mode_2d_btn.color == '#546E7A'
+
+
+def test_set_mode_2d_needs_one_record(viewer, sample_zip):
+    """Переключение в 2D без выбора записи не происходит."""
+    _add_archive(viewer, sample_zip)
+    viewer._update_checkboxes()
+    viewer.selected_indices = set()
+    viewer._set_mode('2D')
+    assert viewer.analysis_mode == '3D'
+
+
 def test_hover_colors_follow_state(viewer):
     viewer.selected_indices = set(range(4))
     viewer._update_process_btn()
     viewer._update_mode_btn()
     assert viewer.process_btn.hovercolor == '#8BC34A'
-    assert viewer.mode_btn.hovercolor == '#8A8A8A'   # нужна ровно 1 запись
-
-    viewer.selected_indices = {0}
-    viewer._update_mode_btn()
-    assert viewer.mode_btn.hovercolor == '#8BC34A'
+    assert viewer.mode_2d_btn.hovercolor == '#90A4AE'   # неактивный режим
+    assert viewer.mode_3d_btn.hovercolor == '#64B5F6'   # активный режим
 
 
 def test_checkboxes_recreated_without_crash(viewer, sample_zip):
@@ -65,7 +91,7 @@ def test_checkboxes_recreated_without_crash(viewer, sample_zip):
     viewer._update_checkboxes()
     viewer._update_checkboxes()  # повторное создание не должно падать
     assert viewer.check_buttons is not None
-    assert viewer.archives_header.get_text() == 'Архивы: 1'
+    assert viewer.archives_header.get_text() == 'Архивов: 1'
 
 
 def test_mode_switch_hides_bands(viewer, sample_zip):
@@ -191,11 +217,9 @@ def test_parsing_blocks_main_buttons(viewer, sample_zip):
     assert viewer.select_btn.eventson is False
     assert viewer.buttons[0].eventson is False
     assert viewer.clear_btn.eventson is False
-    # Прогресс и «Отмена» на месте, «Обработать»/«Заключение» скрыты
+    # Прогресс и «Отмена» вверху главного окна
     assert viewer.progress_ax.get_visible() is True
     assert viewer.cancel_btn.ax.get_visible() is True
-    assert viewer.process_btn.ax.get_visible() is False
-    assert viewer.conclusion_btn.ax.get_visible() is False
 
     deadline = time.time() + 15
     while not viewer._parse_finished and time.time() < deadline:
@@ -206,8 +230,6 @@ def test_parsing_blocks_main_buttons(viewer, sample_zip):
     assert viewer.buttons[0].eventson is True
     assert viewer.progress_ax.get_visible() is False
     assert viewer.cancel_btn.ax.get_visible() is False
-    assert viewer.process_btn.ax.get_visible() is True
-    assert viewer.conclusion_btn.ax.get_visible() is True
 
 
 def test_progress_bar_fills(viewer, sample_zip):
@@ -216,6 +238,7 @@ def test_progress_bar_fills(viewer, sample_zip):
     viewer._update_progress(2, 4)
     assert abs(viewer._progress_fill.get_width() - 0.5) < 1e-9
     assert '2 из 4' in viewer._progress_text.get_text()
+    assert 'Загрузка архивов' in viewer._progress_text.get_text()
 
     viewer._update_progress(4, 4)
     assert abs(viewer._progress_fill.get_width() - 1.0) < 1e-9
@@ -442,19 +465,20 @@ def test_peak_bands_expand_in_filter(viewer):
 
 
 def _fake_archives(n=8):
-    return [{'label': f'{i:02d}.10.2025 (WTG35) 1120rpm/3416kW #{36100 + i}'}
+    return [{'label': f'{i:02d}.10.2025 (WTG35) 1120rpm/3416kW #{36100 + i}',
+             'record_num': str(36100 + i)}
             for i in range(1, n + 1)]
 
 
 def test_archive_panel_scroll(viewer):
-    """Окно списка — 14 строк, прокрутка с клампингом."""
+    """Окно списка — 14 строк, прокрутка с клампингом, заголовок без диапазона."""
     viewer.archives = _fake_archives(20)
     viewer._update_checkboxes()
-    assert viewer.archives_header.get_text() == 'Архивы: 20 · 1-14'
+    assert viewer.archives_header.get_text() == 'Архивов: 20'
 
     viewer._scroll_archives(1)
     assert viewer.archive_scroll == 1
-    assert viewer.archives_header.get_text() == 'Архивы: 20 · 2-15'
+    assert viewer.archives_header.get_text() == 'Архивов: 20'
 
     viewer._scroll_archives(50)
     assert viewer.archive_scroll == 6
@@ -484,22 +508,92 @@ def test_archive_scroll_by_wheel(viewer):
     assert viewer.archive_scroll == 0
 
 
+def test_archive_scrollbar_thumb(viewer):
+    """Скролл-лента видна при переполнении, ползунок пропорционален окну."""
+    viewer.archives = _fake_archives(20)
+    viewer._update_checkboxes()
+    assert viewer.scroll_ax.get_visible() is True
+    assert abs(viewer.scroll_thumb.get_height() - 14 / 20) < 1e-9
+    assert abs(viewer.scroll_thumb.get_y() - (1 - 14 / 20)) < 1e-9
+
+    viewer.archive_scroll = 6
+    viewer._update_checkboxes()
+    assert abs(viewer.scroll_thumb.get_y()) < 1e-9
+
+    viewer.archives = _fake_archives(5)
+    viewer.archive_scroll = 0
+    viewer._update_checkboxes()
+    assert viewer.scroll_ax.get_visible() is False
+
+
+def test_archive_scrollbar_drag(viewer):
+    """Перетаскивание ползунка меняет позицию списка."""
+    viewer.archives = _fake_archives(20)
+    viewer._update_checkboxes()
+
+    viewer._scroll_to_y(0.0)      # низ ленты — конец списка
+    assert viewer.archive_scroll == 6
+
+    viewer._scroll_to_y(1.0)      # верх ленты — начало списка
+    assert viewer.archive_scroll == 0
+
+
 def test_archive_row_label_has_time(viewer):
-    """В списке архивов показывается время записи."""
+    """В списке архивов показывается время записи, номер — отдельно."""
     archive = {'label': '01.09.2025 (WTG35) 1121rpm/2202kW #33680',
-               'time': '00:43:39'}
+               'time': '00:43:39', 'record_num': '33680'}
     assert viewer._archive_row_label(archive) == (
-        '01.09.2025 00:43:39 (WTG35) 1121rpm/2202kW #33680')
+        '01.09.2025 00:43:39 (WTG35) 1121rpm/2202kW')
 
 
-def test_archive_zone_badge_is_bold_and_colored(viewer):
-    """Буква зоны в списке — жирная и в цвете зоны."""
+def test_archive_row_has_eight_zone_letters(viewer):
+    """В строке списка — 8 букв зон по датчикам и номер записи."""
     viewer.archives = _fake_archives(3)
     viewer._update_checkboxes()
+    rows = len(viewer.check_axes.texts)
+    # 3 строки × (8 зон + номер + мм/с) + 1 подпись «Нет данных» отсутствует
+    assert rows >= 3 * 10
+    record_texts = [t for t in viewer.check_axes.texts
+                    if t.get_text().startswith('#361')]
+    assert len(record_texts) == 3
+
+
+def test_archive_zone_letters_colored(viewer):
+    """Буквы зон в строке — жирные и в цвете зоны."""
+    viewer.archives = _fake_archives(2)
+    viewer._sensor_zone = lambda arch, sid: 'A'
+    viewer._update_checkboxes()
     zone_texts = [t for t in viewer.check_axes.texts if t.get_text() == 'A']
-    assert zone_texts
+    assert len(zone_texts) == 2 * 8
     assert zone_texts[0].get_fontweight() == 'bold'
     assert zone_texts[0].get_color() == '#2E7D32'
+
+
+def test_selected_rows_are_highlighted(viewer):
+    """Выбранные строки подсвечиваются бледным фоном."""
+    viewer.archives = _fake_archives(5)
+    viewer.selected_indices = {1, 3}
+    viewer._update_checkboxes()
+    assert len(viewer._row_highlights) == 2
+
+    viewer.selected_indices = set()
+    viewer._refresh_row_highlights()
+    assert viewer._row_highlights == []
+
+
+def test_hover_highlights_row(viewer):
+    """Наведение на строку показывает бледную подсветку."""
+    viewer.archives = _fake_archives(5)
+    viewer._update_checkboxes()
+    y = viewer._row_ys[viewer.archives[2]['label']]
+
+    class _Hover:
+        inaxes = viewer.check_axes
+        ydata = y
+
+    viewer._on_archive_hover(_Hover())
+    assert viewer._hover_rect is not None
+    assert viewer._hover_rect.get_visible() is True
 
 
 def test_archive_sort_toggle(viewer):

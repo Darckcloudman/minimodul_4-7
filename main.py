@@ -73,6 +73,9 @@ DB_REF = 1e-3
 # Список архивов: сколько строк помещается в окне панели
 ARCHIVE_ROWS = 14
 
+# Лимит принятых архивов: 0 — без ограничения (в заголовке «Архивов: N»)
+ARCHIVE_LIMIT = 0
+
 # Цвета зон ISO для бейджа в списке архивов
 ZONE_COLORS = {'A': '#2E7D32', 'B': '#F9A825', 'C': '#EF6C00', 'D': '#C62828'}
 
@@ -151,7 +154,8 @@ class CascadeSpectrumViewer:
         self.select_btn = None
         self.clear_btn = None
         self.process_btn = None
-        self.mode_btn = None
+        self.mode_2d_btn = None
+        self.mode_3d_btn = None
         self.help_btn = None
         self.use_archives = False
         self._in_callback = False
@@ -170,8 +174,22 @@ class CascadeSpectrumViewer:
         self._parse_finished = False
         self._parse_cancel = False
         self._progress_total = 0
+        self.progress_ax = None
+        self._progress_fill = None
+        self._progress_text = None
+        self.cancel_btn = None
         # Полосы зон под кнопками датчиков (только режим 2D)
         self.sensor_zone_strips = {}
+        # Список архивов: геометрия строк, подсветка выбора и наведения
+        self._row_ys = {}
+        self._row_step = 1.0 / ARCHIVE_ROWS
+        self._row_highlights = []
+        self._hover_rect = None
+        self._hover_label = None
+        # Скролл-лента списка архивов
+        self.scroll_ax = None
+        self.scroll_thumb = None
+        self._scroll_drag = False
 
     # ─── ЗАГРУЗКА ДАННЫХ ───
 
@@ -333,6 +351,7 @@ class CascadeSpectrumViewer:
         self._setup_empty_axes()
         self._add_buttons()
         self._add_right_panel()
+        self._add_progress_bar()
         self._buttons_created = True
         plt.show()
 
@@ -757,7 +776,7 @@ class CascadeSpectrumViewer:
 
     def _apply_layout(self):
         """Единая компоновка: легенда внутри осей, поля минимальные."""
-        self.fig.subplots_adjust(top=0.90, right=0.71, left=0.08, bottom=0.11)
+        self.fig.subplots_adjust(top=0.872, right=0.71, left=0.08, bottom=0.11)
 
     def _make_button(self, rect, label, color, hovercolor, fontsize=9):
         """Создать кнопку с закруглёнными углами."""
@@ -777,21 +796,21 @@ class CascadeSpectrumViewer:
     def _add_buttons(self):
         btn_w, btn_h = 0.027, 0.032
         self.buttons = []
-        # Компактные кнопки датчиков 1-8
+        # Компактные кнопки датчиков 1-8 (ниже полосы «Загрузка архивов»)
         for sid in range(1, 9):
-            rect = [0.03 + (sid-1)*0.030, 0.92, btn_w, btn_h]
+            rect = [0.03 + (sid-1)*0.030, 0.894, btn_w, btn_h]
             col = '#4CAF50' if sid == self.current_sensor else '#E0E0E0'
             btn = self._make_button(rect, f'{sid}', col, '#8BC34A', fontsize=9)
             btn.label.set_color('white' if sid == self.current_sensor else 'black')
             btn.label.set_weight('bold')
             btn.on_clicked(lambda e, s=sid: self._sensor_click(s))
             self.buttons.append(btn)
-        plt.figtext(0.01, 0.958, 'Sensor:', fontsize=11, fontweight='bold')
+        plt.figtext(0.01, 0.932, 'Sensor:', fontsize=11, fontweight='bold')
 
         # Компактные кнопки диапазонов справа от датчиков
-        self.bands_label = plt.figtext(0.278, 0.958, 'Bands:', fontsize=11, fontweight='bold')
+        self.bands_label = plt.figtext(0.278, 0.932, 'Bands:', fontsize=11, fontweight='bold')
         for i, name in enumerate(self.band_names):
-            rect = [0.305 + i*0.034, 0.92, 0.030, btn_h]
+            rect = [0.305 + i*0.034, 0.894, 0.030, btn_h]
             col = self.band_colors[i] if self.show_band_lines[i] else '#666666'
             btn = self._make_button(rect, name, col, self.band_colors[i], fontsize=8)
             btn.label.set_color('white')
@@ -801,9 +820,9 @@ class CascadeSpectrumViewer:
         self._update_band_visibility()
 
         # Кнопки выделения пиков (маркеров) по диапазонам
-        plt.figtext(0.415, 0.958, 'Peaks:', fontsize=11, fontweight='bold')
+        plt.figtext(0.415, 0.932, 'Peaks:', fontsize=11, fontweight='bold')
         for i, name in enumerate(self.band_names):
-            rect = [0.442 + i*0.034, 0.92, 0.030, btn_h]
+            rect = [0.442 + i*0.034, 0.894, 0.030, btn_h]
             col = '#FF9800' if self.show_peaks[i] else '#666666'
             btn = self._make_button(rect, name, col, '#FFB74D', fontsize=8)
             btn.label.set_color('white')
@@ -812,20 +831,20 @@ class CascadeSpectrumViewer:
             self.peak_buttons.append(btn)
 
         # Отображение оси Y: ускорение (g) / виброскорость (мм/с)
-        plt.figtext(0.552, 0.958, 'Y:', fontsize=11, fontweight='bold')
-        self.y_btn = self._make_button([0.572, 0.92, 0.042, btn_h], 'g', '#00897B', '#4DB6AC', fontsize=8)
+        plt.figtext(0.552, 0.932, 'Y:', fontsize=11, fontweight='bold')
+        self.y_btn = self._make_button([0.572, 0.894, 0.042, btn_h], 'g', '#00897B', '#4DB6AC', fontsize=8)
         self.y_btn.label.set_color('white')
         self.y_btn.label.set_weight('bold')
         self.y_btn.on_clicked(self._y_mode_click)
 
         # Логарифмическая шкала
-        self.db_btn = self._make_button([0.620, 0.92, 0.030, btn_h], 'dB', '#00897B', '#4DB6AC', fontsize=8)
+        self.db_btn = self._make_button([0.620, 0.894, 0.030, btn_h], 'dB', '#00897B', '#4DB6AC', fontsize=8)
         self.db_btn.label.set_color('white')
         self.db_btn.label.set_weight('bold')
         self.db_btn.on_clicked(self._db_click)
 
         # Характерные частоты парка
-        self.freq_btn = self._make_button([0.656, 0.92, 0.030, btn_h], 'Hz', '#00897B', '#4DB6AC', fontsize=8)
+        self.freq_btn = self._make_button([0.656, 0.894, 0.030, btn_h], 'Hz', '#00897B', '#4DB6AC', fontsize=8)
         self.freq_btn.label.set_color('white')
         self.freq_btn.label.set_weight('bold')
         self.freq_btn.on_clicked(self._char_freq_click)
@@ -904,11 +923,20 @@ class CascadeSpectrumViewer:
         self.snapshot_btn.label.set_weight('bold')
         self.snapshot_btn.on_clicked(self._save_snapshot)
 
-        # Переключение режима анализа: 2D (1 запись) / 3D (4-7 записей)
-        self.mode_btn = self._make_button([0.72, 0.86, 0.26, 0.03], '2D анализ (0/1)', '#666666', '#8BC34A', fontsize=9)
-        self.mode_btn.label.set_color('white')
-        self.mode_btn.label.set_weight('bold')
-        self.mode_btn.on_clicked(self._mode_click)
+        # Две кнопки режима анализа 50/50: 2D (1 запись) / 3D (4-7 записей)
+        self.mode_2d_btn = self._make_button([0.72, 0.86, 0.127, 0.03],
+                                             '2D анализ (0/1)', '#546E7A', '#90A4AE',
+                                             fontsize=8)
+        self.mode_2d_btn.label.set_color('white')
+        self.mode_2d_btn.label.set_weight('bold')
+        self.mode_2d_btn.on_clicked(lambda e: self._set_mode('2D'))
+
+        self.mode_3d_btn = self._make_button([0.853, 0.86, 0.127, 0.03],
+                                             '3D анализ (0/7)', '#546E7A', '#90A4AE',
+                                             fontsize=8)
+        self.mode_3d_btn.label.set_color('white')
+        self.mode_3d_btn.label.set_weight('bold')
+        self.mode_3d_btn.on_clicked(lambda e: self._set_mode('3D'))
 
         self.clear_btn = self._make_button([0.72, 0.82, 0.26, 0.03], 'Очистить список', '#F44336', '#EF9A9A', fontsize=9)
         self.clear_btn.label.set_color('white')
@@ -942,43 +970,34 @@ class CascadeSpectrumViewer:
         self._scroll_cid = self.fig.canvas.mpl_connect(
             'scroll_event', self._on_archive_scroll)
 
-        self.check_axes = plt.axes([0.72, 0.45, 0.26, 0.275])
+        self.check_axes = plt.axes([0.72, 0.45, 0.245, 0.275])
         self.check_axes.set_facecolor('#F5F5F5')
         self.check_axes.set_xticks([])
         self.check_axes.set_yticks([])
         self.check_axes.set_xlim(0, 1)
         self.check_axes.set_ylim(0, 1)
-        self.check_axes.text(0.5, 0.5, 'Нет данных', transform=self.check_axes.transAxes,
-                             fontsize=9, color='#999', ha='center', va='center')
+
+        # Скролл-лента списка архивов
+        self.scroll_ax = plt.axes([0.968, 0.45, 0.010, 0.275])
+        self.scroll_ax.set_facecolor('#E0E0E0')
+        self.scroll_ax.set_xticks([])
+        self.scroll_ax.set_yticks([])
+        self.scroll_ax.set_xlim(0, 1)
+        self.scroll_ax.set_ylim(0, 1)
+        self.scroll_thumb = Rectangle((0.0, 0.0), 1.0, 1.0,
+                                      transform=self.scroll_ax.transAxes,
+                                      facecolor='#90A4AE', edgecolor='none')
+        self.scroll_ax.add_patch(self.scroll_thumb)
+        self.scroll_ax.set_visible(False)
+        self.fig.canvas.mpl_connect('button_press_event', self._on_scroll_press)
+        self.fig.canvas.mpl_connect('motion_notify_event', self._on_scroll_motion)
+        self.fig.canvas.mpl_connect('button_release_event', self._on_scroll_release)
+        self.fig.canvas.mpl_connect('motion_notify_event', self._on_archive_hover)
 
         self.process_btn = self._make_button([0.72, 0.41, 0.26, 0.03], 'Обработать (0%)', '#666666', '#8BC34A', fontsize=10)
         self.process_btn.label.set_color('white')
         self.process_btn.label.set_weight('bold')
         self.process_btn.on_clicked(self._process_archives)
-
-        # Прогресс разбора архивов: полоса и «Отмена» вместо двух кнопок
-        self.progress_ax = plt.axes([0.72, 0.41, 0.26, 0.03])
-        self.progress_ax.set_xticks([])
-        self.progress_ax.set_yticks([])
-        self.progress_ax.set_xlim(0, 1)
-        self.progress_ax.set_ylim(0, 1)
-        self.progress_ax.set_facecolor('#E0E0E0')
-        self._progress_fill = Rectangle((0.0, 0.0), 0.0, 1.0,
-                                        transform=self.progress_ax.transAxes,
-                                        facecolor='#2196F3', edgecolor='none', zorder=2)
-        self.progress_ax.add_patch(self._progress_fill)
-        self._progress_text = self.progress_ax.text(
-            0.5, 0.5, 'Разбор архивов', transform=self.progress_ax.transAxes,
-            ha='center', va='center', fontsize=8, fontweight='bold',
-            color='#212121', zorder=3)
-        self.progress_ax.set_visible(False)
-        self._progress_total = 0
-        self.cancel_btn = self._make_button([0.72, 0.37, 0.26, 0.03], 'Отмена',
-                                            '#F44336', '#EF9A9A', fontsize=9)
-        self.cancel_btn.label.set_color('white')
-        self.cancel_btn.label.set_weight('bold')
-        self.cancel_btn.on_clicked(self._cancel_parsing)
-        self.cancel_btn.ax.set_visible(False)
 
         # Заключение: методы, сигнатуры, прогноз
         self.conclusion_btn = self._make_button([0.72, 0.37, 0.26, 0.03],
@@ -1007,6 +1026,35 @@ class CascadeSpectrumViewer:
         # Начальные hover-цвета: серые, пока условия не выполнены
         self._update_process_btn()
         self._update_mode_btn()
+
+    def _add_progress_bar(self):
+        """Полоса «Загрузка архивов» вверху главного окна + «Отмена»."""
+        self.progress_ax = plt.axes([0.01, 0.951, 0.60, 0.030])
+        self.progress_ax.set_zorder(20)
+        self.progress_ax.set_xticks([])
+        self.progress_ax.set_yticks([])
+        self.progress_ax.set_xlim(0, 1)
+        self.progress_ax.set_ylim(0, 1)
+        self.progress_ax.set_facecolor('#ECEFF1')
+        for spine in self.progress_ax.spines.values():
+            spine.set_color('#90A4AE')
+        self._progress_fill = Rectangle((0.0, 0.0), 0.0, 1.0,
+                                        transform=self.progress_ax.transAxes,
+                                        facecolor='#2196F3', edgecolor='none', zorder=2)
+        self.progress_ax.add_patch(self._progress_fill)
+        self._progress_text = self.progress_ax.text(
+            0.5, 0.5, 'Загрузка архивов', transform=self.progress_ax.transAxes,
+            ha='center', va='center', fontsize=8, fontweight='bold',
+            color='#212121', zorder=3)
+        self.progress_ax.set_visible(False)
+
+        self.cancel_btn = self._make_button([0.617, 0.951, 0.075, 0.030], 'Отмена',
+                                            '#F44336', '#EF9A9A', fontsize=8)
+        self.cancel_btn.label.set_color('white')
+        self.cancel_btn.label.set_weight('bold')
+        self.cancel_btn.on_clicked(self._cancel_parsing)
+        self.cancel_btn.ax.set_zorder(21)
+        self.cancel_btn.ax.set_visible(False)
 
     def _update_channel_buttons(self):
         """Подсветить активный канал."""
@@ -1153,8 +1201,8 @@ class CascadeSpectrumViewer:
         """Все кнопки главного окна (для блокировки на время разбора)."""
         buttons = list(self.buttons) + list(self.band_buttons) + list(self.peak_buttons)
         buttons += list(getattr(self, 'channel_buttons', {}).values())
-        for name in ('select_btn', 'snapshot_btn', 'mode_btn', 'clear_btn',
-                     'process_btn', 'conclusion_btn', 'help_btn',
+        for name in ('select_btn', 'snapshot_btn', 'mode_2d_btn', 'mode_3d_btn',
+                     'clear_btn', 'process_btn', 'conclusion_btn', 'help_btn',
                      'y_btn', 'db_btn', 'freq_btn', 'sort_btn'):
             btn = getattr(self, name, None)
             if btn is not None:
@@ -1172,22 +1220,18 @@ class CascadeSpectrumViewer:
                 pass
 
     def _show_progress(self, total):
-        """Показать прогресс разбора в правой панели (вместо кнопок)."""
+        """Показать полосу «Загрузка архивов» вверху главного окна."""
         self._progress_total = max(1, int(total))
         self._progress_fill.set_width(0.0)
-        self._progress_text.set_text(f'0 из {total}')
+        self._progress_text.set_text(f'Загрузка архивов: 0 из {total}')
         self.progress_ax.set_visible(True)
         self.cancel_btn.ax.set_visible(True)
         self.cancel_btn.eventson = True
-        self.process_btn.ax.set_visible(False)
-        self.conclusion_btn.ax.set_visible(False)
 
     def _hide_progress(self):
-        """Скрыть прогресс разбора и вернуть кнопки панели."""
+        """Скрыть полосу «Загрузка архивов»."""
         self.progress_ax.set_visible(False)
         self.cancel_btn.ax.set_visible(False)
-        self.process_btn.ax.set_visible(True)
-        self.conclusion_btn.ax.set_visible(True)
 
     def _update_progress(self, done, total):
         """Обновить заполнение полосы и счётчик «N из M»."""
@@ -1195,14 +1239,15 @@ class CascadeSpectrumViewer:
         fraction = min(1.0, max(0.0, done / total))
         self._progress_fill.set_width(fraction)
         if not self._parse_cancel:
-            self._progress_text.set_text(f'{done} из {total} ({int(fraction * 100)}%)')
+            self._progress_text.set_text(
+                f'Загрузка архивов: {done} из {total} ({int(fraction * 100)}%)')
 
     def _cancel_parsing(self, event=None):
         """Отмена разбора: список остаётся пустым, выбор архивов доступен заново."""
         if self._parse_finished:
             return
         self._parse_cancel = True
-        self._progress_text.set_text('Отмена...')
+        self._progress_text.set_text('Загрузка архивов: отмена...')
         self.fig.canvas.draw_idle()
         self.fig.canvas.flush_events()
 
@@ -1294,36 +1339,170 @@ class CascadeSpectrumViewer:
         return f'{arch["label"]} · {zone} {level:.1f} мм/с'
 
     def _archive_row_label(self, arch):
-        """Метка строки списка: дата, время записи, WTG, режим, номер."""
+        """Метка строки: дата, время, WTG, режим (номер — отдельной колонкой)."""
         label = arch.get('label', '')
+        record_num = str(arch.get('record_num') or '')
+        if record_num and label.endswith(f'#{record_num}'):
+            label = label[:-len(record_num) - 1].rstrip()
         time_str = arch.get('time') or ''
         if time_str and len(label) > 10 and label[2] == '.' and label[5] == '.':
             return f'{label[:10]} {time_str}{label[10:]}'
         return label
 
+    def _archives_header_text(self, total):
+        """Заголовок списка: «Архивов: N» либо «Архивы [limit: M]: N»."""
+        if ARCHIVE_LIMIT:
+            return f'Архивы [limit: {ARCHIVE_LIMIT}]: {total}'
+        return f'Архивов: {total}'
+
+    def _selected_labels(self):
+        """Метки выбранных архивов (для подсветки строк)."""
+        return {self.archives[i]['label'] for i in self.selected_indices
+                if 0 <= i < len(self.archives)}
+
+    def _refresh_row_highlights(self):
+        """Бледная подсветка выбранных строк списка."""
+        for rect in self._row_highlights:
+            try:
+                rect.remove()
+            except Exception:
+                pass
+        self._row_highlights = []
+        selected = self._selected_labels()
+        step = self._row_step
+        for label, y in self._row_ys.items():
+            if label not in selected:
+                continue
+            rect = Rectangle((0.0, y - step / 2.0), 1.0, step,
+                             transform=self.check_axes.transAxes,
+                             facecolor='#BBDEFB', edgecolor='none',
+                             zorder=0.5, clip_on=True)
+            self.check_axes.add_patch(rect)
+            self._row_highlights.append(rect)
+
+    def _on_archive_hover(self, event):
+        """Подсветка строки под курсором: видно, куда нажимаешь."""
+        if event.inaxes is not self.check_axes or not self._row_ys:
+            if self._hover_rect is not None:
+                self._hover_rect.set_visible(False)
+                self._hover_label = None
+                self.fig.canvas.draw_idle()
+            return
+        y = event.ydata
+        if y is None:
+            return
+        step = self._row_step
+        label = None
+        row_y = 0.0
+        for candidate, candidate_y in self._row_ys.items():
+            if abs(y - candidate_y) <= step / 2.0:
+                label, row_y = candidate, candidate_y
+                break
+        if label is None:
+            if self._hover_rect is not None:
+                self._hover_rect.set_visible(False)
+                self._hover_label = None
+                self.fig.canvas.draw_idle()
+            return
+        if label == self._hover_label:
+            return
+        self._hover_label = label
+        if self._hover_rect is None:
+            self._hover_rect = Rectangle((0.0, row_y - step / 2.0), 1.0, step,
+                                         transform=self.check_axes.transAxes,
+                                         facecolor='#CFE8FB', edgecolor='none',
+                                         zorder=0.4, clip_on=True)
+            self.check_axes.add_patch(self._hover_rect)
+        else:
+            self._hover_rect.set_visible(True)
+            self._hover_rect.set_y(row_y - step / 2.0)
+            self._hover_rect.set_height(step)
+        self.fig.canvas.draw_idle()
+
+    # ─── СКРОЛЛ-ЛЕНТА СПИСКА ───
+
+    def _update_scrollbar(self, total, visible):
+        """Показать ползунок скролл-ленты пропорционально окну списка."""
+        if self.scroll_ax is None:
+            return
+        if total <= visible:
+            self.scroll_ax.set_visible(False)
+            return
+        self.scroll_ax.set_visible(True)
+        fraction = visible / float(total)
+        offset = self.archive_scroll / float(total)
+        self.scroll_thumb.set_y(1.0 - offset - fraction)
+        self.scroll_thumb.set_height(fraction)
+
+    def _scroll_to_y(self, y):
+        """Перейти к позиции списка по координате Y внутри ленты."""
+        total = len(self.archives)
+        visible = min(ARCHIVE_ROWS, total)
+        max_offset = max(0, total - visible)
+        if max_offset <= 0 or y is None:
+            return
+        fraction = min(1.0, max(0.0, 1.0 - float(y)))
+        offset = int(round(fraction * total - visible / 2.0))
+        offset = min(max(0, offset), max_offset)
+        if offset != self.archive_scroll:
+            self.archive_scroll = offset
+            self._update_checkboxes()
+            self.fig.canvas.draw_idle()
+            self.fig.canvas.flush_events()
+
+    def _on_scroll_press(self, event):
+        if event.inaxes is not self.scroll_ax or not self.archives:
+            return
+        if event.button != 1:
+            return
+        self._scroll_drag = True
+        self._scroll_to_y(event.ydata)
+
+    def _on_scroll_motion(self, event):
+        if not self._scroll_drag:
+            return
+        self._scroll_to_y(event.ydata)
+
+    def _on_scroll_release(self, event):
+        self._scroll_drag = False
+
     def _layout_archive_rows(self, window):
-        """Строки списка: левый край, верх, шаг вдвое меньше прежнего."""
+        """Строки списка: метка, 8 зон по датчикам, номер записи, мм/с."""
         count = len(window)
         if count == 0:
             return
         step = 1.0 / ARCHIVE_ROWS
+        self._row_step = step
         ys = [1.0 - (index + 0.5) * step for index in range(count)]
+        self._row_ys = {arch['label']: y for arch, y in zip(window, ys)}
         for label, y in zip(self.check_buttons.labels, ys):
-            label.set_position((0.055, y))
+            label.set_position((0.05, y))
             label.set_ha('left')
             label.set_va('center')
         offsets = np.column_stack([np.full(count, 0.025), ys])
         self.check_buttons._frames.set_offsets(offsets)
         self.check_buttons._checks.set_offsets(offsets)
         for arch, y in zip(window, ys):
-            level, zone = self._iso_for(arch['label'])
-            self.check_axes.text(0.845, y, zone, transform=self.check_axes.transAxes,
-                                 fontsize=8, fontweight='bold',
-                                 color=ZONE_COLORS.get(zone, '#555555'),
-                                 ha='left', va='center')
-            self.check_axes.text(0.995, y, f'{level:.1f} мм/с',
+            for sid in range(1, 9):
+                zone = self._sensor_zone(arch, sid)
+                x = 0.585 + (sid - 1) * 0.019
+                self.check_axes.text(x, y, zone or '·',
+                                     transform=self.check_axes.transAxes,
+                                     fontsize=6.5, fontweight='bold',
+                                     color=ZONE_COLORS.get(zone, '#B0BEC5'),
+                                     ha='center', va='center', zorder=3)
+            record_num = str(arch.get('record_num') or '')
+            if record_num:
+                self.check_axes.text(0.735, y, f'#{record_num}',
+                                     transform=self.check_axes.transAxes,
+                                     fontsize=6, color='#455A64',
+                                     ha='left', va='center', zorder=3)
+            level, _zone = self._iso_for(arch['label'])
+            self.check_axes.text(0.998, y, f'{level:.1f} мм/с',
                                  transform=self.check_axes.transAxes,
-                                 fontsize=7, color='#333333', ha='right', va='center')
+                                 fontsize=5.5, color='#333333',
+                                 ha='right', va='center', zorder=3)
+        self._refresh_row_highlights()
 
     def _update_checkboxes(self):
         if self.check_buttons is not None:
@@ -1334,16 +1513,21 @@ class CascadeSpectrumViewer:
             except Exception:
                 pass
             self.check_buttons = None
-            self.check_axes.clear()
+        self.check_axes.clear()
+        self._hover_rect = None
+        self._hover_label = None
+        self._row_highlights = []
+        self._row_ys = {}
         self.check_axes.set_facecolor('#F5F5F5')
         self.check_axes.set_xticks([])
         self.check_axes.set_yticks([])
         self.check_axes.set_xlim(0, 1)
         self.check_axes.set_ylim(0, 1)
         if not self.archives:
-            self.archives_header.set_text('Архивы:')
+            self.archives_header.set_text(self._archives_header_text(0))
             self.check_axes.text(0.5, 0.5, 'Нет данных', transform=self.check_axes.transAxes,
                                  fontsize=9, color='#999', ha='center', va='center')
+            self._update_scrollbar(0, ARCHIVE_ROWS)
             self._update_process_btn()
             self._update_mode_btn()
             self._update_sensor_buttons()
@@ -1355,18 +1539,15 @@ class CascadeSpectrumViewer:
         max_offset = max(0, total - visible)
         self.archive_scroll = min(max(0, self.archive_scroll), max_offset)
         window = ordered[self.archive_scroll:self.archive_scroll + visible]
-        header = f'Архивы: {total}'
-        if total > visible:
-            header += f' · {self.archive_scroll + 1}-{self.archive_scroll + visible}'
-        self.archives_header.set_text(header)
+        self.archives_header.set_text(self._archives_header_text(total))
         labels = [self._archive_row_label(a) for a in window]
-        active = [a['label'] in {self.archives[i]['label'] for i in self.selected_indices}
-                  for a in window]
+        active = [a['label'] in self._selected_labels() for a in window]
         self.check_buttons = CheckButtons(
-            self.check_axes, labels, active, label_props={'fontsize': [7.5]})
+            self.check_axes, labels, active, label_props={'fontsize': [6.0]})
         self.check_buttons.on_clicked(self._on_checkbox_change)
         self._layout_archive_rows(window)
-        # Отображаемая метка -> исходная метка архива (метка содержит бейдж зоны)
+        self._update_scrollbar(total, visible)
+        # Отображаемая метка -> исходная метка архива
         self._checkbox_labels = {disp: arch['label'] for disp, arch in zip(labels, window)}
         self._update_process_btn()
         self._update_mode_btn()
@@ -1400,6 +1581,7 @@ class CascadeSpectrumViewer:
                     self.selected_indices.add(idx)
         count = len(self.selected_indices)
         print(f'Выбрано: {count} архивов')
+        self._refresh_row_highlights()
         self._update_process_btn()
         self._update_mode_btn()
         self._update_sensor_buttons()
@@ -1426,22 +1608,18 @@ class CascadeSpectrumViewer:
         self.process_btn.ax.patch.set_facecolor(self.process_btn.color)
 
     def _update_mode_btn(self):
-        """Обновить надпись и цвет кнопки переключения 2D/3D режима."""
-        if self.mode_btn is None:
-            return
+        """Подсветить активный режим и показать число выбранных записей."""
         count = len(self.selected_indices)
-        if self.analysis_mode == '3D':
-            # Кнопка предлагает перейти в 2D (нужна ровно 1 запись)
-            self.mode_btn.label.set_text(f'2D анализ ({count}/1)')
-            ready = count == 1
-        else:
-            # Кнопка предлагает перейти в 3D (нужно 4-7 записей)
-            self.mode_btn.label.set_text(f'3D анализ ({count}/7)')
-            ready = 4 <= count <= 7
-        col = '#4CAF50' if ready else '#666666'
-        self.mode_btn.color = col
-        self.mode_btn.hovercolor = '#8BC34A' if ready else '#8A8A8A'
-        self.mode_btn.ax.patch.set_facecolor(col)
+        for mode, btn, limit in (('2D', self.mode_2d_btn, 1),
+                                 ('3D', self.mode_3d_btn, 7)):
+            if btn is None:
+                continue
+            active = (self.analysis_mode == mode)
+            col = '#2196F3' if active else '#546E7A'
+            btn.color = col
+            btn.hovercolor = '#64B5F6' if active else '#90A4AE'
+            btn.ax.patch.set_facecolor(col)
+            btn.label.set_text(f'{mode} анализ ({count}/{limit})')
 
     def _update_band_visibility(self):
         """Bands нужны только в 3D-режиме: в 2D трендов нет."""
@@ -1455,19 +1633,20 @@ class CascadeSpectrumViewer:
                 pass
 
     def _mode_click(self, event):
-        """Переключить режим анализа 2D ⇄ 3D."""
+        """Совместимость: переключить режим анализа 2D ⇄ 3D."""
+        target = '3D' if self.analysis_mode == '2D' else '2D'
+        self._set_mode(target)
+
+    def _set_mode(self, target):
+        """Включить режим 2D или 3D по нажатию кнопки режима."""
         if self.is_loading:
             return
+        if target not in ('2D', '3D') or target == self.analysis_mode:
+            return
         count = len(self.selected_indices)
-        if self.analysis_mode == '3D':
-            if count != 1:
-                print(f'Для 2D анализа выберите ровно 1 архив (выбрано: {count})')
-                return
-            target = '2D'
-        else:
-            # Из 2D в 3D переключаемся всегда: в 2D-режиме список
-            # ограничен одной записью, иначе выйти из режима невозможно.
-            target = '3D'
+        if target == '2D' and count != 1:
+            print(f'Для 2D анализа выберите ровно 1 архив (выбрано: {count})')
+            return
         self.analysis_mode = target
         self._rebuild_axes(target)
         self._show_empty_state()
@@ -1786,14 +1965,22 @@ class CascadeSpectrumViewer:
     3. В списке «Архивы» отметьте чек-боксами нужные записи:
        - 1 запись для 2D анализа;
        - от 4 до 7 записей для 3D анализа.
-       Формат: «ДД.ММ.ГГГГ ЧЧ:ММ:СС (WTGxx) xxxxrpm/xxxxkW #yyyy».
-       Справа от метки — зона ISO: буква выделена цветом зоны,
-       рядом уровень виброскорости в мм/с.
+       Формат строки: «ДД.ММ.ГГГГ ЧЧ:ММ:СС (WTGxx) xxxxrpm/xxxxkW»,
+       отдельной колонкой — номер записи «#yyyy».
+       Перед номером — 8 букв зон ISO по датчикам 1-8
+       (A зелёная, B жёлтая, C оранжевая, D красная,
+       «·» — датчика нет в записи), справа — уровень в мм/с.
+       Заголовок списка: «Архивов: N»; если задан лимит —
+       «Архивы [limit: M]: N».
        Список показывает 14 строк; прокрутка — колесом мыши
-       над списком. Кнопка «дата» переключает сортировку
-       «дата ⇄ зона».
-    4. Кнопка «2D анализ (N/1)» / «3D анализ (N/7)» переключает
-       режим; она подсвечивается зелёным, когда условие выполнено
+       над списком или перетаскиванием ползунка скролл-ленты
+       справа от списка.
+       Выбранные строки подсвечиваются бледно-голубым, строка
+       под курсором — светлее: видно, куда нажимаешь.
+       Кнопка «дата» переключает сортировку «дата ⇄ зона».
+    4. Кнопки «2D анализ (N/1)» / «3D анализ (N/7)» переключают
+       режим; активная подсвечена синим, в скобках — число
+       выбранных записей
     5. Нажмите «Обработать» — построится 2D или 3D график
     6. Кнопками 1-8 переключайте датчики
     7. Кнопками Low/Med/High — трендовые линии по диапазонам
@@ -2014,8 +2201,11 @@ class CascadeSpectrumViewer:
     HIGH/FILTER/BOTH — канал отображения (зона ISO всегда по HIGH)
     дата/зона    — сортировка списка архивов
     колесо мыши  — прокрутка списка архивов (окно 14 строк)
+    скролл-лента — ползунок справа от списка: видно, где окно
+                   в длинном списке; перетаскивается мышью
+    2D анализ    — режим одной записи (нужна ровно 1)
+    3D анализ    — каскад 4-7 записей; активный режим подсвечен
     Заключение и прогноз — окно с методами и текстом заключения
-    2D/3D анализ — переключение режима (1 запись / 4-7 записей)
     Обработать   — построение графика в текущем режиме
     Снимок       — сохранить текущий график в PNG
     ЛКМ+drag     — вращение 3D камеры (только режим 3D)
@@ -2034,9 +2224,9 @@ class CascadeSpectrumViewer:
 
     РАЗБОР АРХИВОВ
     --------------
-    Пока идёт разбор архивов, в правой панели вместо кнопок
-    «Обработать» и «Заключение» показывается полоса прогресса
-    со счётчиком «N из M» и кнопка «Отмена».
+    Пока идёт разбор архивов, вверху главного окна появляется
+    полоса «Загрузка архивов» со счётчиком «N из M (P%)»
+    и кнопка «Отмена» в едином стиле приложения.
     На это время все кнопки главного окна погашены и
     не нажимаются.
     «Отмена» прерывает разбор: список архивов остаётся пустым,
@@ -2060,7 +2250,7 @@ class CascadeSpectrumViewer:
     ПРОИЗВОДИТЕЛЬНОСТЬ
     ------------------
     - Архивы разбираются в фоновом потоке: окно остаётся
-      отзывчивым, прогресс — в отдельном окне с «Отменой».
+      отзывчивым, прогресс — полосой вверху окна с «Отменой».
     - Спектры кэшируются по (запись, датчик, фильтр), поэтому
       повторное переключение датчиков выполняется мгновенно.
     - PNG сохраняется только по кнопке «Снимок» (раньше —
