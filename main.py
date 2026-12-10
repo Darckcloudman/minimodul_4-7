@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-KUBATRON v1.8.0 - Cascade Spectrum Viewer
+KUBATRON v1.9.0 - Cascade Spectrum Viewer
 2D/3D визуализация спектров вибрации ветрогенераторов
 
 Стандарт: ISO 10816-21:2015 / ГОСТ 10816-21:2021
@@ -41,11 +41,13 @@ from analysis import (
     conclusion_to_markdown,
     sensor_frequencies,
     SG3X_BASE_RPM,
+    FAMILY_LABELS,
+    FAMILY_ORDER,
 )
 
 # Название и версия приложения
 APP_NAME = 'KUBATRON'
-APP_VERSION = '1.8.0'
+APP_VERSION = '1.9.0'
 APP_TITLE = f'{APP_NAME} v{APP_VERSION}'
 
 # Каналы: HIGH — роторная/редукторная диагностика, FILTER — ВЧ,
@@ -113,12 +115,20 @@ class CascadeSpectrumViewer:
         # Отображение: величина оси Y, логарифм, характерные частоты
         self.y_mode = 'accel'        # 'accel' (g) | 'velocity' (мм/с)
         self.db_scale = False        # логарифмическая шкала (dB re 1 mg)
-        self.show_char_freqs = False # вертикальные линии характерных частот
-        self.iso_levels = {}         # label -> СКЗ виброскорости 10-1000 Гц, мм/с
+        self.show_char_freqs = True  # линии характерных частот (2D) — вкл. по умолчанию
+        self.iso_levels = {}         # label -> СКВ виброскорости 10-1000 Гц, мм/с
         self.zone_spans = []         # заливка зон ISO на графике
         self.threshold_lines = []    # линии порогов 2.3 / 4.5 / 7.8 мм/с
         self.char_lines = []         # линии характерных частот
+        self.char_bands = []         # полупрозрачные полосы вокруг частот
+        # Чекбоксы семейств частот (GMF1/GMF3/BPFO/...): family -> вкл/выкл
+        self.freq_family_state = {}
+        self.freq_check_axes = []
+        self.freq_check_widgets = []
+        self._freq_label_family = {}
+        self.freq_checks_title = None
         self.current_rpm = 0.0       # RPM загруженных записей (0 — нет данных)
+
         self.legend_ax = None
         self.gauge_ax = None
         self.snapshot_btn = None
@@ -468,6 +478,7 @@ class CascadeSpectrumViewer:
         self.zone_spans = []
         self.threshold_lines = []
         self.char_lines = []
+        self.char_bands = []
         dates_sorted = self._sorted_labels()
         band_peaks = {0: [], 1: [], 2: []}
         all_amp = []
@@ -594,21 +605,31 @@ class CascadeSpectrumViewer:
 
 
     def _draw_char_freqs(self):
-        """Вертикальные линии характерных частот текущего датчика (2D).
+        """Вертикальные линии и полосы характерных частот текущего датчика (2D).
 
         Частоты берутся из карты SG3.X и пересчитываются от RPM записи.
-        Линии группы (1-3 / 4-5 / 6-8) одного цвета; подписи объединяются
-        по кластерам близких частот, чтобы не перекрывать друг друга.
+        Показываются только семейства, отмеченные в чекбоксах
+        (GMF1/GMF2/GMF3, BPFO/BPFI, 1X/2X, электрика, боковые).
+        Вокруг каждой частоты — полупрозрачная полоса ±2 % (±0.4 Гц минимум).
         """
         if self.analysis_mode != '2D' or not self.show_char_freqs:
             return
         rpm = self.current_rpm or SG3X_BASE_RPM
         entries = sensor_frequencies(self.current_sensor, rpm)
-        x_hi = float(self.ax.get_xlim()[1]) or 1.0
+        x_lo, x_hi = self.ax.get_xlim()
+        x_hi = float(x_hi) or 1.0
+        selected = []
         for item in entries:
-            f_hz = item['freq']
-            if f_hz <= 0 or f_hz > x_hi:
+            if not self.freq_family_state.get(item['family'], True):
                 continue
+            f_hz = item['freq']
+            if f_hz <= 0 or f_hz > x_hi or f_hz < x_lo:
+                continue
+            selected.append(item)
+            half = max(0.02 * f_hz, 0.4)
+            band = self.ax.axvspan(f_hz - half, f_hz + half, color=item['color'],
+                                   alpha=0.07, linewidth=0, zorder=0)
+            self.char_bands.append(band)
             line = self.ax.axvline(f_hz, color=item['color'], linestyle=':',
                                    linewidth=0.9, alpha=0.75, zorder=1)
             self.char_lines.append(line)
@@ -616,7 +637,7 @@ class CascadeSpectrumViewer:
         gap = 0.02 * x_hi
         clusters = []
         placed = []
-        for item in sorted((e for e in entries if e['main'] and 0 < e['freq'] <= x_hi),
+        for item in sorted((e for e in selected if e['main']),
                            key=lambda e: e['freq']):
             if clusters and item['freq'] - clusters[-1][-1]['freq'] < gap:
                 clusters[-1].append(item)
@@ -879,7 +900,8 @@ class CascadeSpectrumViewer:
         self.db_btn.on_clicked(self._db_click)
 
         # Характерные частоты парка
-        self.freq_btn = self._make_button([0.656, 0.894, 0.030, btn_h], 'Hz', '#00897B', '#4DB6AC', fontsize=8)
+        freq_col = '#00897B' if self.show_char_freqs else '#455A64'
+        self.freq_btn = self._make_button([0.656, 0.894, 0.030, btn_h], 'Hz', freq_col, '#4DB6AC', fontsize=8)
         self.freq_btn.label.set_color('white')
         self.freq_btn.label.set_weight('bold')
         self.freq_btn.on_clicked(self._char_freq_click)
@@ -1048,10 +1070,13 @@ class CascadeSpectrumViewer:
         self._draw_iso_gauge()
 
         # Легенда записей — в правой панели (не перекрывает спектр)
-        self.legend_ax = plt.axes([0.72, 0.035, 0.26, 0.20])
+        self.legend_ax = plt.axes([0.72, 0.035, 0.26, 0.11])
         self.legend_ax.set_xticks([])
         self.legend_ax.set_yticks([])
         self.legend_ax.set_facecolor('white')
+
+        # Чекбоксы семейств частот: что рисовать поверх 2D-спектра
+        self._rebuild_freq_checks()
 
         self.help_btn = self._make_button([0.955, 0.955, 0.03, 0.028], '?', '#FF9800', '#FFB74D', fontsize=12)
         self.help_btn.label.set_color('white')
@@ -1061,6 +1086,77 @@ class CascadeSpectrumViewer:
         # Начальные hover-цвета: серые, пока условия не выполнены
         self._update_process_btn()
         self._update_mode_btn()
+
+    def _rebuild_freq_checks(self):
+        """Чекбоксы семейств частот текущего датчика (правая панель, 2D)."""
+        for ax in self.freq_check_axes:
+            try:
+                ax.remove()
+            except Exception:
+                pass
+        self.freq_check_axes = []
+        self.freq_check_widgets = []
+        self._freq_label_family = {}
+        if self.freq_checks_title is not None:
+            try:
+                self.freq_checks_title.remove()
+            except Exception:
+                pass
+            self.freq_checks_title = None
+        families = []
+        for item in sensor_frequencies(self.current_sensor, SG3X_BASE_RPM):
+            fam = item['family']
+            if fam and fam not in families:
+                families.append(fam)
+        families.sort(key=lambda f: FAMILY_ORDER.index(f)
+                      if f in FAMILY_ORDER else len(FAMILY_ORDER))
+        if not families:
+            return
+        self.freq_checks_title = self.fig.text(0.72, 0.246, 'Частоты (2D):',
+                                               fontsize=8, fontweight='bold', va='top')
+        half = (len(families) + 1) // 2
+        cols = [families[:half], families[half:]]
+        rows = max(len(c) for c in cols)
+        height = min(0.080, 0.026 * rows + 0.004)
+        rects = [[0.72, 0.148, 0.125, height], [0.85, 0.148, 0.125, height]]
+        for fams, rect in zip(cols, rects):
+            if not fams:
+                continue
+            ax = plt.axes(rect)
+            ax.set_facecolor('#FAFAFA')
+            labels = [FAMILY_LABELS.get(f, f) for f in fams]
+            actives = [self.freq_family_state.get(f, True) for f in fams]
+            chk = CheckButtons(ax, labels, actives)
+            for lbl in chk.labels:
+                lbl.set_fontsize(7)
+            for fam, lbl in zip(fams, labels):
+                self._freq_label_family[lbl] = fam
+            chk.on_clicked(self._freq_family_click)
+            self.freq_check_axes.append(ax)
+            self.freq_check_widgets.append(chk)
+        self._update_freq_checks_visibility()
+
+    def _freq_family_click(self, label):
+        """Вкл/выкл семейство частот по чекбоксу и перерисовать 2D-спектр."""
+        fam = self._freq_label_family.get(label)
+        if not fam:
+            return
+        self.freq_family_state[fam] = not self.freq_family_state.get(fam, True)
+        state = 'ON' if self.freq_family_state[fam] else 'OFF'
+        print(f'Частоты {label}: {state}')
+        if self._has_data and self.show_char_freqs and self.analysis_mode == '2D':
+            self._draw_lines()
+            self._setup_axes()
+            self.fig.canvas.draw_idle()
+            self.fig.canvas.flush_events()
+
+    def _update_freq_checks_visibility(self):
+        """Чекбоксы частот видны только в 2D."""
+        visible = self.analysis_mode == '2D'
+        for ax in self.freq_check_axes:
+            ax.set_visible(visible)
+        if self.freq_checks_title is not None:
+            self.freq_checks_title.set_visible(visible)
 
     def _add_progress_bar(self):
         """Полоса «Загрузка архивов» вверху главного окна + «Отмена»."""
@@ -1696,6 +1792,7 @@ class CascadeSpectrumViewer:
         self._show_empty_state()
         self._update_band_visibility()
         self._update_sensor_buttons()
+        self._update_freq_checks_visibility()
         self._update_process_btn()
         self._update_mode_btn()
         self.fig.canvas.draw_idle()
@@ -2318,6 +2415,7 @@ class CascadeSpectrumViewer:
         print(f'Sensor: {sid}')
         self.current_sensor = sid
         self._update_sensor_buttons()
+        self._rebuild_freq_checks()
         if self.load_spectra(sid, self.channel_mode):
             self._redraw_current()
         else:

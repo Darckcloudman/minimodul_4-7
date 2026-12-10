@@ -39,7 +39,7 @@ def test_plot_empty_creates_ui(viewer):
     assert viewer.mode_3d_btn.color == '#2196F3'
     assert viewer.mode_2d_btn.color == '#546E7A'
 
-    assert main.APP_TITLE == 'KUBATRON v1.8.0'
+    assert main.APP_TITLE == 'KUBATRON v1.9.0'
     assert 'KUBATRON' in viewer.fig._suptitle.get_text()
     assert viewer.empty_text is not None
     # Кнопки отображения: Y (g/мм/с), dB, Hz, Снимок
@@ -349,26 +349,48 @@ def test_db_scale(viewer, sample_zip):
 
 
 def test_char_freq_lines(viewer, sample_zip):
-    """Линии характерных частот привязаны к датчику и RPM записи."""
+    """Линии частот включены в 2D, привязаны к датчику и семействам."""
     _plot_2d(viewer, sample_zip)
-    assert viewer.char_lines == []
-
-    viewer._char_freq_click(None)
-
     assert viewer.show_char_freqs is True
+    assert viewer.char_lines
+
     rpm = viewer.current_rpm or 1125.0
     x_hi = viewer.ax.get_xlim()[1]
     expected = sorted(e['freq'] for e in sensor_frequencies(2, rpm)
                       if e['freq'] <= x_hi)
     xdata = sorted(line.get_xdata()[0] for line in viewer.char_lines)
     assert xdata == pytest.approx(expected)
+    assert len(viewer.char_bands) == len(viewer.char_lines)
+
+    # Выключение GMF1 убирает линию 900 Гц
+    viewer.freq_family_state['GMF1'] = False
+    viewer._draw_lines()
+    viewer._setup_axes()
+    xdata = [line.get_xdata()[0] for line in viewer.char_lines]
+    assert all(abs(x - 900.0 * rpm / 1125.0) > 1.0 for x in xdata)
+    viewer.freq_family_state['GMF1'] = True
 
     # Датчик 4 — быстроходный вал: GMF3 есть, GMF1 нет
     viewer.current_sensor = 4
+    viewer._rebuild_freq_checks()
     viewer._draw_lines()
     xdata4 = [line.get_xdata()[0] for line in viewer.char_lines]
     assert min(abs(x - 543.75 * rpm / 1125.0) for x in xdata4) < 1e-6
     assert all(abs(x - 900.0 * rpm / 1125.0) > 1.0 for x in xdata4)
+
+
+def test_freq_checks_only_2d(viewer, sample_zip):
+    """Чекбоксы семейств частот созданы и видны только в 2D."""
+    _plot_2d(viewer, sample_zip)
+    assert viewer.freq_check_axes
+    assert all(ax.get_visible() for ax in viewer.freq_check_axes)
+    labels = set()
+    for chk in viewer.freq_check_widgets:
+        labels.update(t.get_text() for t in chk.labels)
+    assert {'GMF1', 'BPFO', 'BPFI', '1X/2X'} <= labels
+
+    viewer._set_mode('3D')
+    assert all(not ax.get_visible() for ax in viewer.freq_check_axes)
 
 
 def test_auto_ylim_clips_single_outlier(viewer):

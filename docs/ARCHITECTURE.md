@@ -19,10 +19,11 @@ minimodul_4-7/
 │   ├── quality/                     # M1: проверки, гейты, зоны
 │   └── analysis/                    # M2–M3: FrequencyModel, resolvability, спектр
 ├── config/                          # kubatron_frequencies.json, quality_gates.json
-├── analysis/                        # Диагностика (v1.8.0), только numpy
+├── analysis/                        # Диагностика (v1.9.0), только numpy
 │   ├── __init__.py                  # Реэкспорт публичных функций
 │   ├── methods.py                   # Огибающая, кепстр, полосовые СКЗ, статистика
 │   ├── diagnosis.py                 # Частоты узлов, сигнатуры, прогноз
+│   ├── sensor_map.py                # Карта «датчик SG3.X -> частоты», семейства
 │   └── report.py                    # Текст заключения и Markdown
 ├── parsers/
 │   ├── __init__.py
@@ -30,7 +31,7 @@ minimodul_4-7/
 ├── utils/
 │   ├── __init__.py
 │   └── conversions.py              # Преобразование единиц
-├── tests/                           # pytest: 195 тестов, backend Agg
+├── tests/                           # pytest: 201 тест, backend Agg
 │   ├── conftest.py                  # Фикстуры: синтетические .rd2/ZIP, viewer
 │   ├── test_parser.py
 │   ├── test_analyzer.py
@@ -44,9 +45,12 @@ minimodul_4-7/
 ├── docs/
 │   ├── ISO_10816.md                 # Стандарт ISO 10816
 │   ├── ALGORITHMS.md                # Алгоритмы (FFT, RMS, пики, огибающая, прогноз)
-│   ├── DIAGNOSTICS.md               # Каталог сигнатур и пороги
-│   ├── KUBATRON_CORE.md             # M0–M3 и план M4–M9
-│   └── ARCHITECTURE.md              # Этот файл
+│   ├── DIAGNOSTICS.md               # Каталог сигнатур, карта датчиков SG3.X, пороги
+│   ├── KUBATRON_CORE.md             # M0–M3 и план M4–M10
+│   ├── ARCHITECTURE.md              # Этот файл
+│   └── releases/v1.9/               # Эталонные скриншоты UI + описание
+├── tools/
+│   └── save_reference_shots.py      # Offscreen-рендер эталонов (Agg)
 └── test_data/
     └── m2_record/                   # 24 файла .rd2 — реальная запись для M2
 ```
@@ -124,6 +128,20 @@ minimodul_4-7/
 |---------|------------|
 | `build_conclusion(records, ...)` | Текст заключения (5 блоков) |
 | `conclusion_to_markdown(text)` | Обёртка в Markdown-блок |
+
+#### sensor_map.py — карта частот SG3.X
+
+| Функция / данные | Назначение |
+|------------------|------------|
+| `SG3X_BASE_RPM = 1125` | опорный режим кинематики (18.75 Гц), пересчёт `K = rpm / 1125` |
+| `SENSOR_GROUPS` / `GROUP_COLORS` | группы датчиков 1–3 / 4–5 / 6–8 и их цвета |
+| `HF_SENSORS = (4, 7, 8)` | датчики с контролем полосы 5–10 кГц и огибающей |
+| `FAMILY_ORDER` / `FAMILY_LABELS` | семейства для чекбоксов: GMF1/GMF2/GMF3, BPFO, BPFI, 1X/2X, 50/100 Гц, ±GMF3, водила |
+| `sensor_frequencies(sid, rpm)` | частоты датчика: `{freq, label, main, family, color}` |
+| `hss_bearing_freqs(rpm)` | BPFO/BPFI подшипника HSS (18 роликов, D=310, d=70) |
+
+В UI: `_rebuild_freq_checks()` создаёт чекбоксы семейств для текущего
+датчика, `_draw_char_freqs()` рисует линии и полосы ±2 % поверх 2D-спектра.
 
 ### 3. parsers/rd2_parser.py
 

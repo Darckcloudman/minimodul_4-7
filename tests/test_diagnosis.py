@@ -124,6 +124,17 @@ def test_sensor_frequencies_per_sensor():
     assert sensor_frequencies(99, 1125.0) == []
 
 
+def test_sensor_frequencies_families():
+    """Семейства частот для чекбоксов: GMF3, BPFO, боковые GMF3."""
+    fams = {e['label']: e['family'] for e in sensor_frequencies(4, 1125.0)}
+    assert fams['GMF3'] == 'GMF3'
+    assert fams['BPFO HSS'] == 'BPFO'
+    assert fams['BPFI HSS'] == 'BPFI'
+    assert fams['-1X'] == 'SIDEBANDS'
+    assert fams['+1X'] == 'SIDEBANDS'
+    assert fams['Водило 2'] == 'CARRIER'
+
+
 def test_hss_bearing_freqs_sg3x():
     freqs = hss_bearing_freqs(1125.0)
     assert freqs['BPFO'] == pytest.approx(130.6, abs=0.1)
