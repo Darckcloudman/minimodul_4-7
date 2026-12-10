@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from parsers.rd2_parser import MultiSensorRD2Parser
+from analysis.sensor_map import sensor_frequencies
 
 
 def _add_archive(viewer, zip_path):
@@ -348,16 +349,26 @@ def test_db_scale(viewer, sample_zip):
 
 
 def test_char_freq_lines(viewer, sample_zip):
-    """Линии характерных частот: 100 Гц, GMF3, 2xGMF3."""
+    """Линии характерных частот привязаны к датчику и RPM записи."""
     _plot_2d(viewer, sample_zip)
     assert viewer.char_lines == []
 
     viewer._char_freq_click(None)
 
     assert viewer.show_char_freqs is True
-    assert len(viewer.char_lines) == 3
+    rpm = viewer.current_rpm or 1125.0
+    x_hi = viewer.ax.get_xlim()[1]
+    expected = sorted(e['freq'] for e in sensor_frequencies(2, rpm)
+                      if e['freq'] <= x_hi)
     xdata = sorted(line.get_xdata()[0] for line in viewer.char_lines)
-    assert xdata == [100.0, 541.0, 1082.0]
+    assert xdata == pytest.approx(expected)
+
+    # Датчик 4 — быстроходный вал: GMF3 есть, GMF1 нет
+    viewer.current_sensor = 4
+    viewer._draw_lines()
+    xdata4 = [line.get_xdata()[0] for line in viewer.char_lines]
+    assert min(abs(x - 543.75 * rpm / 1125.0) for x in xdata4) < 1e-6
+    assert all(abs(x - 900.0 * rpm / 1125.0) > 1.0 for x in xdata4)
 
 
 def test_auto_ylim_clips_single_outlier(viewer):

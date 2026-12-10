@@ -7,6 +7,8 @@ i = 106.404, GMF3 = 29 * f_HSS, подшипники HSS 32038 / 32238.
 
 import numpy as np
 
+from .sensor_map import HF_SENSORS, hss_bearing_freqs
+
 # Передаточное число редуктора gBOX3.3 (50 Гц) — подтверждено
 RATIO = 106.404
 # Число зубьев 3-й ступени — подтверждено по вибрации
@@ -157,6 +159,17 @@ def detect_signatures(freq, amp, values, fs, rpm, sensor_id=None):
                 'text': f'подъём 5-10 кГц: HF/ref = {hf / ref:.2f}',
                 'hint': 'нарушение смазки или развитие дефекта подшипника',
             })
+            # Для датчиков быстроходного вала и генератора — прямая подсказка
+            # по частотам подшипника HSS (спектр огибающей)
+            if sensor_id in HF_SENSORS:
+                b = hss_bearing_freqs(rpm)
+                found.append({
+                    'code': 'BEARING_HF', 'severity': 'warning',
+                    'text': ('Внимание! Рост высокочастотной вибрации 5-10 кГц: '
+                             f'HF/ref = {hf / ref:.2f}'),
+                    'hint': (f'проверьте подшипники на частотах {b["BPFO"]:.1f} Гц '
+                             f'(BPFO) и {b["BPFI"]:.1f} Гц (BPFI) в спектре огибающей'),
+                })
 
     # 3. Электроэрозия (EDM) — нужен FILTER, HIGH не видит
     if nyq > 12000:
@@ -250,6 +263,11 @@ def channel_limitations(channel, sensor_id=None):
         notes.append(f'HIGH: Nyquist {nyq} Гц — ВЧ-признаки (смазка 5-10 кГц, '
                      f'EDM 10-12.5 кГц, резонансы подшипников) не наблюдаемы.')
         notes.append('Для ВЧ-диагностики переключите канал на FILTER.')
+        if sensor_id in HF_SENSORS:
+            b = hss_bearing_freqs(0)
+            notes.append(f'Подшипниковый контроль датчика {sensor_id}: полоса 5-10 кГц '
+                         f'и огибающая по BPFO {b["BPFO"]:.1f} / BPFI {b["BPFI"]:.1f} Гц '
+                         f'(при 1125 об/мин) — только в FILTER.')
     elif channel == 'FILTER':
         notes.append('FILTER: passband шире полосы ISO (10-1000 Гц) — '
                      'абсолютный уровень завышен, зона ISO считается по HIGH.')

@@ -21,6 +21,17 @@ from .diagnosis import (
     linear_prognosis,
     channel_limitations,
 )
+from .sensor_map import (
+    SG3X_BASE_RPM,
+    SENSOR_GROUPS,
+    GROUP_COLORS,
+    GROUP_NAMES,
+    HF_SENSORS,
+    sensor_group,
+    sensor_color,
+    sensor_frequencies,
+    hss_bearing_freqs,
+)
 from .report import build_conclusion, conclusion_to_markdown
 
 __all__ = [
@@ -37,6 +48,15 @@ __all__ = [
     'detect_signatures',
     'linear_prognosis',
     'channel_limitations',
+    'SG3X_BASE_RPM',
+    'SENSOR_GROUPS',
+    'GROUP_COLORS',
+    'GROUP_NAMES',
+    'HF_SENSORS',
+    'sensor_group',
+    'sensor_color',
+    'sensor_frequencies',
+    'hss_bearing_freqs',
     'build_conclusion',
     'conclusion_to_markdown',
 ]

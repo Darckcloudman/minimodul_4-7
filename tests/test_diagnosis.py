@@ -14,6 +14,7 @@ from analysis.diagnosis import (
     channel_limitations,
 )
 from analysis.report import build_conclusion, conclusion_to_markdown
+from analysis.sensor_map import sensor_frequencies, hss_bearing_freqs
 
 
 RPM = 1120.0
@@ -85,6 +86,48 @@ def test_signature_hf_rise():
 
     codes = [s['code'] for s in detect_signatures(freq, amp, values, fs, RPM)]
     assert 'HF_RISE' in codes
+
+
+def test_signature_bearing_hf_hint_for_sensor_4():
+    """Датчик 4: рост ВЧ 5-10 кГц даёт подсказку по BPFO/BPFI подшипника HSS."""
+    fs, n = 25600.0, 25600
+    values = _sine(7000.0, fs, n) + 0.01 * _sine(1500.0, fs, n)
+    freq, amp = _spectrum([(7000.0, 1.0)], f_max=12000.0, df=1.0)
+
+    sigs = detect_signatures(freq, amp, values, fs, RPM, sensor_id=4)
+    bearing = [s for s in sigs if s['code'] == 'BEARING_HF']
+    assert bearing
+    b = hss_bearing_freqs(RPM)
+    hint = bearing[0]['hint']
+    assert f'{b["BPFO"]:.1f} Гц' in hint
+    assert f'{b["BPFI"]:.1f} Гц' in hint
+
+    # Для датчика 2 (главный вал) такой подсказки нет
+    codes = [s['code'] for s in detect_signatures(freq, amp, values, fs, RPM, sensor_id=2)]
+    assert 'BEARING_HF' not in codes
+
+
+def test_sensor_frequencies_scale_with_rpm():
+    base = {e['label']: e['freq'] for e in sensor_frequencies(4, 1125.0)}
+    assert base['GMF3'] == pytest.approx(543.75, rel=1e-6)
+    assert base['BPFO HSS'] == pytest.approx(130.6, abs=0.1)
+
+    scaled = {e['label']: e['freq'] for e in sensor_frequencies(4, 2250.0)}
+    assert scaled['GMF3'] == pytest.approx(2 * base['GMF3'], rel=1e-6)
+
+
+def test_sensor_frequencies_per_sensor():
+    s2 = {e['label'] for e in sensor_frequencies(2, 1125.0)}
+    s4 = {e['label'] for e in sensor_frequencies(4, 1125.0)}
+    assert 'GMF1' in s2 and 'GMF3' not in s2
+    assert 'GMF3' in s4 and 'GMF1' not in s4
+    assert sensor_frequencies(99, 1125.0) == []
+
+
+def test_hss_bearing_freqs_sg3x():
+    freqs = hss_bearing_freqs(1125.0)
+    assert freqs['BPFO'] == pytest.approx(130.6, abs=0.1)
+    assert freqs['BPFI'] == pytest.approx(206.9, abs=0.1)
 
 
 def test_signature_edm_only_when_nyquist_allows():

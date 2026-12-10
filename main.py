@@ -39,6 +39,8 @@ from analysis import (
     channel_limitations,
     build_conclusion,
     conclusion_to_markdown,
+    sensor_frequencies,
+    SG3X_BASE_RPM,
 )
 
 # Название и версия приложения
@@ -61,12 +63,7 @@ METHODS = [
 ]
 DEFAULT_METHODS = ('FFT', 'BAND_RMS', 'STATS', 'TREND')
 
-# Характерные частоты парка (Гц): подписи на графике
-CHAR_FREQS = [
-    (100.0, '100 Hz'),
-    (541.0, 'GMF3'),
-    (1082.0, '2xGMF3'),
-]
+# Характерные частоты: карта «датчик SG3.X -> частоты» в analysis/sensor_map.py
 # Опорный уровень для логарифмической шкалы: 1 mg (0.001 g) = 0 dB
 DB_REF = 1e-3
 
@@ -121,6 +118,7 @@ class CascadeSpectrumViewer:
         self.zone_spans = []         # заливка зон ISO на графике
         self.threshold_lines = []    # линии порогов 2.3 / 4.5 / 7.8 мм/с
         self.char_lines = []         # линии характерных частот
+        self.current_rpm = 0.0       # RPM загруженных записей (0 — нет данных)
         self.legend_ax = None
         self.gauge_ax = None
         self.snapshot_btn = None
@@ -219,6 +217,7 @@ class CascadeSpectrumViewer:
         self.spectra_high = {}
         self.spectra_alt = {}
         self.raw_values = {}
+        self.current_rpm = 0.0
         for date_str in selected:
             files = [f for f in rd2_files if date_str in f.name]
             if not files: continue
@@ -236,6 +235,9 @@ class CascadeSpectrumViewer:
                         self.spectra_data[label] = list(zip(freq, amp))
                         self.spectra_high[label] = self.spectra_data[label]
                         self.raw_values[label] = (values, fs)
+                        rpm = res['metadata'].get('generator_speed')
+                        if rpm and not self.current_rpm:
+                            self.current_rpm = float(rpm)
                         t = self._extract_time_str(res['metadata'].get('record_datetime'))
                         if t:
                             self.record_times[label] = t
@@ -284,6 +286,7 @@ class CascadeSpectrumViewer:
         self.spectra_alt = {}
         self.raw_values = {}
         selected = [self.archives[i] for i in sorted(self.selected_indices)]
+        self.current_rpm = float(selected[0].get('generator_speed') or 0.0) if selected else 0.0
         print(f'Loading {len(selected)} archives for sensor {sensor_id}, {filter_type}')
         for arch in selected:
             try:
@@ -591,15 +594,47 @@ class CascadeSpectrumViewer:
 
 
     def _draw_char_freqs(self):
-        """Вертикальные линии характерных частот парка (2D)."""
+        """Вертикальные линии характерных частот текущего датчика (2D).
+
+        Частоты берутся из карты SG3.X и пересчитываются от RPM записи.
+        Линии группы (1-3 / 4-5 / 6-8) одного цвета; подписи объединяются
+        по кластерам близких частот, чтобы не перекрывать друг друга.
+        """
         if self.analysis_mode != '2D' or not self.show_char_freqs:
             return
-        for f_hz, name in CHAR_FREQS:
-            line = self.ax.axvline(f_hz, color='#7B1FA2', linestyle=':', linewidth=0.9, alpha=0.75, zorder=1)
+        rpm = self.current_rpm or SG3X_BASE_RPM
+        entries = sensor_frequencies(self.current_sensor, rpm)
+        x_hi = float(self.ax.get_xlim()[1]) or 1.0
+        for item in entries:
+            f_hz = item['freq']
+            if f_hz <= 0 or f_hz > x_hi:
+                continue
+            line = self.ax.axvline(f_hz, color=item['color'], linestyle=':',
+                                   linewidth=0.9, alpha=0.75, zorder=1)
             self.char_lines.append(line)
-            # Подпись у нижней кромки — не конфликтует с метками зон справа
-            self.ax.text(f_hz, 0.015, f' {name}', transform=self.ax.get_xaxis_transform(),
-                         fontsize=7, color='#7B1FA2', ha='left', va='bottom', rotation=90, zorder=1)
+        # Подпись — одна на кластер близких частот (2 % полосы)
+        gap = 0.02 * x_hi
+        clusters = []
+        placed = []
+        for item in sorted((e for e in entries if e['main'] and 0 < e['freq'] <= x_hi),
+                           key=lambda e: e['freq']):
+            if clusters and item['freq'] - clusters[-1][-1]['freq'] < gap:
+                clusters[-1].append(item)
+            else:
+                clusters.append([item])
+        for cluster in clusters:
+            names = ' · '.join(dict.fromkeys(i['label'] for i in cluster))
+            f_hz = cluster[0]['freq']
+            # Подпись у нижней кромки — не конфликтует с метками зон справа.
+            # Близкие подписи поднимаем ступенями, чтобы не перекрывались.
+            y_level = 0.015
+            while any(abs(f_hz - x) < 0.05 * x_hi and abs(y_level - y) < 0.06
+                      for x, y in placed):
+                y_level += 0.07
+            placed.append((f_hz, y_level))
+            self.ax.text(f_hz, y_level, f' {names}', transform=self.ax.get_xaxis_transform(),
+                         fontsize=7, color=cluster[0]['color'], ha='left', va='bottom',
+                         rotation=90, zorder=1)
 
     def _apply_auto_ylim(self, amp_arrays, freq_arrays=None):
         """Автомасштаб: одиночный выброс не должен сжимать шумовую дорожку."""
@@ -2391,13 +2426,17 @@ class CascadeSpectrumViewer:
         self.fig.canvas.flush_events()
 
     def _char_freq_click(self, event):
-        """Вкл/выкл линии характерных частот (100 Гц, GMF3, 2xGMF3)."""
+        """Вкл/выкл линии характерных частот текущего датчика."""
         if self.is_loading or not self._has_data: return
         self.show_char_freqs = not self.show_char_freqs
         col = '#00897B' if self.show_char_freqs else '#455A64'
         self.freq_btn.color = col
         self.freq_btn.ax.patch.set_facecolor(col)
         print(f'Char freqs: {"ON" if self.show_char_freqs else "OFF"}')
+        if self.show_char_freqs:
+            rpm = self.current_rpm or SG3X_BASE_RPM
+            for item in sensor_frequencies(self.current_sensor, rpm):
+                print(f'  {item["freq"]:8.2f} Гц  {item["label"]}')
         self._draw_lines()
         self._setup_axes()
         self.fig.canvas.draw_idle()
