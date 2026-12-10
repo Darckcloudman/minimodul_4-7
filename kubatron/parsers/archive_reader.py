@@ -18,7 +18,7 @@
 
 Пример::
 
-    from kwf_prometheus.parsers.archive_reader import ArchiveReader
+    from kubatron.parsers.archive_reader import ArchiveReader
 
     result = ArchiveReader().read(r'D:\\RAW_DATA\\202509\\17\\record.zip')
     if result.ok:

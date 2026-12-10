@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "source": "docs/KUBATRON_DATA_FINDINGS.md; docs/KUBATRON_ANALYSIS_PROMPT.md §5-§6; отчёт SP по габаритам подшипников",
+  "source": "docs/KUBATRON_CORE.md (M2); docs/DIAGNOSTICS.md; отчёт SP по габаритам подшипников",
   "grid_hz": 50.0,
   "gearbox": {
     "ratio": 106.404,

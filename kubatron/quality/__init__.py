@@ -8,8 +8,8 @@ INFO/WARNING/BLOCK и раздел B «Замечания к данным».
 
 Пример::
 
-    from kwf_prometheus.parsers.archive_reader import ArchiveReader
-    from kwf_prometheus.quality import QualityChecker
+    from kubatron.parsers.archive_reader import ArchiveReader
+    from kubatron.quality import QualityChecker
 
     archive = ArchiveReader().read(r'D:\\RAW_DATA\\record.zip')
     reports = QualityChecker().check_archive(archive)

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Привязка пиков к узлам, поиск сигнатур, прогноз развития.
 
-Физика — из docs/KUBATRON_DATA_FINDINGS.md (проект pyton_pro):
+Физика — см. docs/DIAGNOSTICS.md и docs/KUBATRON_CORE.md (M2):
 i = 106.404, GMF3 = 29 * f_HSS, подшипники HSS 32038 / 32238.
 """
 

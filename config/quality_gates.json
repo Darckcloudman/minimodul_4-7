@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "source": "docs/KUBATRON_ANALYSIS_PROMPT.md §2, §3",
+  "source": "docs/KUBATRON_CORE.md (M1); docs/DIAGNOSTICS.md",
   "units": {
     "acceleration": "g",
     "acceleration_assumed": true,

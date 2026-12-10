@@ -13,6 +13,12 @@ minimodul_4-7/
 ├── requirements.txt                 # Зависимости
 ├── README.md                        # Главное описание
 ├── CHANGELOG.md                     # История версий
+├── KODA.md                          # Инструкционный контекст проекта
+├── kubatron/                        # Ядро анализа M0–M3 (без UI, numpy)
+│   ├── parsers/                     # M0: ArchiveReader, ChannelData, HeaderParser
+│   ├── quality/                     # M1: проверки, гейты, зоны
+│   └── analysis/                    # M2–M3: FrequencyModel, resolvability, спектр
+├── config/                          # kubatron_frequencies.json, quality_gates.json
 ├── analysis/                        # Диагностика (v1.8.0), только numpy
 │   ├── __init__.py                  # Реэкспорт публичных функций
 │   ├── methods.py                   # Огибающая, кепстр, полосовые СКЗ, статистика
@@ -24,21 +30,25 @@ minimodul_4-7/
 ├── utils/
 │   ├── __init__.py
 │   └── conversions.py              # Преобразование единиц
-├── tests/                           # pytest: 78 тестов, backend Agg
+├── tests/                           # pytest: 195 тестов, backend Agg
 │   ├── conftest.py                  # Фикстуры: синтетические .rd2/ZIP, viewer
 │   ├── test_parser.py
 │   ├── test_analyzer.py
 │   ├── test_methods.py              # Огибающая, кепстр, СКЗ, пик-фактор, эксцесс
 │   ├── test_diagnosis.py            # Частоты, сигнатуры, прогноз, отчёт
+│   ├── test_kubatron_parser.py      # M0
+│   ├── test_quality_gates.py        # M1
+│   ├── test_resolvability.py        # M2
+│   ├── test_stat_spectrum.py        # M3
 │   └── test_ui_smoke.py             # UI: каналы, панель, заключение
 ├── docs/
 │   ├── ISO_10816.md                 # Стандарт ISO 10816
 │   ├── ALGORITHMS.md                # Алгоритмы (FFT, RMS, пики, огибающая, прогноз)
 │   ├── DIAGNOSTICS.md               # Каталог сигнатур и пороги
+│   ├── KUBATRON_CORE.md             # M0–M3 и план M4–M9
 │   └── ARCHITECTURE.md              # Этот файл
-├── test_data/                       # Тестовые данные
-│   └── cascade_extracted/           # .rd2 файлы
-└── cascade_spectrum.png             # Скриншот (создаётся при запуске)
+└── test_data/
+    └── m2_record/                   # 24 файла .rd2 — реальная запись для M2
 ```
 
 ---
@@ -58,7 +68,7 @@ minimodul_4-7/
 
 | Метод | Назначение |
 |-------|------------|
-| `__init__(data_path)` | Инициализация, настройка диапазонов |
+| `plot_empty()` | Стартовое окно: пустые оси, инструкция, все панели |
 | `load_spectra(sensor_id, filter_type)` | Загрузка и FFT анализ данных |
 | `_load_from_archives(sensor_id, channel)` | Загрузка выбранных архивов; HIGH — всегда |
 | `_spectrum_for(arch, sensor, channel)` | Спектр записи с кэшем (label, sensor, channel) |
@@ -67,9 +77,16 @@ minimodul_4-7/
 | `_iso_for(label)` | ISO-уровень и зона — всегда по HIGH |
 | `_draw_lines()` | Отрисовка спектров и маркеров |
 | `_setup_axes()` | Настройка осей и легенды |
-| `_add_buttons()` | Создание кнопок управления |
+| `_add_buttons()` | Создание кнопок датчиков, Bands, Peaks, Y/dB/Hz |
 | `_add_right_panel()` | Каналы, список архивов, индикатор ISO, заключение |
-| `_update_checkboxes()` | Список архивов: окно 7 строк, бейдж зоны |
+| `_add_progress_bar()` | Полоса «Загрузка архивов» вверху окна + «Отмена» |
+| `_set_mode(target)` | Переключение 2D ⇄ 3D (2D требует ровно 1 запись) |
+| `_update_mode_btn()` | Подсветка активной из двух кнопок режима |
+| `_update_checkboxes()` | Список архивов: окно 14 строк, 8 зон, номер, мм/с |
+| `_layout_archive_rows(window)` | Геометрия строк и колонок списка |
+| `_update_scrollbar(total, visible)` | Скролл-лента и ползунок списка |
+| `_refresh_row_highlights()` | Подсветка выбранных строк |
+| `_on_archive_hover(event)` | Подсветка строки под курсором |
 | `_sensor_click(sid)` | Обработчик выбора датчика |
 | `_band_click(band_idx)` | Обработчик трендовых линий |
 | `_compute_record_analysis(label)` | Метрики одной записи включёнными методами |
@@ -211,11 +228,15 @@ peak_bands = [(0, 50), (50, 500), (500, 5000)]  # Гц
 
 ```python
 # Кнопки
-'#4CAF50'  # Зелёный — активный датчик
-'#E0E0E0'  # Серый — неактивный датчик
-'#FF5722'  # Оранжевый — 7 графиков
-'#2196F3'  # Синий — скрытые тренды
+'#4CAF50'  # Зелёный — активный датчик (2D)
+'#E0E0E0'  # Серый — неактивный датчик (2D)
+'#212121'  # Тёмный — активный датчик (3D, нейтральные)
+'#BDBDBD'  # Светло-серый — остальные датчики (3D)
+'#2196F3'  # Синий — активный режим анализа (2D/3D)
+'#546E7A'  # Серо-синий — неактивный режим
 '#666666'  # Тёмно-серый — неактивные диапазоны
+'#BBDEFB'  # Бледно-голубой — выбранная строка списка
+'#CFE8FB'  # Светлее — строка под курсором
 ```
 
 ---
@@ -228,9 +249,13 @@ current_sensor = 2          # Датчик по умолчанию
 filter_type = 'HIGH'        # Фильтр по умолчанию
 
 # График
-show_7 = False              # 4 графика по умолчанию
-figsize = (14, 10)          # Размер фигуры
+figsize = (16, 10)          # Размер фигуры
 view_init = (elev=25, azim=-60)  # Угол обзора
+layout = dict(left=0.08, right=0.71, top=0.872, bottom=0.11)
+
+# Список архивов
+ARCHIVE_ROWS = 14           # Видимых строк в окне списка
+ARCHIVE_LIMIT = 60          # Максимум архивов за один разбор (0 — без лимита)
 
 # Линии
 linewidth = 1.2             # Толщина линий спектра
@@ -240,12 +265,12 @@ alpha = 0.9                 # Прозрачность
 blink_interval = 500        # мс (0.5 секунды)
 
 # Оси
-xlabel_pad = 15             # +30% к стандартному
-ylabel_pad = 27             # 12 + 15px смещение
+xlabel_pad = 15
+ylabel_pad = 27
 zlabel_pad = 15
 ```
 
 ---
 
-**Версия документа:** 1.1  
-**Дата:** 2026-12-06
+**Версия документа:** 1.2  
+**Дата:** 2026-12-10
