@@ -49,7 +49,14 @@ minimodul_4-7/
 │   ├── ISO_10816.md                 # Стандарт ISO 10816
 │   ├── ALGORITHMS.md                # Алгоритмы (FFT, RMS, пики, огибающая, прогноз)
 │   ├── DIAGNOSTICS.md               # Каталог сигнатур, карта датчиков SG3.X, пороги
+│   ├── STATUS.md                    # Единый источник статуса (M0–M10)
 │   ├── KUBATRON_CORE.md             # M0–M5 и план M6–M10
+│   ├── KUBATRON_IMPLEMENTATION_PLAN.md # Детальный план + проект SQLite (M6)
+│   ├── KUBATRON_PARSER.md           # M0: формат записи и объекты
+│   ├── KUBATRON_QUALITY.md          # M1/M4: гейты и режимы
+│   ├── KUBATRON_GUIDE.md            # Инженерная справка: частоты и формулы
+│   ├── KUBATRON_DATA_FINDINGS.md    # Измеренные факты SMP12C
+│   ├── KUBATRON_ANALYSIS_PROMPT.md  # Инженерный промт анализа
 │   ├── ARCHITECTURE.md              # Этот файл
 │   └── releases/v1.11/              # Эталонные скриншоты UI (18 кадров) + описание
 ├── tools/

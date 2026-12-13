@@ -1,4 +1,4 @@
-# KUBATRON v1.11.1
+# KUBATRON v1.12.0
 
 **2D/3D Cascade Spectrum Viewer для вибродиагностики ветрогенераторов**
 
@@ -69,7 +69,7 @@ KUBATRON — специализированный модуль для визуа
 - ✅ **Закруглённые кнопки** — современный UI с FancyBboxPatch
 - ✅ **Блокировка UI** — защита от сбоев во время загрузки/обработки
 - ✅ **Кнопка «?»** — встроенная справка с описанием алгоритмов и стандарта ISO
-- ✅ **Заголовок окна** — `KUBATRON v1.11.1` вместо «Figure 1»
+- ✅ **Заголовок окна** — `KUBATRON v1.12.0` вместо «Figure 1»
 - ✅ **255 автотестов** — pytest для парсеров, анализаторов, ядра M0–M5, UI и согласованности версий
 - ✅ **Эталонные скриншоты v1.11** — `docs/releases/v1.11/shots/` (18 кадров,
   offscreen-рендер из `test_data/m2_record`, `tools/save_reference_shots.py`)
@@ -107,7 +107,7 @@ python main.py
 ```bash
 git clone https://github.com/Darckcloudman/minimodul_4-7.git
 cd minimodul_4-7
-git checkout v1.11.1
+git checkout v1.12.0
 pip install -r requirements.txt
 CascadeSpectrumTest.bat
 ```
@@ -544,6 +544,7 @@ ModuleNotFoundError: No module named 'tkinter'
 
 | Версия | Дата | Изменения |
 |--------|------|-----------|
+| **v1.12.0** | 2026-12-13 | ✅ Документы разработки: `KUBATRON_PARSER`, `KUBATRON_QUALITY`, `KUBATRON_GUIDE`, `KUBATRON_DATA_FINDINGS`, `KUBATRON_ANALYSIS_PROMPT`, `KUBATRON_IMPLEMENTATION_PLAN` (с проектом SQLite для 57 турбин), очистка рабочей папки. Функциональность не менялась |
 | **v1.11.1** | 2026-12-13 | ✅ Единый источник версии (`kubatron.__version__`), `docs/STATUS.md` с таблицей M0–M10, `AGENTS.md` для сторонних агентов, тест согласованности версий. Функциональность не менялась |
 | **v1.11.0** | 2026-12-13 | ✅ Кепстр в UI (кнопка «Кепстр», 0–50 мс, линии периодов из модели), строка наблюдаемости ШИМ 2–4 кГц, плашка `BEARING_HF` в обычном 2D, явное допущение HSS для датчиков 7/8, подпись «запас до D: ×N», эталоны v1.11, 247 тестов |
 | **v1.10.0** | 2026-12-13 | ✅ Спектр огибающей в UI (кнопка «Огиб.», 0–500 Гц, линии BPFO/BPFI из модели, плашка ВЧ), M5: `envelope.py`/`cepstrum.py`/`pwm.py` на `FrequencyModel`, M4: режимы TEST/WORKING/STANDSTILL/UNKNOWN и гейт `MODE_UNKNOWN`, подшипник `SG3X_HSS` в конфиге, эталоны v1.10, 239 тестов |

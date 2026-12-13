@@ -17,9 +17,9 @@
 | Репозиторий | `https://github.com/Darckcloudman/minimodul_4-7` |
 | Локальная папка | `D:\Coding\minimodul_4-7` (историческое имя, продукт — KUBATRON) |
 | Ветка | `master` |
-| Версия приложения | **1.11.1** — источник: `kubatron/__init__.py: __version__` |
+| Версия приложения | **1.12.0** — источник: `kubatron/__init__.py: __version__` |
 | Дата релиза | 2026-12-13 |
-| Тег | `v1.11.1` |
+| Тег | `v1.12.0` |
 | Python | 3.8+ (разрабатывается и проверяется на **3.11.9**, Windows 11) |
 | Зависимости | `numpy`, `matplotlib` (TkAgg), `tkinter`. **Без scipy, pandas, PyQt** |
 | Тестов | **255** (11 файлов + тест согласованности версий) |
@@ -55,7 +55,7 @@ python -m pytest -q --no-header -p no:cacheprovider        # тесты
 python main.py                                             # запуск GUI
 ```
 
-Ожидается: версия `1.11.1`, все тесты зелёные, окно `KUBATRON v1.11.1`.
+Ожидается: версия `1.12.0`, все тесты зелёные, окно `KUBATRON v1.12.0`.
 
 > Примечание: на Windows pytest иногда печатает
 > `PermissionError: [WinError 5] … pytest-current` в atexit — это дефект
@@ -71,7 +71,7 @@ python main.py                                             # запуск GUI
 | Этап | Статус | Где в коде | Тесты | Что осталось |
 |---|---|---|---|---|
 | **M0** — парсер и модель данных | ✅ | `kubatron/parsers/` (`archive_reader.py`, `channel_data.py`, `header_parser.py`) | `test_kubatron_parser.py` (23) | — |
-| **M1** — контроль качества и гейты | ✅ | `kubatron/quality/` (`checker.py`, `gates.py`, `zones.py`) | `test_quality_gates.py` (32) | — |
+| **M1** — контроль качества и гейты | ✅ | `kubatron/quality/` (`checker.py`, `gates.py`, `zone_audit.py`) | `test_quality_gates.py` (32) | — |
 | **M2** — частотная модель и разрешимость | ✅ | `kubatron/analysis/frequency_model.py`, `resolvability.py` | `test_resolvability.py` (26) | — |
 | **M3** — статистики и спектры | ✅ | `kubatron/analysis/analysis_stat_spectrum.py` | `test_stat_spectrum.py` (18) | — |
 | **M4** — режим работы записи | ✅ | `kubatron/quality/operating_mode.py`, гейт `MODE_UNKNOWN` в `gates.py` | `test_operating_mode.py` (19) | — |
@@ -127,6 +127,12 @@ tests/                       # 255 тестов, backend Agg
 docs/
   STATUS.md                  # ЭТОТ ФАЙЛ — статус
   KUBATRON_CORE.md           # этапы M0–M10 и правила ядра
+  KUBATRON_IMPLEMENTATION_PLAN.md  # детальный план M0–M10 + проект SQLite (M6)
+  KUBATRON_PARSER.md         # M0: формат записи, ArchiveReader, ChannelData
+  KUBATRON_QUALITY.md        # M1/M4: гейты, статусы, режимы работы
+  KUBATRON_GUIDE.md          # инженерная справка: частоты, формулы, наблюдаемость
+  KUBATRON_DATA_FINDINGS.md  # измеренные факты по SMP12C
+  KUBATRON_ANALYSIS_PROMPT.md # инженерный промт анализа SMP12C (v2.0)
   ARCHITECTURE.md            # структура и поток данных
   DIAGNOSTICS.md             # каталог сигнатур и пороги
   ALGORITHMS.md, ISO_10816.md
@@ -155,7 +161,8 @@ AGENTS.md                    # короткая точка входа для с�
 
 | Версия | Дата | Главное |
 |---|---|---|
-| **1.11.1** | 2026-12-13 | Единый источник версии (`kubatron.__version__`), этот файл статуса, `AGENTS.md`, тест согласованности версий. Функциональность не менялась. |
+| **1.12.0** | 2026-12-13 | Документы разработки (`KUBATRON_PARSER`, `KUBATRON_QUALITY`, `KUBATRON_GUIDE`, `KUBATRON_DATA_FINDINGS`, `KUBATRON_ANALYSIS_PROMPT`, `KUBATRON_IMPLEMENTATION_PLAN` с проектом SQLite M6), очистка рабочей папки. Функциональность не менялась. |
+| 1.11.1 | 2026-12-13 | Единый источник версии (`kubatron.__version__`), этот файл статуса, `AGENTS.md`, тест согласованности версий. Функциональность не менялась. |
 | 1.11.0 | 2026-12-13 | Кепстр в UI (0–50 мс), строка наблюдаемости ШИМ, плашка `BEARING_HF` в обычном 2D, явное допущение HSS для 7/8, «запас до D: ×N», эталоны v1.11 |
 | 1.10.0 | 2026-12-13 | Спектр огибающей в UI, M5 (`envelope`/`cepstrum`/`pwm`), M4 (режимы записи + `MODE_UNKNOWN`), подшипник `SG3X_HSS` |
 | 1.9.0 | 2026-12-10 | Карта частот SG3.X по датчикам, чекбоксы семейств с полосами ±2 % |
