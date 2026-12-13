@@ -14,12 +14,12 @@ minimodul_4-7/
 ├── README.md                        # Главное описание
 ├── CHANGELOG.md                     # История версий
 ├── KODA.md                          # Инструкционный контекст проекта
-├── kubatron/                        # Ядро анализа M0–M3 (без UI, numpy)
+├── kubatron/                        # Ядро анализа M0–M5 (без UI, numpy)
 │   ├── parsers/                     # M0: ArchiveReader, ChannelData, HeaderParser
-│   ├── quality/                     # M1: проверки, гейты, зоны
-│   └── analysis/                    # M2–M3: FrequencyModel, resolvability, спектр
+│   ├── quality/                     # M1, M4: проверки, гейты, зоны, режим работы
+│   └── analysis/                    # M2–M5: FrequencyModel, resolvability, спектр, огибающая/кепстр/ШИМ
 ├── config/                          # kubatron_frequencies.json, quality_gates.json
-├── analysis/                        # Диагностика (v1.9.0), только numpy
+├── analysis/                        # Диагностика (v1.10.0), только numpy
 │   ├── __init__.py                  # Реэкспорт публичных функций
 │   ├── methods.py                   # Огибающая, кепстр, полосовые СКЗ, статистика
 │   ├── diagnosis.py                 # Частоты узлов, сигнатуры, прогноз
@@ -31,7 +31,7 @@ minimodul_4-7/
 ├── utils/
 │   ├── __init__.py
 │   └── conversions.py              # Преобразование единиц
-├── tests/                           # pytest: 201 тест, backend Agg
+├── tests/                           # pytest: 239 тестов, backend Agg
 │   ├── conftest.py                  # Фикстуры: синтетические .rd2/ZIP, viewer
 │   ├── test_parser.py
 │   ├── test_analyzer.py
@@ -41,14 +41,16 @@ minimodul_4-7/
 │   ├── test_quality_gates.py        # M1
 │   ├── test_resolvability.py        # M2
 │   ├── test_stat_spectrum.py        # M3
-│   └── test_ui_smoke.py             # UI: каналы, панель, заключение
+│   ├── test_operating_mode.py       # M4: режимы записи
+│   ├── test_m5_methods.py           # M5: огибающая, кепстр, ШИМ
+│   └── test_ui_smoke.py             # UI: каналы, панель, заключение, огибающая
 ├── docs/
 │   ├── ISO_10816.md                 # Стандарт ISO 10816
 │   ├── ALGORITHMS.md                # Алгоритмы (FFT, RMS, пики, огибающая, прогноз)
 │   ├── DIAGNOSTICS.md               # Каталог сигнатур, карта датчиков SG3.X, пороги
-│   ├── KUBATRON_CORE.md             # M0–M3 и план M4–M10
+│   ├── KUBATRON_CORE.md             # M0–M5 и план M6–M10
 │   ├── ARCHITECTURE.md              # Этот файл
-│   └── releases/v1.9/               # Эталонные скриншоты UI + описание
+│   └── releases/v1.10/              # Эталонные скриншоты UI + описание
 ├── tools/
 │   └── save_reference_shots.py      # Offscreen-рендер эталонов (Agg)
 └── test_data/
@@ -81,7 +83,7 @@ minimodul_4-7/
 | `_iso_for(label)` | ISO-уровень и зона — всегда по HIGH |
 | `_draw_lines()` | Отрисовка спектров и маркеров |
 | `_setup_axes()` | Настройка осей и легенды |
-| `_add_buttons()` | Создание кнопок датчиков, Bands, Peaks, Y/dB/Hz |
+| `_add_buttons()` | Создание кнопок датчиков, Bands, Peaks, Y/dB/Hz/Огиб. |
 | `_add_right_panel()` | Каналы, список архивов, индикатор ISO, заключение |
 | `_add_progress_bar()` | Полоса «Загрузка архивов» вверху окна + «Отмена» |
 | `_set_mode(target)` | Переключение 2D ⇄ 3D (2D требует ровно 1 запись) |
@@ -97,6 +99,11 @@ minimodul_4-7/
 | `_build_conclusion_text()` | Текст заключения по всем записям |
 | `_show_conclusion(event)` | Окно «Заключение и прогноз» |
 | `_export_conclusion()` | Экспорт в `kubatron_conclusion_*.md` |
+| `_envelope_click(event)` | Вкл/выкл спектр огибающей (только 2D) |
+| `_compute_envelope()` | Полоса демодуляции → Гильберт → спектр в `envelope_data` |
+| `_draw_envelope_series()` | Отрисовка спектра огибающей с ISO-цветом записи |
+| `_draw_bearing_lines()` | Линии BPFO/BPFI из `FrequencyModel` (M5) |
+| `_frequency_model()` | Ленивое создание модели частот M2 |
 
 ### 2. analysis/ — диагностика (v1.8.0)
 

@@ -83,6 +83,7 @@ class GateCode(str, Enum):
     METALSCAN_BIT_FAIL = 'METALSCAN_BIT_FAIL'
     CHANNEL_CONFIG_UNEXPECTED = 'CHANNEL_CONFIG_UNEXPECTED'
     EXTENDED_RECORD_CONFIG = 'EXTENDED_RECORD_CONFIG'
+    MODE_UNKNOWN = 'MODE_UNKNOWN'
 
     # §2.1 — базовые проверки
     IDX_GAP = 'IDX_GAP'
@@ -113,6 +114,7 @@ GATE_BLOCKED_METHODS: Dict[GateCode, Tuple[Method, ...]] = {
         Method.BEARING, Method.GEAR, Method.TRENDS,
     ),
     GateCode.EXTENDED_RECORD_CONFIG: (Method.TRENDS, Method.FLEET),
+    GateCode.MODE_UNKNOWN: (Method.TRENDS, Method.FLEET, Method.BASELINE),
     GateCode.IDX_GAP: (Method.TRENDS,),
     GateCode.TIME_STEP_MISMATCH: (),
     GateCode.LENGTH_MISMATCH: (),

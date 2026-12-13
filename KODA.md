@@ -46,27 +46,29 @@ minimodul_4-7/                    # историческое имя папки; 
 │   ├── test_quality_gates.py     # M1: проверки, гейты, зоны
 │   ├── test_resolvability.py     # M2: частоты, коллизии, выводы
 │   ├── test_stat_spectrum.py     # M3: статистики, спектр, пики, виброскорость
-│   └── test_ui_smoke.py          # UI, режимы, чек-боксы, кэш, фоновый парсинг
+│   ├── test_m5_methods.py        # M5: огибающая, кепстр, наблюдаемость ШИМ
+│   ├── test_operating_mode.py    # M4: режимы TEST/WORKING/STANDSTILL/UNKNOWN
+│   └── test_ui_smoke.py          # UI, режимы, чек-боксы, огибающая, кэш, фоновый парсинг
 ├── docs/
 │   ├── ISO_10816.md              # Стандарт ISO 10816-21:2015: зоны A/B/C/D, пороги
 │   ├── ALGORITHMS.md             # FFT, RMS, поиск пиков, каскад, анимация, парсинг
 │   ├── DIAGNOSTICS.md            # Каталог сигнатур, пороги, ограничения каналов
-│   ├── KUBATRON_CORE.md          # Конспект M0–M3 + план M4–M10
+│   ├── KUBATRON_CORE.md          # Конспект M0–M5 + план M6–M10
 │   ├── ARCHITECTURE.md           # Актуальная структура и поток данных
 │   └── releases/
-│       └── v1.9/
+│       └── v1.10/
 │           ├── README.md         # Что на эталонных кадрах и как их перегенерировать
-│           └── shots/            # 13 эталонных PNG (01 пустое окно, 02–13 датчики 3–8)
+│           └── shots/            # 16 эталонных PNG (01 пустое окно, 02–13 датчики 3–8, 14–16 огибающая)
 ├── tools/
-│   └── save_reference_shots.py   # Offscreen-рендер эталонных скриншотов v1.9 (Agg)
+│   └── save_reference_shots.py   # Offscreen-рендер эталонных скриншотов v1.10 (Agg)
 ├── test_data/
 │   └── m2_record/                # 24 файла .rd2 — реальная запись для тестов M2
 ├── CascadeSpectrumTest.bat       # Запуск приложения (python main.py)
 ├── requirements.txt              # numpy>=1.24.0, matplotlib>=3.7.0
 ├── requirements-dev.txt          # + pytest>=7.0
 ├── pytest.ini                    # testpaths = tests
-├── README.md                     # Полное описание v1.9.0
-├── CHANGELOG.md                  # История версий v1.0 → … → v1.9.0
+├── README.md                     # Полное описание v1.10.0
+├── CHANGELOG.md                  # История версий v1.0 → … → v1.10.0
 ├── KODA.md                       # Этот файл — инструкционный контекст («идеальный промт»)
 └── .gitignore                    # __pycache__, *.pyc, снимки, выгрузки заключений, SGRE/
 ```
@@ -112,18 +114,20 @@ pip install -r requirements-dev.txt
 python -m pytest -q --no-header -p no:cacheprovider
 ```
 
-Полный набор — 201 тест, GUI не требуется (`Agg`):
+Полный набор — 239 тестов, GUI не требуется (`Agg`):
 - `tests/test_parser.py` — `RD2Parser`, `RD2ParserFromContent`, `MultiSensorRD2Parser` (ZIP, одиночный `.rd2`, неполный архив, ошибки);
 - `tests/test_analyzer.py` — FFT, RMS, зоны ISO, поиск пиков, единицы;
 - `tests/test_methods.py` — огибающая, кепстр, полосовые СКЗ, пик-фактор, эксцесс;
 - `tests/test_diagnosis.py` — частоты узлов, сигнатуры, прогноз, отчёт;
-- `tests/test_ui_smoke.py` — UI, режимы, Bands, `CheckButtons`, кэш, фоновый парсинг, отсутствующий датчик.
+- `tests/test_ui_smoke.py` — UI, режимы, Bands, `CheckButtons`, огибающая, кэш, фоновый парсинг, отсутствующий датчик.
 
-Ядро M0–M3:
+Ядро M0–M5:
 - `tests/test_kubatron_parser.py` — M0: шапка, каналы, архивы;
 - `tests/test_quality_gates.py` — M1: проверки, гейты, зоны;
 - `tests/test_resolvability.py` — M2: частоты, коллизии, выводы;
-- `tests/test_stat_spectrum.py` — M3: статистики, спектр, пики, виброскорость.
+- `tests/test_stat_spectrum.py` — M3: статистики, спектр, пики, виброскорость;
+- `tests/test_operating_mode.py` — M4: режимы записи и гейт `MODE_UNKNOWN`;
+- `tests/test_m5_methods.py` — M5: огибающая, кепстр, наблюдаемость ШИМ.
 
 ---
 
@@ -163,6 +167,10 @@ python -m pytest -q --no-header -p no:cacheprovider
 | `freq_check_axes` / `freq_check_widgets` | Оси и `CheckButtons` семейств (пересоздаются под датчик) |
 | `_freq_label_family` | `{подпись: family}` — связь чекбокса с семейством |
 | `current_rpm` | RPM загруженных записей для пересчёта частот (0 — нет данных) |
+| `show_envelope` / `env_btn` | Режим спектра огибающей (только 2D) и его кнопка «Огиб.» |
+| `envelope_data` | `{label: (freq, amp)}` — спектр огибающей в g |
+| `envelope_band` / `envelope_note` | Полоса демодуляции (Гц) и плашка ВЧ-предупреждения |
+| `_freq_model` | `FrequencyModel` (M2), создаётся по требованию |
 
 **Ключевые методы:**
 
@@ -279,6 +287,26 @@ python -m pytest -q --no-header -p no:cacheprovider
 узел — строка в `_BASE_FREQS` с корректным `family`, и он автоматически
 появится в чекбоксах и на графике.
 
+### kubatron/analysis — ядро M2–M5
+
+| Модуль | Назначение |
+|--------|------------|
+| `frequency_model.py` | M2: `FrequencyModel.features(rpm, sensor_id)`, подшипники, ШИМ, неопределённости |
+| `resolvability.py` | M2: `resolve_channel` / `resolve_record`, коллизии и разрешимость линий |
+| `analysis_stat_spectrum.py` | M3: спектр, полосные СКЗ, пики, виброскорость |
+| `envelope.py` | M5: `select_envelope_band`, `compute_envelope`, `envelope_features`, `match_envelope_peaks` |
+| `cepstrum.py` | M5: `compute_cepstrum`, `cepstrum_peaks` (кефренция → частота повторения) |
+| `pwm.py` | M5: `pwm_observability` — видимая часть полосы 2–4 кГц |
+
+### kubatron/quality — M1 и M4
+
+| Модуль | Назначение |
+|--------|------------|
+| `checker.py` | M1: `QualityChecker.check_record/check_archive`, `QualityReport` (поле `operating_mode`) |
+| `gates.py` | гейты §2.2, коды (`SPEED_TEST_MODE`, `MODE_UNKNOWN`, …), матрица блокировок |
+| `basic_checks.py` | базовые проверки §2.1 |
+| `operating_mode.py` | M4: `classify_operating_mode` → `TEST`/`WORKING`/`STANDSTILL`/`UNKNOWN` |
+
 ### Поток данных
 
 ```
@@ -290,6 +318,13 @@ ZIP-архив
   → CascadeSpectrumViewer._draw_lines() → 2D-график или 3D-каскад matplotlib
   → _draw_char_freqs(): sensor_frequencies(current_sensor, current_rpm)
     + freq_family_state → линии, полосы ±2 %, подписи
+
+Огибающая (2D):
+  raw_values[label] = (values, fs)
+  → select_envelope_band(fs, sensor, n, config)  # 5–10 кГц для 4/7/8
+  → compute_envelope(values, fs, band)           # Гильберт → rfft
+  → envelope_data[label] = (freq, amp в g)
+  → _draw_envelope_series() + _draw_bearing_lines()  # BPFO/BPFI из FrequencyModel
 ```
 
 ---
@@ -378,8 +413,9 @@ ZIP содержит 24 файла: `..._SENSOR_01..08_{FILTER|LOW|HIGH}_W.rd2`.
 21.3 МБ). Используется тестами M2/M3 и ручной проверкой.
 Режим файловой системы (`_load_from_files`) оставлен как fallback, но по умолчанию `data_path = None`.
 
-`docs/releases/v1.9/shots/` — 13 эталонных PNG этой записи (offscreen `Agg`):
-`01_empty_3d.png`, `02–07` датчики 3–8 в g, `08–13` они же в мм/с с зонами ISO.
+`docs/releases/v1.10/shots/` — 16 эталонных PNG этой записи (offscreen `Agg`):
+`01_empty_3d.png`, `02–07` датчики 3–8 в g, `08–13` они же в мм/с с зонами ISO,
+`14–16` спектр огибающей (датчики 4 и 7 — 5–10 кГц, датчик 2 — 1–5 кГц).
 Перегенерация после правок UI:
 
 ```powershell
@@ -387,7 +423,8 @@ python tools/save_reference_shots.py
 ```
 
 Сравнивать глазами (или скриншот-диффом) до и после правок: пропавшие
-подписи частот, полосы ±2 %, чекбоксы, зоны ISO — видны сразу.
+подписи частот, полосы ±2 %, чекбоксы, зоны ISO, подписи BPFO/BPFI
+в огибающей — видны сразу.
 
 ---
 
@@ -465,8 +502,10 @@ frequencies, amplitudes = frequencies[1:], amplitudes[1:]  # удаление DC
 19. **Автономия проекта.** KUBATRON не импортирует и не копирует код, данные и конфиги из других проектов (в частности, `D:\Coding\pyton_pro` / KWF Prometheus) без явного разрешения пользователя. В репозитории — только собственные модули и тестовые данные.
 20. **Частоты — только в `analysis/sensor_map.py`.** Кинематика SG3.X (опора 1125 об/мин, `K = rpm / 1125`), семейства и BPFO/BPFI HSS живут в одном модуле; в `main.py` и `diagnosis.py` числовых частот нет. Новый узел — строка в `_BASE_FREQS` с `family`, и он сам появится в чекбоксах и на графике.
 21. **Чекбоксы частот — по семействам.** `_rebuild_freq_checks()` пересоздаёт чекбоксы при смене датчика; состояние хранится в `freq_family_state` (по умолчанию всё включено). Видимы только в 2D; линии частот включены по умолчанию (`show_char_freqs = True`). Полоса вокруг частоты — ±2 % (минимум ±0.4 Гц).
-22. **Эталоны UI не ломать молча.** После изменений вёрстки/отрисовки прогонять `python tools/save_reference_shots.py` и сверять с `docs/releases/v1.9/shots/`; намеренное изменение внешнего вида — обновлять эталоны и `docs/releases/v1.9/README.md` в том же коммите.
+22. **Эталоны UI не ломать молча.** После изменений вёрстки/отрисовки прогонять `python tools/save_reference_shots.py` и сверять с `docs/releases/v1.10/shots/`; намеренное изменение внешнего вида — обновлять эталоны и `docs/releases/v1.10/README.md` в том же коммите.
 23. **Проверка без GUI.** Любая визуальная правка проверяется offscreen-рендером (`Agg` + `fig.savefig`), а не серией перезапусков TkAgg-окна.
+24. **Огибающая — отдельный режим 2D.** `show_envelope` взаимоисключающ с чекбоксами семейств: в огибающей показываются линии подшипников из `FrequencyModel` (только `verified`), а не карта SG3.X. При смене датчика/канала и переходе в 3D режим выключается (`_set_envelope_off`).
+25. **Режим работы — явный статус.** `classify_operating_mode` не подставляет номинал при отсутствии RPM: `UNKNOWN` + гейт `MODE_UNKNOWN`, тренды и парк блокируются. Пороги — только в `config/quality_gates.json`.
 
 ---
 
@@ -482,8 +521,10 @@ frequencies, amplitudes = frequencies[1:], amplitudes[1:]  # удаление DC
 - **`current_rpm` — по первой выбранной записи**: линии частот считаются от
   одного RPM на все отображаемые записи. В 2D (1 запись) это точно; в 3D
   линии не рисуются. Если появятся наборы с разными RPM — считать по записи.
-- **Огибающая в UI не рисуется**: `envelope_spectrum` считается только в
-  заключении (`ENVELOPE`), отдельного графика спектра огибающей нет.
+- **Огибающая — только 2D и только один канал**: график строится по
+  текущему каналу (HIGH/FILTER/BOTH), при смене датчика, канала или
+  переходе в 3D выключается, чтобы не показывать старые данные. Кепстр
+  и ШИМ-наблюдаемость посчитаны в M5, но графиков пока нет.
 - Возможные направления: сохранение последнего выбора, экспорт графика/данных, вынос UI-констант в конфиг.
 
 ---
@@ -516,18 +557,19 @@ tag     v1.6.1 → (см. `git tag -l`)
 | v1.7 | Пороги и зоны ISO на графике, индикатор запаса до D, единицы м/с², ось g/мм/с, dB и линии частот, «Снимок» |
 | v1.8 | Каналы HIGH/FILTER/BOTH, пакет `analysis/` (огибающая, кепстр, полосные СКЗ), заключение с сигнатурами и прогнозом, экспорт `.md` |
 | v1.8.0 | Ядро `kubatron/` M0–M3 (парсеры, качество, частотная модель, разрешимость, спектр), конфиги, 177 тестов |
-| v1.9.0 | Карта частот SG3.X по датчикам (`analysis/sensor_map.py`), чекбоксы семейств частот в 2D с полосами ±2 %, линии частот по умолчанию, сигнатура `BEARING_HF` для датчиков 4/7/8, эталонные скриншоты v1.9 (`tools/save_reference_shots.py`), 201 тест — **текущая** |
+| v1.9.0 | Карта частот SG3.X по датчикам (`analysis/sensor_map.py`), чекбоксы семейств частот в 2D с полосами ±2 %, линии частот по умолчанию, сигнатура `BEARING_HF` для датчиков 4/7/8, эталонные скриншоты v1.9 (`tools/save_reference_shots.py`), 201 тест |
+| v1.10.0 | Спектр огибающей в UI (кнопка «Огиб.», 0–500 Гц, линии BPFO/BPFI из модели M2, плашка ВЧ), M5 (`envelope.py`/`cepstrum.py`/`pwm.py`), M4 (режимы `TEST`/`WORKING`/`STANDSTILL`/`UNKNOWN`, гейт `MODE_UNKNOWN`), подшипник `SG3X_HSS`, эталоны v1.10, 239 тестов — **текущая** |
 | Unreleased | — |
 
 Откат к стабильной версии:
 
 ```powershell
-git checkout v1.9.0
+git checkout v1.10.0
 ```
 
 ---
 
-## 11. Текущий статус и следующий шаг (2026-12-10)
+## 11. Текущий статус и следующий шаг (2026-12-13)
 
 **Готово и проверено:**
 
@@ -541,23 +583,24 @@ git checkout v1.9.0
   семейств в 2D (GMF1/GMF2/GMF3, BPFO, BPFI, 1X/2X, 50/100 Гц, ±GMF3,
   водила), полосы ±2 %, линии включены по умолчанию, `BEARING_HF`
   для датчиков 4/7/8;
-- эталоны UI: `docs/releases/v1.9/shots/` (13 кадров) + генератор
+- огибающая: кнопка «Огиб.» в 2D — полоса 5–10 кГц (датчики 4/7/8) или
+  1–5 кГц, спектр 0–500 Гц, линии BPFO/BPFI/2× из `FrequencyModel`,
+  плашка ВЧ-предупреждения; чекбоксы семейств в этом режиме скрыты;
+- ядро `kubatron/`: M0–M5 с конфигами и тестами; M4 — режим работы
+  записи и гейт `MODE_UNKNOWN`, M5 — огибающая/кепстр/ШИМ на модели M2;
+- эталоны UI: `docs/releases/v1.10/shots/` (16 кадров) + генератор
   `tools/save_reference_shots.py`;
-- ядро `kubatron/`: M0–M3 с конфигами и тестами;
-- тесты: 201, все зелёные (`python -m pytest`).
+- тесты: 239, все зелёные (`python -m pytest`).
 
 **Что осталось (приоритет):**
 
-1. **График спектра огибающей (UI)** — для датчиков 4/7/8: переключатель
-   «Огибающая» рядом с «Hz», полоса демодуляции 5–10 кГц, линии BPFO/BPFI
-   на спектре огибающей; сейчас огибающая только в тексте заключения.
-2. **M4** — режимы RPM и проверка шапки (Layout/Config/Exception):
-   пороги в `config/quality_gates.json`, отдельного модуля нет.
-3. **M9** — подключить `kubatron.*` к UI (сейчас UI работает на
-   `parsers/rd2_parser.py` и `analysis/`); без этого M0–M3 не видны
+1. **M9** — подключить `kubatron.*` к UI (сейчас UI работает на
+   `parsers/rd2_parser.py` и `analysis/`); без этого M0–M5 не видны
    пользователю.
-4. **M5** — перенести огибающую, кепстр и ШИМ на модель M2.
-5. **M6–M8** — хранилище, baseline/тренды, отчёт и CLI.
+2. **M6–M8** — хранилище, baseline/тренды, отчёт и CLI.
+3. **Кепстр и ШИМ в UI** — модули M5 готовы, графиков пока нет.
+4. **Геометрия генератора** (датчики 7/8): BPFO/BPFI считаются
+   по геометрии HSS — нужна сверка с чертежом.
 
 **Открытые вопросы для следующей итерации:**
 

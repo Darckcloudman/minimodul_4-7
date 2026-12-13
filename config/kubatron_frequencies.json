@@ -1,6 +1,6 @@
 {
-  "version": 2,
-  "source": "docs/KUBATRON_CORE.md (M2); docs/DIAGNOSTICS.md; отчёт SP по габаритам подшипников",
+  "version": 3,
+  "source": "docs/KUBATRON_CORE.md (M2); docs/DIAGNOSTICS.md; отчёт SP по габаритам подшипников; карта датчиков SG3.X (M10)",
   "grid_hz": 50.0,
   "gearbox": {
     "ratio": 106.404,
@@ -43,6 +43,20 @@
     ]
   },
   "bearings": {
+    "SG3X_HSS": {
+      "designation": "SG3.X HSS",
+      "unit": "HSS bearing",
+      "type": "TRB",
+      "shaft": "HSS",
+      "sensors": [4, 5, 7, 8],
+      "n": 18,
+      "d_mm": 70.0,
+      "D_mm": 310.0,
+      "alpha_deg": 0.0,
+      "source": "sgre_sg3x",
+      "verified": true,
+      "note": "18 роликов, D=310, d=70 (карта SG3.X): BPFO 130.6 / BPFI 206.9 Гц при 1125 об/мин"
+    },
     "32038": {
       "designation": "32038",
       "unit": "HSS-GEN-ROT",
@@ -181,6 +195,14 @@
     "f_pwm_hz": [2000, 4000],
     "source": "estimated",
     "window_pct": 15.0
+  },
+  "envelope": {
+    "hf_band_hz": [5000.0, 10000.0],
+    "mid_band_hz": [1000.0, 5000.0],
+    "hf_sensors": [4, 7, 8],
+    "max_freq_hz": 500.0,
+    "max_df_hz": 1.0,
+    "source": "M5; полоса 5–10 кГц для датчиков 4/7/8"
   },
   "onix": {
     "source": "E:\\записи вибросигналов ВЭС 4 и 24\\02 12 2026 ВЭУ 24\\REC0001.atfx",

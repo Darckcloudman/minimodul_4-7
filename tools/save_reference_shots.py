@@ -1,15 +1,16 @@
 # -*- coding: utf-8 -*-
-"""Эталонные скриншоты KUBATRON v1.9 для регрессионного сравнения.
+"""Эталонные скриншоты KUBATRON v1.10 для регрессионного сравнения.
 
 Генерирует кадры из реальной записи `test_data/m2_record` в offscreen-режиме
 (Agg, без окна TkAgg):
 
     01          — пустое окно (3D, нет данных);
     02-07       — датчики 3-8, FILTER, 2D, ускорение (g);
-    08-13       — датчики 3-8, FILTER, 2D, виброскорость (мм/с, зоны ISO).
+    08-13       — датчики 3-8, FILTER, 2D, виброскорость (мм/с, зоны ISO);
+    14-16       — спектр огибающей: датчики 4 и 7 (5–10 кГц), датчик 2 (1–5 кГц).
 
 Снимки нужны, чтобы при правках UI быстро увидеть регрессию: пропавшие
-подписи частот, полосы, чекбоксы, зоны ISO.
+подписи частот, полосы, чекбоксы, зоны ISO, график огибающей.
 
 Запуск:
     python tools/save_reference_shots.py
@@ -30,8 +31,9 @@ sys.path.insert(0, str(ROOT))
 import main  # noqa: E402
 
 DATA = ROOT / 'test_data' / 'm2_record'
-OUT = ROOT / 'docs' / 'releases' / 'v1.9' / 'shots'
+OUT = ROOT / 'docs' / 'releases' / 'v1.10' / 'shots'
 SENSORS = (3, 4, 5, 6, 7, 8)
+ENVELOPE_SENSORS = (4, 7, 2)
 
 
 def save(fig, name):
@@ -69,6 +71,21 @@ def main_():
         viewer._y_mode_click(None)   # → мм/с, зоны ISO
         save(viewer.fig, f'{n + 6:02d}_sensor{sid}_filter_velocity.png')
         viewer._y_mode_click(None)   # → обратно в g
+
+    for n, sid in enumerate(ENVELOPE_SENSORS, start=14):
+        viewer._set_envelope_off()
+        viewer.current_sensor = sid
+        viewer._update_sensor_buttons()
+        viewer._rebuild_freq_checks()
+        if not viewer.load_spectra(sid, 'FILTER'):
+            print(f'Датчик {sid}: записей нет — огибающая пропущена')
+            continue
+        viewer._has_data = True
+        viewer._envelope_click(None)
+        if not viewer.show_envelope:
+            print(f'Датчик {sid}: огибающая недоступна')
+            continue
+        save(viewer.fig, f'{n:02d}_sensor{sid}_envelope.png')
 
     plt.close(viewer.fig)
     print(f'Готово: {OUT}')

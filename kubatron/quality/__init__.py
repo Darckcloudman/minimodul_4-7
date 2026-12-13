@@ -51,6 +51,11 @@ from .checker import (
     check_archive,
     check_record,
 )
+from .operating_mode import (
+    OperatingMode,
+    OperatingModeResult,
+    classify_operating_mode,
+)
 
 __all__ = [
     # конфиг
@@ -81,4 +86,8 @@ __all__ = [
     'QualityReport',
     'check_archive',
     'check_record',
+    # режим работы (M4)
+    'OperatingMode',
+    'OperatingModeResult',
+    'classify_operating_mode',
 ]

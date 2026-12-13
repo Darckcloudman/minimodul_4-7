@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""M2: частотная модель и разрешимость линий.
+"""M2–M5: частотная модель, разрешимость и методы анализа.
 
 ``FrequencyModel`` считает характерные частоты под RPM конкретной записи,
 ``resolve_record`` / ``resolve_channel`` проверяют, какие из них вообще
-можно использовать как вывод.
+можно использовать как вывод, а ``envelope`` / ``cepstrum`` / ``pwm``
+привязывают методы анализа к той же модели частот.
 """
 
 from .frequency_model import (
@@ -47,6 +48,27 @@ from .resolvability import (
     resolve_channel,
     resolve_record,
 )
+from .envelope import (
+    DEFAULT_ENVELOPE,
+    EnvelopeBand,
+    EnvelopeResult,
+    compute_envelope,
+    envelope_features,
+    match_envelope_peaks,
+    select_envelope_band,
+)
+from .cepstrum import (
+    CepstrumPeak,
+    CepstrumResult,
+    cepstrum_peaks,
+    compute_cepstrum,
+)
+from .pwm import (
+    DEFAULT_PWM_BAND,
+    PwmObservability,
+    pwm_band,
+    pwm_observability,
+)
 
 __all__ = [
     # частотная модель
@@ -87,4 +109,20 @@ __all__ = [
     'channel_band',
     'resolve_channel',
     'resolve_record',
+    # методы анализа (M5)
+    'DEFAULT_ENVELOPE',
+    'EnvelopeBand',
+    'EnvelopeResult',
+    'compute_envelope',
+    'envelope_features',
+    'match_envelope_peaks',
+    'select_envelope_band',
+    'CepstrumPeak',
+    'CepstrumResult',
+    'cepstrum_peaks',
+    'compute_cepstrum',
+    'DEFAULT_PWM_BAND',
+    'PwmObservability',
+    'pwm_band',
+    'pwm_observability',
 ]

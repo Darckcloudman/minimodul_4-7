@@ -39,13 +39,15 @@ def test_plot_empty_creates_ui(viewer):
     assert viewer.mode_3d_btn.color == '#2196F3'
     assert viewer.mode_2d_btn.color == '#546E7A'
 
-    assert main.APP_TITLE == 'KUBATRON v1.9.0'
+    assert main.APP_TITLE == 'KUBATRON v1.10.0'
     assert 'KUBATRON' in viewer.fig._suptitle.get_text()
     assert viewer.empty_text is not None
-    # Кнопки отображения: Y (g/мм/с), dB, Hz, Снимок
+    # Кнопки отображения: Y (g/мм/с), dB, Hz, Огиб., Снимок
     assert viewer.y_btn.label.get_text() == 'g'
     assert viewer.db_btn is not None
     assert viewer.freq_btn is not None
+    assert viewer.env_btn.label.get_text() == 'Огиб.'
+    assert viewer.env_btn.color == '#455A64'
     assert viewer.snapshot_btn is not None
     assert viewer.gauge_ax is not None
     assert viewer.legend_ax is not None
@@ -391,6 +393,62 @@ def test_freq_checks_only_2d(viewer, sample_zip):
 
     viewer._set_mode('3D')
     assert all(not ax.get_visible() for ax in viewer.freq_check_axes)
+
+
+def test_envelope_toggle(viewer, sample_zip):
+    """Кнопка «Огиб.»: демодуляция 5–10 кГц, пик BPFO и линии модели M2."""
+    _plot_2d(viewer, sample_zip)
+    fs, n = 25600.0, 65536
+    t = np.arange(n, dtype=float) / fs
+    values = (1.0 + 0.6 * np.sin(2 * np.pi * 130.6 * t)) * np.sin(2 * np.pi * 8000.0 * t)
+    label = next(iter(viewer.spectra_data))
+    viewer.raw_values[label] = (values, fs)
+    viewer.current_sensor = 4
+
+    viewer._envelope_click(None)
+
+    assert viewer.show_envelope is True
+    assert viewer.env_btn.color == '#00897B'
+    assert viewer.envelope_band == (5000.0, 10000.0)
+    assert label in viewer.envelope_data
+    freq, amp = viewer.envelope_data[label]
+    peak = float(freq[int(np.argmax(amp))])
+    assert peak == pytest.approx(130.6, abs=1.5)
+    assert viewer.ax.get_xlabel() == 'Envelope frequency (Hz)'
+    assert 'Envelope' in viewer.ax.get_ylabel()
+    assert viewer.ax.get_xlim() == pytest.approx((0.0, 500.0))
+    # Линии BPFO/BPFI и гармоник из FrequencyModel
+    rpm = viewer.current_rpm or 1125.0
+    xdata = sorted(float(line.get_xdata()[0]) for line in viewer.char_lines)
+    bpfo = 130.6 * rpm / 1125.0
+    bpfi = 206.9 * rpm / 1125.0
+    assert any(abs(x - bpfo) < 1.0 for x in xdata)
+    assert any(abs(x - bpfi) < 1.0 for x in xdata)
+    # Чекбоксы семейств в огибающей скрыты
+    assert all(not ax.get_visible() for ax in viewer.freq_check_axes)
+
+    viewer._envelope_click(None)
+    assert viewer.show_envelope is False
+    assert viewer.env_btn.color == '#455A64'
+    assert viewer.ax.get_xlabel() == 'Frequency (Hz)'
+    assert all(ax.get_visible() for ax in viewer.freq_check_axes)
+
+
+def test_envelope_requires_2d(viewer, sample_zip):
+    _plot_2d(viewer, sample_zip)
+    viewer.analysis_mode = '3D'
+    viewer._envelope_click(None)
+    assert viewer.show_envelope is False
+
+
+def test_envelope_disabled_on_3d_switch(viewer, sample_zip):
+    _plot_2d(viewer, sample_zip)
+    viewer.show_envelope = True
+    viewer.envelope_data = {'x': (np.array([1.0]), np.array([1.0]))}
+    viewer.selected_indices = set(range(4))
+    viewer._set_mode('3D')
+    assert viewer.show_envelope is False
+    assert viewer.envelope_data == {}
 
 
 def test_auto_ylim_clips_single_outlier(viewer):

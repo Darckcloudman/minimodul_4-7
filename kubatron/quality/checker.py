@@ -22,17 +22,18 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple, Un
 from .basic_checks import check_channel_basics, check_record_basics, first_header_value
 from .config import load_quality_config
 from .gates import (
-    GATE_BLOCKED_METHODS,
     GateCode,
     GateResult,
     GateScope,
     GateStatus,
     Method,
     Severity,
+    error,
     fired,
     not_evaluated,
     passed,
 )
+from .operating_mode import OperatingMode, classify_operating_mode
 from .zone_audit import NOT_COMPUTED  # noqa: F401  (реэкспорт для удобства)
 
 if TYPE_CHECKING:  # pragma: no cover - только для типов
@@ -80,6 +81,7 @@ class QualityReport:
     blocked_methods: Dict[Method, List[GateCode]] = field(default_factory=dict)
     record_analysis_allowed: bool = True
     channels_total: int = 0
+    operating_mode: str = 'UNKNOWN'
 
     # --- выборки --------------------------------------------------------
     def fired(self, code: Optional[GateCode] = None) -> List[GateResult]:
@@ -149,6 +151,7 @@ class QualityReport:
             'record_type': self.record_type,
             'record_status': self.record_status.value,
             'analysis_allowed': self.record_analysis_allowed,
+            'operating_mode': self.operating_mode,
             'channels_total': self.channels_total,
             'counts': counts,
             'blocked_methods': {
@@ -233,6 +236,7 @@ class QualityChecker:
             gates.extend(check_channel_basics(channel, self.config))
 
         gates.append(self._gate_speed_test_mode(record))
+        gates.append(self._gate_operating_mode(record))
         gates.append(self._gate_wind_speed(record))
         gates.append(self._gate_stationary(record))
         gates.append(self._gate_config_exception(record))
@@ -334,6 +338,37 @@ class QualityChecker:
             )
 
         return passed(GateCode.SPEED_TEST_MODE)
+
+    def _gate_operating_mode(self, record: 'RecordData') -> GateResult:
+        """MODE_UNKNOWN: режим не определён — тренды и парк запрещены."""
+        result = classify_operating_mode(
+            self._record_rpm(record),
+            self._record_power(record),
+            self._record_wind_speed(record),
+            self.config,
+        )
+        if result.mode is OperatingMode.UNKNOWN:
+            rpm_cfg = self.config['rpm']
+            return fired(
+                GateCode.MODE_UNKNOWN,
+                Severity.WARNING,
+                reason=result.reason,
+                measured={
+                    'generator_speed_rpm': result.rpm,
+                    'active_power_kw': result.power_kw,
+                    'wind_speed_ms': result.wind_speed_ms,
+                },
+                expected={
+                    'test_mode_rpm': list(rpm_cfg['test_mode']),
+                    'working_rpm': list(rpm_cfg['working']),
+                    'standstill_max_rpm': rpm_cfg['stationary_max'],
+                },
+                impact=('режим не определён: тренды и сравнение с парком запрещены',),
+            )
+        return passed(
+            GateCode.MODE_UNKNOWN,
+            reason=f'режим {result.mode.value}: {result.reason}',
+        )
 
     def _gate_wind_speed(self, record: 'RecordData') -> GateResult:
         """WIND_SPEED_NOT_POPULATED: WindSpeed=0 при Power > 200 кВт."""
@@ -704,6 +739,15 @@ class QualityChecker:
         return None
 
     @staticmethod
+    def _record_wind_speed(record: 'RecordData') -> Optional[float]:
+        """Скорость ветра из заголовка (первое непустое значение)."""
+        for channel in record.channels:
+            value = _as_float((channel.header or {}).get('wind_speed'))
+            if value is not None:
+                return value
+        return None
+
+    @staticmethod
     def _record_type_value(record: 'RecordData') -> str:
         """Тип записи: из записи, иначе из первого канала."""
         value = getattr(record.record_type, 'value', record.record_type)
@@ -763,6 +807,13 @@ class QualityChecker:
                 status != Severity.BLOCK for status in channel_status.values()
             )
 
+        mode_result = classify_operating_mode(
+            self._record_rpm(record),
+            self._record_power(record),
+            self._record_wind_speed(record),
+            self.config,
+        )
+
         return QualityReport(
             record_id=record.record_id,
             wtg=record.wtg,
@@ -772,6 +823,7 @@ class QualityChecker:
             channel_status=channel_status,
             blocked_methods=blocked_methods,
             record_analysis_allowed=analysis_allowed,
+            operating_mode=mode_result.mode.value,
             channels_total=len(record.channels),
         )
 

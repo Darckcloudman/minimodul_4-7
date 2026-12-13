@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-KUBATRON v1.9.0 - Cascade Spectrum Viewer
+KUBATRON v1.10.0 - Cascade Spectrum Viewer
 2D/3D визуализация спектров вибрации ветрогенераторов
 
 Стандарт: ISO 10816-21:2015 / ГОСТ 10816-21:2021
@@ -40,14 +40,23 @@ from analysis import (
     build_conclusion,
     conclusion_to_markdown,
     sensor_frequencies,
+    sensor_color,
     SG3X_BASE_RPM,
+    HF_SENSORS,
+    hss_bearing_freqs,
     FAMILY_LABELS,
     FAMILY_ORDER,
 )
+from kubatron.analysis.envelope import (
+    compute_envelope,
+    envelope_features,
+    select_envelope_band,
+)
+from kubatron.analysis.frequency_model import FrequencyModel
 
 # Название и версия приложения
 APP_NAME = 'KUBATRON'
-APP_VERSION = '1.9.0'
+APP_VERSION = '1.10.0'
 APP_TITLE = f'{APP_NAME} v{APP_VERSION}'
 
 # Каналы: HIGH — роторная/редукторная диагностика, FILTER — ВЧ,
@@ -68,6 +77,9 @@ DEFAULT_METHODS = ('FFT', 'BAND_RMS', 'STATS', 'TREND')
 # Характерные частоты: карта «датчик SG3.X -> частоты» в analysis/sensor_map.py
 # Опорный уровень для логарифмической шкалы: 1 mg (0.001 g) = 0 dB
 DB_REF = 1e-3
+
+# Верхняя частота графика огибающей (диагностика подшипников HSS)
+ENVELOPE_X_MAX_HZ = 500.0
 
 # Список архивов: сколько строк помещается в окне панели
 ARCHIVE_ROWS = 14
@@ -129,12 +141,20 @@ class CascadeSpectrumViewer:
         self.freq_checks_title = None
         self.current_rpm = 0.0       # RPM загруженных записей (0 — нет данных)
 
+        # Спектр огибающей (2D, датчики 4/7/8 — полоса 5–10 кГц)
+        self.show_envelope = False
+        self.envelope_data = {}      # label -> (freq, amp) в g
+        self.envelope_band = None    # (low, high) Гц полосы демодуляции
+        self.envelope_note = ''      # предупреждение о росте ВЧ 5–10 кГц
+        self._freq_model = None      # FrequencyModel (M2) — создаётся по требованию
+
         self.legend_ax = None
         self.gauge_ax = None
         self.snapshot_btn = None
         self.y_btn = None
         self.db_btn = None
         self.freq_btn = None
+        self.env_btn = None
 
         # Каналы HIGH / FILTER / BOTH. Зона ISO всегда считается по HIGH.
         self.channel_mode = 'HIGH'
@@ -479,6 +499,11 @@ class CascadeSpectrumViewer:
         self.threshold_lines = []
         self.char_lines = []
         self.char_bands = []
+        if self.show_envelope and self.analysis_mode == '2D' and self.envelope_data:
+            self._draw_envelope_series()
+            self._draw_char_freqs()
+            self._start_blink_animation()
+            return
         dates_sorted = self._sorted_labels()
         band_peaks = {0: [], 1: [], 2: []}
         all_amp = []
@@ -569,6 +594,9 @@ class CascadeSpectrumViewer:
         """Заливка зон ISO и линии порогов (только 2D в режиме мм/с)."""
         if self.analysis_mode != '2D' or self.y_mode != 'velocity':
             return
+        if self.show_envelope:
+            # Огибающая — не виброскорость: зоны ISO к ней не относятся
+            return
         a, b, c = self.analyzer.ISO_BOUNDS
         unit = 'dB' if self.db_scale else 'мм/с'
         if self.db_scale:
@@ -613,6 +641,10 @@ class CascadeSpectrumViewer:
         Вокруг каждой частоты — полупрозрачная полоса ±2 % (±0.4 Гц минимум).
         """
         if self.analysis_mode != '2D' or not self.show_char_freqs:
+            return
+        if self.show_envelope:
+            # В огибающей показываем линии подшипников из модели M2
+            self._draw_bearing_lines()
             return
         rpm = self.current_rpm or SG3X_BASE_RPM
         entries = sensor_frequencies(self.current_sensor, rpm)
@@ -665,6 +697,20 @@ class CascadeSpectrumViewer:
         if len(amp) == 0:
             return
         if self.analysis_mode != '2D':
+            return
+        if self.show_envelope:
+            # Огибающая: 0–500 Гц, шкала по максимуму видимой полосы
+            f_max = float(max(f.max() for f in freq_arrays)) if freq_arrays else ENVELOPE_X_MAX_HZ
+            x_hi = min(ENVELOPE_X_MAX_HZ, f_max)
+            self.ax.set_xlim(0, max(x_hi, 1.0))
+            freq = np.concatenate([np.asarray(f, dtype=float) for f in freq_arrays]) if freq_arrays else None
+            mask = (freq <= x_hi) if freq is not None else np.ones(len(amp), dtype=bool)
+            band_max = float(np.max(amp[mask])) if np.any(mask) else 0.0
+            if self.db_scale:
+                top = band_max + 6.0
+                self.ax.set_ylim(top - 100.0, top)
+            else:
+                self.ax.set_ylim(0, max(band_max * 1.05, 1e-6))
             return
         if self.y_mode == 'velocity':
             # Виброскорость показываем в полосе ISO 10-1000 Гц: ниже 10 Гц
@@ -735,8 +781,12 @@ class CascadeSpectrumViewer:
 
     def _setup_axes(self):
         dates = self._sorted_labels()
-        self.ax.set_xlabel('Frequency (Hz)', fontsize=12, fontweight='bold', labelpad=15)
-        if self.db_scale:
+        envelope = self.analysis_mode == '2D' and self.show_envelope
+        xlabel = 'Envelope frequency (Hz)' if envelope else 'Frequency (Hz)'
+        self.ax.set_xlabel(xlabel, fontsize=12, fontweight='bold', labelpad=15)
+        if envelope:
+            ylabel = 'Envelope (dB re 1 mg)' if self.db_scale else 'Envelope (g)'
+        elif self.db_scale:
             ylabel = 'Amplitude (dB re 1 mg)' if self.y_mode == 'accel' else 'Velocity (dB re 0.001 mm/s)'
         else:
             ylabel = 'Acceleration (g)' if self.y_mode == 'accel' else 'Velocity (mm/s)'
@@ -887,24 +937,31 @@ class CascadeSpectrumViewer:
             self.peak_buttons.append(btn)
 
         # Отображение оси Y: ускорение (g) / виброскорость (мм/с)
-        plt.figtext(0.552, 0.932, 'Y:', fontsize=11, fontweight='bold')
-        self.y_btn = self._make_button([0.572, 0.894, 0.042, btn_h], 'g', '#00897B', '#4DB6AC', fontsize=8)
+        plt.figtext(0.544, 0.932, 'Y:', fontsize=11, fontweight='bold')
+        self.y_btn = self._make_button([0.564, 0.894, 0.036, btn_h], 'g', '#00897B', '#4DB6AC', fontsize=8)
         self.y_btn.label.set_color('white')
         self.y_btn.label.set_weight('bold')
         self.y_btn.on_clicked(self._y_mode_click)
 
         # Логарифмическая шкала
-        self.db_btn = self._make_button([0.620, 0.894, 0.030, btn_h], 'dB', '#00897B', '#4DB6AC', fontsize=8)
+        self.db_btn = self._make_button([0.606, 0.894, 0.028, btn_h], 'dB', '#00897B', '#4DB6AC', fontsize=8)
         self.db_btn.label.set_color('white')
         self.db_btn.label.set_weight('bold')
         self.db_btn.on_clicked(self._db_click)
 
         # Характерные частоты парка
         freq_col = '#00897B' if self.show_char_freqs else '#455A64'
-        self.freq_btn = self._make_button([0.656, 0.894, 0.030, btn_h], 'Hz', freq_col, '#4DB6AC', fontsize=8)
+        self.freq_btn = self._make_button([0.640, 0.894, 0.028, btn_h], 'Hz', freq_col, '#4DB6AC', fontsize=8)
         self.freq_btn.label.set_color('white')
         self.freq_btn.label.set_weight('bold')
         self.freq_btn.on_clicked(self._char_freq_click)
+
+        # Спектр огибающей (2D; для датчиков 4/7/8 — полоса 5–10 кГц)
+        self.env_btn = self._make_button([0.674, 0.894, 0.030, btn_h], 'Огиб.',
+                                         '#455A64', '#4DB6AC', fontsize=6.5)
+        self.env_btn.label.set_color('white')
+        self.env_btn.label.set_weight('bold')
+        self.env_btn.on_clicked(self._envelope_click)
 
         # Начальная раскраска датчиков: в 3D — нейтральная
         self._update_sensor_buttons()
@@ -1151,8 +1208,8 @@ class CascadeSpectrumViewer:
             self.fig.canvas.flush_events()
 
     def _update_freq_checks_visibility(self):
-        """Чекбоксы частот видны только в 2D."""
-        visible = self.analysis_mode == '2D'
+        """Чекбоксы семейств видны только в 2D и не в режиме огибающей."""
+        visible = self.analysis_mode == '2D' and not self.show_envelope
         for ax in self.freq_check_axes:
             ax.set_visible(visible)
         if self.freq_checks_title is not None:
@@ -1209,6 +1266,8 @@ class CascadeSpectrumViewer:
             self.fig.canvas.draw_idle()
             return
         if self.load_spectra(self.current_sensor, mode):
+            if self.show_envelope and not self._compute_envelope():
+                self._set_envelope_off()
             self._redraw_current()
         else:
             self._show_sensor_missing(self.current_sensor)
@@ -1220,6 +1279,10 @@ class CascadeSpectrumViewer:
         n = len(self.spectra_data)
         if self.analysis_mode == '2D':
             title = f'Sensor {self.current_sensor} · {self._channel_label()} — 2D, {n} record'
+            if self.show_envelope and self.envelope_band:
+                lo, hi = self.envelope_band
+                title = (f'Sensor {self.current_sensor} · {self._channel_label()} — '
+                         f'огибающая {lo / 1000:g}–{hi / 1000:g} кГц, 0–{ENVELOPE_X_MAX_HZ:g} Гц')
         else:
             title = f'Sensor {self.current_sensor} · {self._channel_label()} — {n} records'
         self.plot_cascade(title)
@@ -1788,11 +1851,14 @@ class CascadeSpectrumViewer:
             print(f'Для 2D анализа выберите ровно 1 архив (выбрано: {count})')
             return
         self.analysis_mode = target
+        if target == '3D':
+            self._set_envelope_off()
         self._rebuild_axes(target)
         self._show_empty_state()
         self._update_band_visibility()
         self._update_sensor_buttons()
         self._update_freq_checks_visibility()
+        self._update_envelope_button()
         self._update_process_btn()
         self._update_mode_btn()
         self.fig.canvas.draw_idle()
@@ -1815,6 +1881,7 @@ class CascadeSpectrumViewer:
     def _show_empty_state(self):
         """Сбросить график и показать инструкцию для текущего режима."""
         self._stop_animation()
+        self._set_envelope_off()
         if self.legend:
             try:
                 self.legend.remove()
@@ -1883,6 +1950,7 @@ class CascadeSpectrumViewer:
         
         self.use_archives = True
         print(f'Processing {count} archives...')
+        self._set_envelope_off()
         if self.load_spectra(self.current_sensor, self.channel_mode):
             self._has_data = True
             self._redraw_current()
@@ -2180,8 +2248,14 @@ class CascadeSpectrumViewer:
     -----------------
     Y: g / мм/с — ускорение или виброскорость;
     dB          — логарифмическая шкала (0 dB = 1 mg);
-    Hz          — линии характерных частот: 100 Гц,
-                  GMF3 = 541 Гц, 2xGMF3 = 1082 Гц.
+    Hz          — линии характерных частот текущего датчика
+                  (GMF1/GMF2/GMF3, BPFO/BPFI, 1X/2X, электрика,
+                  боковые ±GMF3; пересчёт от RPM записи);
+    Огиб.       — спектр огибающей (только 2D): полоса демодуляции
+                  5–10 кГц для датчиков 4/7/8, 1–5 кГц для остальных;
+                  по X — 0–500 Гц, пунктиром BPFO/BPFI и 2×гармоники.
+                  Если HF/ref > 1, сверху появляется плашка с частотами
+                  подшипников для проверки.
 
     Автомасштаб: если одиночный пик более чем в 4 раза
     превышает 99.5-й перцентиль, шкала ограничивается,
@@ -2339,6 +2413,7 @@ class CascadeSpectrumViewer:
     Y: g/мм/с    — величина оси Y и пороги ISO
     dB           — логарифмическая шкала амплитуды
     Hz           — линии характерных частот
+    Огиб.        — спектр огибающей (2D; 0–500 Гц, линии BPFO/BPFI)
     HIGH/FILTER/BOTH — канал отображения (зона ISO всегда по HIGH)
     дата/зона    — сортировка списка архивов
     колесо мыши  — прокрутка списка архивов (окно 14 строк)
@@ -2417,6 +2492,8 @@ class CascadeSpectrumViewer:
         self._update_sensor_buttons()
         self._rebuild_freq_checks()
         if self.load_spectra(sid, self.channel_mode):
+            if self.show_envelope and not self._compute_envelope():
+                self._set_envelope_off()
             self._redraw_current()
         else:
             self._show_sensor_missing(sid)
@@ -2427,6 +2504,7 @@ class CascadeSpectrumViewer:
     def _show_sensor_missing(self, sid):
         """Показать сообщение вместо графика, если датчика нет в записях."""
         self._stop_animation()
+        self._set_envelope_off()
         if self.legend:
             try: self.legend.remove()
             except Exception: pass
@@ -2501,6 +2579,9 @@ class CascadeSpectrumViewer:
     def _y_mode_click(self, event):
         """Переключить величину оси Y: ускорение (g) ⇄ виброскорость (мм/с)."""
         if self.is_loading or not self._has_data: return
+        if self.show_envelope:
+            print('Огибающая: шкала g/мм/с недоступна — выключите «Огиб.»')
+            return
         self.y_mode = 'velocity' if self.y_mode == 'accel' else 'accel'
         self.y_btn.label.set_text('мм/с' if self.y_mode == 'velocity' else 'g')
         self.y_btn.label.set_fontsize(7 if self.y_mode == 'velocity' else 8)
@@ -2539,6 +2620,159 @@ class CascadeSpectrumViewer:
         self._setup_axes()
         self.fig.canvas.draw_idle()
         self.fig.canvas.flush_events()
+
+    def _frequency_model(self):
+        """Модель частот M2 (создаётся по требованию)."""
+        if self._freq_model is None:
+            self._freq_model = FrequencyModel()
+        return self._freq_model
+
+    def _compute_envelope(self):
+        """Рассчитать спектр огибающей текущего канала (2D, один датчик)."""
+        self.envelope_data = {}
+        self.envelope_band = None
+        self.envelope_note = ''
+        label = next(iter(self.spectra_data), None)
+        values_fs = self.raw_values.get(label) if label else None
+        if not label or not values_fs:
+            print('Огибающая: нет сырых данных канала')
+            return False
+        values, fs = values_fs
+        try:
+            config = self._frequency_model().config
+        except Exception as e:
+            print(f'Огибающая: конфиг частот недоступен: {e}')
+            config = None
+        band = select_envelope_band(fs, self.current_sensor, len(values), config)
+        if not band.observable:
+            print(f'Огибающая недоступна: {band.reason}')
+            return False
+        try:
+            result = compute_envelope(values, fs, band.band_hz)
+        except Exception as e:
+            print(f'Огибающая: ошибка расчёта: {e}')
+            return False
+        self.envelope_data = {label: (result.freq, self.analyzer.to_g(result.amp))}
+        self.envelope_band = band.band_hz
+        self.envelope_note = self._hf_note(values, fs)
+        print(f'Огибающая: {band.reason}, {result.df_hz:.3g} Гц/бин')
+        return True
+
+    def _hf_note(self, values, fs):
+        """Предупреждение о росте ВЧ 5–10 кГц для датчиков 4/7/8."""
+        if self.current_sensor not in HF_SENSORS:
+            return ''
+        if fs / 2.0 <= 10000.0:
+            return ''
+        hf = band_rms(values, fs, (5000.0, 10000.0))
+        ref = band_rms(values, fs, (1000.0, 2000.0))
+        if ref <= 0:
+            return ''
+        ratio = hf / ref
+        if ratio <= 1.0:
+            return ''
+        b = hss_bearing_freqs(self.current_rpm or SG3X_BASE_RPM)
+        return (f'ВЧ 5–10 кГц: HF/ref = {ratio:.2f} — проверьте BPFO '
+                f'{b["BPFO"]:.1f} / BPFI {b["BPFI"]:.1f} Гц')
+
+    def _set_envelope_off(self):
+        """Выключить огибающую и очистить её данные."""
+        self.show_envelope = False
+        self.envelope_data = {}
+        self.envelope_band = None
+        self.envelope_note = ''
+        self._update_envelope_button()
+
+    def _update_envelope_button(self):
+        """Подсветить кнопку огибающей."""
+        if self.env_btn is None:
+            return
+        active = self.show_envelope and self.analysis_mode == '2D'
+        col = '#00897B' if active else '#455A64'
+        self.env_btn.color = col
+        self.env_btn.ax.patch.set_facecolor(col)
+        self._update_freq_checks_visibility()
+
+    def _envelope_click(self, event):
+        """Вкл/выкл спектр огибающей текущего канала (только 2D)."""
+        if self.is_loading or not self._has_data:
+            return
+        if self.analysis_mode != '2D':
+            print('Огибающая доступна только в 2D')
+            return
+        if not self.show_envelope:
+            if not self._compute_envelope():
+                return
+            self.show_envelope = True
+        else:
+            self._set_envelope_off()
+        self._update_envelope_button()
+        print(f'Огибающая: {"ON" if self.show_envelope else "OFF"}')
+        self._redraw_current()
+        self.fig.canvas.draw_idle()
+        self.fig.canvas.flush_events()
+
+    def _draw_envelope_series(self):
+        """Отрисовать спектр(ы) огибающей с ISO-цветом записи."""
+        colors = {'A': '#2E7D32', 'B': '#F9A825', 'C': '#EF6C00', 'D': '#C62828'}
+        all_amp = []
+        all_freq = []
+        for label, (freq, amp) in sorted(self.envelope_data.items()):
+            level, zone = self._iso_for(label)
+            self.iso_levels[label] = level
+            y = self._to_db(amp) if self.db_scale else amp
+            line, = self.ax.plot(freq, y, color=colors[zone], linewidth=1.2,
+                                 label=f'{label} ({zone})')
+            self.lines.append(line)
+            all_amp.append(y)
+            all_freq.append(freq)
+        self._apply_auto_ylim(all_amp, all_freq)
+        if self.envelope_note:
+            self.ax.text(0.99, 0.905, self.envelope_note,
+                         transform=self.ax.transAxes, fontsize=7.5, color='#B71C1C',
+                         ha='right', va='top', zorder=12,
+                         bbox=dict(boxstyle='round,pad=0.3', fc='#FFEBEE',
+                                   ec='#EF9A9A', lw=0.8))
+
+    def _draw_bearing_lines(self):
+        """Линии BPFO/BPFI и гармоник из модели M2 в спектре огибающей."""
+        if not self.envelope_band:
+            return
+        rpm = self.current_rpm or SG3X_BASE_RPM
+        try:
+            features = envelope_features(self._frequency_model(), rpm, self.current_sensor)
+        except Exception as e:
+            print(f'Огибающая: линии подшипников недоступны: {e}')
+            return
+        color = sensor_color(self.current_sensor)
+        x_hi = float(self.ax.get_xlim()[1]) or ENVELOPE_X_MAX_HZ
+        if not features:
+            self.ax.text(0.99, 0.965,
+                         'подтверждённой геометрии подшипника нет — линии BPFO/BPFI не строятся',
+                         transform=self.ax.transAxes, fontsize=7.5, color='#555555',
+                         ha='right', va='top', zorder=12,
+                         bbox=dict(boxstyle='round,pad=0.3', fc='#FAFAFA',
+                                   ec='#BDBDBD', lw=0.7))
+            return
+        placed = []
+        for item in features:
+            f_hz = item.frequency_hz
+            if f_hz <= 0 or f_hz > x_hi:
+                continue
+            line = self.ax.axvline(f_hz, color=color, linestyle=':', linewidth=0.9,
+                                   alpha=0.75, zorder=1)
+            self.char_lines.append(line)
+            # Горизонтальная подпись у верхней кромки; при конфликте — ниже
+            y_level = 0.965
+            while any(abs(f_hz - x) < 0.09 * x_hi and abs(y_level - y) < 0.06
+                      for x, y in placed):
+                y_level -= 0.07
+            placed.append((f_hz, y_level))
+            name = item.label.split(' ', 1)[-1]
+            self.ax.text(f_hz, y_level, f'{name} {f_hz:.1f}', transform=self.ax.get_xaxis_transform(),
+                         fontsize=7, color=color, ha='center', va='top', zorder=12,
+                         bbox=dict(boxstyle='square,pad=0.15', fc='white',
+                                   ec='none', alpha=0.8))
 
     def _save_snapshot(self, event):
         """Сохранить текущий график в PNG по кнопке (не при каждой перерисовке)."""
