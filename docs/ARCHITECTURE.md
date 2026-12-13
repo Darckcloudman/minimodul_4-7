@@ -31,7 +31,7 @@ minimodul_4-7/
 ├── utils/
 │   ├── __init__.py
 │   └── conversions.py              # Преобразование единиц
-├── tests/                           # pytest: 247 тестов, backend Agg
+├── tests/                           # pytest: 255 тестов, backend Agg
 │   ├── conftest.py                  # Фикстуры: синтетические .rd2/ZIP, viewer
 │   ├── test_parser.py
 │   ├── test_analyzer.py
@@ -43,6 +43,7 @@ minimodul_4-7/
 │   ├── test_stat_spectrum.py        # M3
 │   ├── test_operating_mode.py       # M4: режимы записи
 │   ├── test_m5_methods.py           # M5: огибающая, кепстр, ШИМ
+│   ├── test_version_consistency.py  # версия и статус совпадают во всех документах
 │   └── test_ui_smoke.py             # UI: каналы, панель, заключение, огибающая, кепстр, ШИМ
 ├── docs/
 │   ├── ISO_10816.md                 # Стандарт ISO 10816
@@ -111,7 +112,7 @@ minimodul_4-7/
 | `_assumed_bearing_sensors()` | Датчики с допущением HSS (`assumed_sensors`) |
 | `_frequency_model()` | Ленивое создание модели частот M2 |
 
-### 2. analysis/ — диагностика (v1.8.0)
+### 2. analysis/ — диагностика (исторический слой v1.8.0, ещё используется UI)
 
 #### methods.py
 

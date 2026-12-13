@@ -8,13 +8,16 @@
 ## 1. Обзор проекта
 
 - **Название:** KUBATRON (Cascade Spectrum Viewer); историческое имя репозитория — minimodul_4-7
-- **Текущая версия:** v1.8.0 — 2D/3D режимы, фоновый парсинг с отменой, кэш спектров, ядро анализа M0–M3, pytest, заключение и прогноз
+- **Текущая версия:** **v1.11.1** — 2D/3D режимы, фоновый парсинг с отменой, кэш спектров, ядро анализа M0–M5 (M6–M10 — план), огибающая/кепстр/ШИМ в UI, pytest
+- **Единый источник версии:** `kubatron/__init__.py: __version__`; `main.APP_VERSION` берёт значение оттуда. Ни в одном другом файле версия не задаётся вручную.
+- **Единый источник статуса:** `docs/STATUS.md` (таблица M0–M10, что готово и что осталось). При расхождении с любым другим документом прав `docs/STATUS.md`.
 - **Назначение:** визуализация спектров вибрации ветроэнергетических установок (ВЭУ). Пользователь выбирает ZIP-архивы записей, затем либо 1 запись для 2D-графика, либо 4–7 записей для 3D-каскада, с зонированием по ISO 10816-21:2015 / ГОСТ 10816-21:2021.
 - **Расположение:** `D:\Coding\minimodul_4-7` — автономный git-репозиторий (папка сохраняет историческое имя).
 - **Удалённый репозиторий:** https://github.com/Darckcloudman/minimodul_4-7 (ветка `master`).
 - **Происхождение:** автономный проект; развивается независимо, внешние кодовые базы и их данные в репозиторий не переносятся.
-- **Технологии:** Python 3.8+, `numpy`, `matplotlib` (backend `TkAgg`), `tkinter` (диалог выбора файлов, окно справки). Без PyQt/PySide, без pandas, без scipy.
-- **Константы бренда:** `APP_NAME = 'KUBATRON'`, `APP_VERSION = '1.8.0'`, `APP_TITLE` — в `main.py`.
+- **⚠️ Не путать:** `D:\Coding\pyton_pro` (KWF Prometheus) — другой проект. Лежащие там `docs/KUBATRON_ANALYSIS_PROMPT.md`, `KUBATRON_IMPLEMENTATION_PLAN.md`, `KUBATRON_GUIDE.md` и пакет `kwf_prometheus` к KUBATRON не относятся: другие этапы, другие оценки, другие статусы.
+- **Технологии:** Python 3.8+ (проверено на 3.11.9, Windows 11), `numpy`, `matplotlib` (backend `TkAgg`), `tkinter` (диалог выбора файлов, окно справки). Без PyQt/PySide, без pandas, без scipy.
+- **Константы бренда:** `APP_NAME = 'KUBATRON'`, `APP_VERSION = KUBATRON_VERSION`, `APP_TITLE` — в `main.py`.
 
 ---
 
@@ -23,10 +26,12 @@
 ```
 minimodul_4-7/                    # историческое имя папки; продукт — KUBATRON
 ├── main.py                       # Главный модуль — класс CascadeSpectrumViewer (UI + визуализация)
-├── kubatron/                     # ядро анализа M0–M3 (без UI, только numpy)
+├── kubatron/                     # ядро анализа M0–M5 (без UI, только numpy)
+│   ├── __init__.py               # __version__ — ЕДИНЫЙ источник версии продукта
 │   ├── parsers/                  # M0: ArchiveReader, ChannelData, HeaderParserMixin
-│   ├── quality/                  # M1: базовые проверки, гейты, зоны NOT_COMPUTED
-│   └── analysis/                 # M2–M3: FrequencyModel, resolvability, analysis_stat_spectrum
+│   ├── quality/                  # M1/M4: проверки, гейты, зоны NOT_COMPUTED, режим работы
+│   └── analysis/                 # M2/M3/M5: FrequencyModel, resolvability,
+│                                 #   analysis_stat_spectrum, envelope, cepstrum, pwm
 ├── config/                       # kubatron_frequencies.json, quality_gates.json
 ├── analysis/                     # диагностика: methods, diagnosis, sensor_map, report (только numpy)
 │   └── sensor_map.py             # карта «датчик SG3.X -> частоты», семейства, BPFO/BPFI HSS
@@ -48,8 +53,10 @@ minimodul_4-7/                    # историческое имя папки; 
 │   ├── test_stat_spectrum.py     # M3: статистики, спектр, пики, виброскорость
 │   ├── test_m5_methods.py        # M5: огибающая, кепстр, наблюдаемость ШИМ
 │   ├── test_operating_mode.py    # M4: режимы TEST/WORKING/STANDSTILL/UNKNOWN
-│   └── test_ui_smoke.py          # UI, режимы, чек-боксы, огибающая, кэш, фоновый парсинг
+│   ├── test_version_consistency.py # версия и число тестов во всех документах совпадают
+│   └── test_ui_smoke.py          # UI, режимы, чек-боксы, огибающая, кепстр, ШИМ, кэш, фоновый парсинг
 ├── docs/
+│   ├── STATUS.md                 # ЕДИНЫЙ источник статуса: M0–M10, версия, тесты
 │   ├── ISO_10816.md              # Стандарт ISO 10816-21:2015: зоны A/B/C/D, пороги
 │   ├── ALGORITHMS.md             # FFT, RMS, поиск пиков, каскад, анимация, парсинг
 │   ├── DIAGNOSTICS.md            # Каталог сигнатур, пороги, ограничения каналов
@@ -70,9 +77,10 @@ minimodul_4-7/                    # историческое имя папки; 
 ├── requirements.txt              # numpy>=1.24.0, matplotlib>=3.7.0
 ├── requirements-dev.txt          # + pytest>=7.0
 ├── pytest.ini                    # testpaths = tests
-├── README.md                     # Полное описание v1.11.0
-├── CHANGELOG.md                  # История версий v1.0 → … → v1.11.0
+├── README.md                     # Полное описание v1.11.1
+├── CHANGELOG.md                  # История версий v1.0 → … → v1.11.1
 ├── KODA.md                       # Этот файл — инструкционный контекст («идеальный промт»)
+├── AGENTS.md                     # Короткая точка входа для сторонних агентов
 └── .gitignore                    # __pycache__, *.pyc, снимки, выгрузки заключений, SGRE/
 ```
 
@@ -117,7 +125,7 @@ pip install -r requirements-dev.txt
 python -m pytest -q --no-header -p no:cacheprovider
 ```
 
-Полный набор — 247 тестов, GUI не требуется (`Agg`):
+Полный набор — 255 тестов, GUI не требуется (`Agg`):
 - `tests/test_parser.py` — `RD2Parser`, `RD2ParserFromContent`, `MultiSensorRD2Parser` (ZIP, одиночный `.rd2`, неполный архив, ошибки);
 - `tests/test_analyzer.py` — FFT, RMS, зоны ISO, поиск пиков, единицы;
 - `tests/test_methods.py` — огибающая, кепстр, полосовые СКЗ, пик-фактор, эксцесс;
@@ -235,26 +243,34 @@ python -m pytest -q --no-header -p no:cacheprovider
 | `_show_help(event)` | Окно справки на tkinter (алгоритмы, ISO, управление) |
 | `_get_zone(v)` | Зона ISO: `v*10` затем пороги 2.3 / 4.5 / 7.8 |
 
-### kubatron/ — ядро анализа (M0–M3)
+### kubatron/ — ядро анализа (M0–M5)
 
 Пакет не зависит от UI. Импортируется как `kubatron.*`,
-используется тестами и доступен для подключения к `main.py` на этапе M9.
+используется тестами; UI уже подключён к M2/M5, полная интеграция — этап M9
+(см. `docs/STATUS.md`).
 
 | Модуль | Этап | Назначение |
 |--------|------|------------|
+| `kubatron/__init__.py` | — | `__version__` — единый источник версии продукта |
 | `kubatron/parsers/archive_reader.py` | M0 | чтение ZIP/RWD/каталога, CRC-32, `ARCHIVE_CORRUPTED` |
 | `kubatron/parsers/channel_data.py` | M0 | `ChannelData`, `RecordData`, `ArchiveResult` |
 | `kubatron/parsers/header_parser.py` | M0 | единый разбор шапки, `HeaderParserMixin` |
 | `kubatron/quality/` | M1 | 10 проверок §2.1, 11 гейтов §2.2, раздел B |
+| `kubatron/quality/operating_mode.py` | M4 | `TEST`/`WORKING`/`STANDSTILL`/`UNKNOWN`, гейт `MODE_UNKNOWN` |
 | `kubatron/analysis/frequency_model.py` | M2 | частоты из RPM записи, подшипники, ШИМ |
 | `kubatron/analysis/resolvability.py` | M2 | `RESOLVED`/`AMBIGUOUS`/`NOT_RESOLVABLE`/`OUT_OF_BAND` |
 | `kubatron/analysis/analysis_stat_spectrum.py` | M3 | статистики §7.1–§7.2, FFT Hann, пики, виброскорость |
+| `kubatron/analysis/envelope.py` | M5 | полоса демодуляции, Гильберт, пики огибающей |
+| `kubatron/analysis/cepstrum.py` | M5 | кепстр и пики периодов повторения |
+| `kubatron/analysis/pwm.py` | M5 | наблюдаемость полосы ШИМ 2–4 кГц при данной Fs |
 
-Все числа — в `config/kubatron_frequencies.json` (частоты) и
-`config/quality_gates.json` (пороги гейтов). В коде констант нет.
+Все числа — в `config/kubatron_frequencies.json` (частоты, полосы, подшипники)
+и `config/quality_gates.json` (пороги гейтов и режимов). В коде констант нет.
 
 Тесты: `tests/test_kubatron_parser.py` (M0), `tests/test_quality_gates.py` (M1),
-`tests/test_resolvability.py` (M2), `tests/test_stat_spectrum.py` (M3).
+`tests/test_resolvability.py` (M2), `tests/test_stat_spectrum.py` (M3),
+`tests/test_operating_mode.py` (M4), `tests/test_m5_methods.py` (M5),
+`tests/test_version_consistency.py` (версии).
 Реальная запись для тестов: `test_data/m2_record/` (24 `.rd2`).
 
 `parsers/rd2_parser.py` (старый парсер приложения) переведён на общий
@@ -526,6 +542,7 @@ frequencies, amplitudes = frequencies[1:], amplitudes[1:]  # удаление DC
 25. **Режим работы — явный статус.** `classify_operating_mode` не подставляет номинал при отсутствии RPM: `UNKNOWN` + гейт `MODE_UNKNOWN`, тренды и парк блокируются. Пороги — только в `config/quality_gates.json`.
 26. **Кепстр — отдельный режим 2D.** `show_cepstrum` взаимоисключающ с `show_envelope`; X — кефренция 0–50 мс (`CEPSTRUM_X_MAX_MS`), Y — знакопеременная амплитуда (dB и g/мм/с в этом режиме заблокированы). Линии периодов — `1/GMF3`, `1/(2×BPFO)`, `1/BPFI`, `1/BPFO` из `FrequencyModel`. При смене датчика/канала и переходе в 3D выключается (`_set_cepstrum_off`).
 27. **Допущение HSS явное.** Датчики 7/8 берут геометрию `SG3X_HSS` как допущение (`assumed_sensors`): в огибающей показывается плашка «геометрия генератора не подтверждена». Не выдавать допущение за подтверждённую геометрию генератора.
+28. **Единый источник версии и статуса.** Версия продукта задаётся **только** в `kubatron/__init__.py: __version__`; `main.APP_VERSION` берёт её оттуда. Статус этапов — **только** `docs/STATUS.md`. При выпуске версии обновлять README (первая строка), CHANGELOG (новый раздел `## [x.y.z]`), KODA.md (строка «**Текущая версия:** **vX.Y.Z**»), `docs/STATUS.md` и `AGENTS.md` — рассинхрон ловит `tests/test_version_consistency.py`. Версию в тестах не хардкодить: сверять с `main.APP_VERSION`.
 
 ---
 
@@ -579,13 +596,14 @@ tag     v1.6.1 → (см. `git tag -l`)
 | v1.8.0 | Ядро `kubatron/` M0–M3 (парсеры, качество, частотная модель, разрешимость, спектр), конфиги, 177 тестов |
 | v1.9.0 | Карта частот SG3.X по датчикам (`analysis/sensor_map.py`), чекбоксы семейств частот в 2D с полосами ±2 %, линии частот по умолчанию, сигнатура `BEARING_HF` для датчиков 4/7/8, эталонные скриншоты v1.9 (`tools/save_reference_shots.py`), 201 тест |
 | v1.10.0 | Спектр огибающей в UI (кнопка «Огиб.», 0–500 Гц, линии BPFO/BPFI из модели M2, плашка ВЧ), M5 (`envelope.py`/`cepstrum.py`/`pwm.py`), M4 (режимы `TEST`/`WORKING`/`STANDSTILL`/`UNKNOWN`, гейт `MODE_UNKNOWN`), подшипник `SG3X_HSS`, эталоны v1.10, 239 тестов |
-| v1.11.0 | Кепстр в UI (кнопка «Кепстр», 0–50 мс, линии периодов из модели), строка наблюдаемости ШИМ 2–4 кГц, плашка `BEARING_HF` в обычном 2D, явное допущение HSS для датчиков 7/8 (`assumed_sensors`), подпись «запас до D: ×N», эталоны v1.11, 247 тестов — **текущая** |
+| v1.11.0 | Кепстр в UI (кнопка «Кепстр», 0–50 мс, линии периодов из модели), строка наблюдаемости ШИМ 2–4 кГц, плашка `BEARING_HF` в обычном 2D, явное допущение HSS для датчиков 7/8 (`assumed_sensors`), подпись «запас до D: ×N», эталоны v1.11, 247 тестов |
+| v1.11.1 | Единый источник версии (`kubatron.__version__`), `docs/STATUS.md` (таблица M0–M10), `AGENTS.md`, тест согласованности версий; 255 тестов — **текущая** |
 | Unreleased | — |
 
 Откат к стабильной версии:
 
 ```powershell
-git checkout v1.11.0
+git checkout v1.11.1
 ```
 
 ---
@@ -615,17 +633,21 @@ git checkout v1.11.0
   записи и гейт `MODE_UNKNOWN`, M5 — огибающая/кепстр/ШИМ на модели M2;
 - эталоны UI: `docs/releases/v1.11/shots/` (18 кадров) + генератор
   `tools/save_reference_shots.py`;
-- тесты: 247, все зелёные (`python -m pytest`).
+- версия и статус: `kubatron.__version__` (единый источник) + `docs/STATUS.md`
+  (таблица M0–M10) + `tests/test_version_consistency.py`;
+- тесты: 255, все зелёные (`python -m pytest`).
 
 **Что осталось (приоритет):**
 
-1. **M9** — подключить `kubatron.*` к UI (сейчас UI работает на
-   `parsers/rd2_parser.py` и `analysis/`); без этого M0–M5 не видны
-   пользователю.
-2. **M6–M8** — хранилище, baseline/тренды, отчёт и CLI.
-3. **Кепстр и ШИМ в UI** — модули M5 готовы, графиков пока нет.
-4. **Геометрия генератора** (датчики 7/8): BPFO/BPFI считаются
-   по геометрии HSS — нужна сверка с чертежом.
+1. **M9** — подключить `kubatron.parsers` и `kubatron.quality` к UI (сейчас
+   UI парсит старым `parsers/rd2_parser.py` и не показывает `QualityReport`);
+   без этого M0/M1 не видны пользователю.
+2. **M6** — хранилище и baseline по парку; **M8** — CLI и пакетный отчёт.
+3. **M10 (остаток)** — RPM по каждой записи (сейчас один на набор) и
+   подтверждённая геометрия подшипников генератора для датчиков 7/8
+   (сейчас — явное допущение HSS).
+
+Актуальный статус каждого этапа — `docs/STATUS.md`.
 
 **Открытые вопросы для следующей итерации:**
 

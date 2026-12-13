@@ -39,7 +39,8 @@ def test_plot_empty_creates_ui(viewer):
     assert viewer.mode_3d_btn.color == '#2196F3'
     assert viewer.mode_2d_btn.color == '#546E7A'
 
-    assert main.APP_TITLE == 'KUBATRON v1.11.0'
+    # Версия не хардкодится в тесте: её сверяет test_version_consistency.py
+    assert main.APP_TITLE == f'{main.APP_NAME} v{main.APP_VERSION}'
     assert 'KUBATRON' in viewer.fig._suptitle.get_text()
     assert viewer.empty_text is not None
     # Кнопки отображения: Y (g/мм/с), dB, Hz, Огиб., Снимок

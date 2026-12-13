@@ -55,10 +55,11 @@ from kubatron.analysis.envelope import (
 from kubatron.analysis.cepstrum import compute_cepstrum, cepstrum_peaks
 from kubatron.analysis.pwm import pwm_observability
 from kubatron.analysis.frequency_model import FrequencyModel
+from kubatron import __version__ as KUBATRON_VERSION
 
-# Название и версия приложения
+# Название и версия приложения (версия — из kubatron/__init__.py, единый источник)
 APP_NAME = 'KUBATRON'
-APP_VERSION = '1.11.0'
+APP_VERSION = KUBATRON_VERSION
 APP_TITLE = f'{APP_NAME} v{APP_VERSION}'
 
 # Каналы: HIGH — роторная/редукторная диагностика, FILTER — ВЧ,
