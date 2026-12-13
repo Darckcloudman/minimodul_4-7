@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Эталонные скриншоты KUBATRON v1.10 для регрессионного сравнения.
+"""Эталонные скриншоты KUBATRON v1.11 для регрессионного сравнения.
 
 Генерирует кадры из реальной записи `test_data/m2_record` в offscreen-режиме
 (Agg, без окна TkAgg):
@@ -7,10 +7,12 @@
     01          — пустое окно (3D, нет данных);
     02-07       — датчики 3-8, FILTER, 2D, ускорение (g);
     08-13       — датчики 3-8, FILTER, 2D, виброскорость (мм/с, зоны ISO);
-    14-16       — спектр огибающей: датчики 4 и 7 (5–10 кГц), датчик 2 (1–5 кГц).
+    14-16       — спектр огибающей: датчики 4 и 7 (5–10 кГц), датчик 2 (1–5 кГц);
+    17-18       — кепстр: датчики 4 и 7 (0–50 мс, линии периодов BPFO/BPFI/GMF3).
 
 Снимки нужны, чтобы при правках UI быстро увидеть регрессию: пропавшие
-подписи частот, полосы, чекбоксы, зоны ISO, график огибающей.
+подписи частот, полосы, чекбоксы, зоны ISO, графики огибающей и кепстра,
+строку наблюдаемости ШИМ.
 
 Запуск:
     python tools/save_reference_shots.py
@@ -31,9 +33,10 @@ sys.path.insert(0, str(ROOT))
 import main  # noqa: E402
 
 DATA = ROOT / 'test_data' / 'm2_record'
-OUT = ROOT / 'docs' / 'releases' / 'v1.10' / 'shots'
+OUT = ROOT / 'docs' / 'releases' / 'v1.11' / 'shots'
 SENSORS = (3, 4, 5, 6, 7, 8)
 ENVELOPE_SENSORS = (4, 7, 2)
+CEPSTRUM_SENSORS = (4, 7)
 
 
 def save(fig, name):
@@ -86,6 +89,21 @@ def main_():
             print(f'Датчик {sid}: огибающая недоступна')
             continue
         save(viewer.fig, f'{n:02d}_sensor{sid}_envelope.png')
+
+    for n, sid in enumerate(CEPSTRUM_SENSORS, start=17):
+        viewer._set_cepstrum_off()
+        viewer.current_sensor = sid
+        viewer._update_sensor_buttons()
+        viewer._rebuild_freq_checks()
+        if not viewer.load_spectra(sid, 'FILTER'):
+            print(f'Датчик {sid}: записей нет — кепстр пропущен')
+            continue
+        viewer._has_data = True
+        viewer._cepstrum_click(None)
+        if not viewer.show_cepstrum:
+            print(f'Датчик {sid}: кепстр недоступен')
+            continue
+        save(viewer.fig, f'{n:02d}_sensor{sid}_cepstrum.png')
 
     plt.close(viewer.fig)
     print(f'Готово: {OUT}')

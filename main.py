@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-KUBATRON v1.10.0 - Cascade Spectrum Viewer
+KUBATRON v1.11.0 - Cascade Spectrum Viewer
 2D/3D визуализация спектров вибрации ветрогенераторов
 
 Стандарт: ISO 10816-21:2015 / ГОСТ 10816-21:2021
@@ -52,11 +52,13 @@ from kubatron.analysis.envelope import (
     envelope_features,
     select_envelope_band,
 )
+from kubatron.analysis.cepstrum import compute_cepstrum, cepstrum_peaks
+from kubatron.analysis.pwm import pwm_observability
 from kubatron.analysis.frequency_model import FrequencyModel
 
 # Название и версия приложения
 APP_NAME = 'KUBATRON'
-APP_VERSION = '1.10.0'
+APP_VERSION = '1.11.0'
 APP_TITLE = f'{APP_NAME} v{APP_VERSION}'
 
 # Каналы: HIGH — роторная/редукторная диагностика, FILTER — ВЧ,
@@ -80,6 +82,9 @@ DB_REF = 1e-3
 
 # Верхняя частота графика огибающей (диагностика подшипников HSS)
 ENVELOPE_X_MAX_HZ = 500.0
+
+# Верхняя кефренция графика кепстра, мс (периоды повторения импульсов)
+CEPSTRUM_X_MAX_MS = 50.0
 
 # Список архивов: сколько строк помещается в окне панели
 ARCHIVE_ROWS = 14
@@ -146,6 +151,10 @@ class CascadeSpectrumViewer:
         self.envelope_data = {}      # label -> (freq, amp) в g
         self.envelope_band = None    # (low, high) Гц полосы демодуляции
         self.envelope_note = ''      # предупреждение о росте ВЧ 5–10 кГц
+        # Кепстр (2D): периоды повторения импульсов, мс
+        self.show_cepstrum = False
+        self.cepstrum_data = {}      # label -> (quefrency_ms, amp)
+        self._hf_cache = {}          # (label, sensor) -> HF/ref (или None)
         self._freq_model = None      # FrequencyModel (M2) — создаётся по требованию
 
         self.legend_ax = None
@@ -155,6 +164,8 @@ class CascadeSpectrumViewer:
         self.db_btn = None
         self.freq_btn = None
         self.env_btn = None
+        self.cep_btn = None
+        self.pwm_note = None
 
         # Каналы HIGH / FILTER / BOTH. Зона ISO всегда считается по HIGH.
         self.channel_mode = 'HIGH'
@@ -441,6 +452,7 @@ class CascadeSpectrumViewer:
         self.fig.suptitle(title, fontsize=14, fontweight='bold', y=0.995)
         self._draw_lines()
         self._setup_axes()
+        self._update_pwm_note()
         self.fig.canvas.draw_idle()
         self.fig.canvas.flush_events()
 
@@ -501,6 +513,11 @@ class CascadeSpectrumViewer:
         self.char_bands = []
         if self.show_envelope and self.analysis_mode == '2D' and self.envelope_data:
             self._draw_envelope_series()
+            self._draw_char_freqs()
+            self._start_blink_animation()
+            return
+        if self.show_cepstrum and self.analysis_mode == '2D' and self.cepstrum_data:
+            self._draw_cepstrum_series()
             self._draw_char_freqs()
             self._start_blink_animation()
             return
@@ -582,6 +599,7 @@ class CascadeSpectrumViewer:
                 self.band_line_objects[band_idx] = line
         self._apply_auto_ylim(all_amp, all_freq)
         self._draw_iso_zones()
+        self._draw_hf_badge()
         self._draw_char_freqs()
         self._start_blink_animation()
 
@@ -594,8 +612,8 @@ class CascadeSpectrumViewer:
         """Заливка зон ISO и линии порогов (только 2D в режиме мм/с)."""
         if self.analysis_mode != '2D' or self.y_mode != 'velocity':
             return
-        if self.show_envelope:
-            # Огибающая — не виброскорость: зоны ISO к ней не относятся
+        if self.show_envelope or self.show_cepstrum:
+            # Огибающая и кепстр — не виброскорость: зоны ISO к ним не относятся
             return
         a, b, c = self.analyzer.ISO_BOUNDS
         unit = 'dB' if self.db_scale else 'мм/с'
@@ -645,6 +663,10 @@ class CascadeSpectrumViewer:
         if self.show_envelope:
             # В огибающей показываем линии подшипников из модели M2
             self._draw_bearing_lines()
+            return
+        if self.show_cepstrum:
+            # В кепстре показываем периоды повторения (мс)
+            self._draw_cepstrum_lines()
             return
         rpm = self.current_rpm or SG3X_BASE_RPM
         entries = sensor_frequencies(self.current_sensor, rpm)
@@ -711,6 +733,15 @@ class CascadeSpectrumViewer:
                 self.ax.set_ylim(top - 100.0, top)
             else:
                 self.ax.set_ylim(0, max(band_max * 1.05, 1e-6))
+            return
+        if self.show_cepstrum:
+            # Кепстр: 0–50 мс, амплитуда знакопеременная — шкала от min до max
+            self.ax.set_xlim(0.0, CEPSTRUM_X_MAX_MS)
+            low = float(np.min(amp))
+            high = float(np.max(amp))
+            span = high - low
+            pad = span * 0.08 if span > 0 else 0.01
+            self.ax.set_ylim(low - pad, high + pad)
             return
         if self.y_mode == 'velocity':
             # Виброскорость показываем в полосе ISO 10-1000 Гц: ниже 10 Гц
@@ -782,9 +813,17 @@ class CascadeSpectrumViewer:
     def _setup_axes(self):
         dates = self._sorted_labels()
         envelope = self.analysis_mode == '2D' and self.show_envelope
-        xlabel = 'Envelope frequency (Hz)' if envelope else 'Frequency (Hz)'
+        cepstrum = self.analysis_mode == '2D' and self.show_cepstrum
+        if cepstrum:
+            xlabel = 'Quefrency (ms)'
+        elif envelope:
+            xlabel = 'Envelope frequency (Hz)'
+        else:
+            xlabel = 'Frequency (Hz)'
         self.ax.set_xlabel(xlabel, fontsize=12, fontweight='bold', labelpad=15)
-        if envelope:
+        if cepstrum:
+            ylabel = 'Cepstrum'
+        elif envelope:
             ylabel = 'Envelope (dB re 1 mg)' if self.db_scale else 'Envelope (g)'
         elif self.db_scale:
             ylabel = 'Amplitude (dB re 1 mg)' if self.y_mode == 'accel' else 'Velocity (dB re 0.001 mm/s)'
@@ -868,8 +907,8 @@ class CascadeSpectrumViewer:
         else:
             margin = c - level
             ratio = c / level if level > 0 else float('inf')
-            text = (f'{level:.1f} мм/с · зона {zone} · до D: {margin:.1f} мм/с'
-                    f' (x{ratio:.1f})')
+            text = (f'{level:.1f} мм/с · зона {zone} · запас до D: ×{ratio:.1f}'
+                    f' ({margin:.1f} мм/с)')
         if self.channel_mode != 'HIGH':
             text += ' · по HIGH'
         ax.set_title(text, fontsize=7.5, color='#222222', pad=2)
@@ -938,30 +977,37 @@ class CascadeSpectrumViewer:
 
         # Отображение оси Y: ускорение (g) / виброскорость (мм/с)
         plt.figtext(0.544, 0.932, 'Y:', fontsize=11, fontweight='bold')
-        self.y_btn = self._make_button([0.564, 0.894, 0.036, btn_h], 'g', '#00897B', '#4DB6AC', fontsize=8)
+        self.y_btn = self._make_button([0.562, 0.894, 0.030, btn_h], 'g', '#00897B', '#4DB6AC', fontsize=8)
         self.y_btn.label.set_color('white')
         self.y_btn.label.set_weight('bold')
         self.y_btn.on_clicked(self._y_mode_click)
 
         # Логарифмическая шкала
-        self.db_btn = self._make_button([0.606, 0.894, 0.028, btn_h], 'dB', '#00897B', '#4DB6AC', fontsize=8)
+        self.db_btn = self._make_button([0.594, 0.894, 0.026, btn_h], 'dB', '#00897B', '#4DB6AC', fontsize=7.5)
         self.db_btn.label.set_color('white')
         self.db_btn.label.set_weight('bold')
         self.db_btn.on_clicked(self._db_click)
 
         # Характерные частоты парка
         freq_col = '#00897B' if self.show_char_freqs else '#455A64'
-        self.freq_btn = self._make_button([0.640, 0.894, 0.028, btn_h], 'Hz', freq_col, '#4DB6AC', fontsize=8)
+        self.freq_btn = self._make_button([0.622, 0.894, 0.026, btn_h], 'Hz', freq_col, '#4DB6AC', fontsize=7.5)
         self.freq_btn.label.set_color('white')
         self.freq_btn.label.set_weight('bold')
         self.freq_btn.on_clicked(self._char_freq_click)
 
         # Спектр огибающей (2D; для датчиков 4/7/8 — полоса 5–10 кГц)
-        self.env_btn = self._make_button([0.674, 0.894, 0.030, btn_h], 'Огиб.',
+        self.env_btn = self._make_button([0.650, 0.894, 0.030, btn_h], 'Огиб.',
                                          '#455A64', '#4DB6AC', fontsize=6.5)
         self.env_btn.label.set_color('white')
         self.env_btn.label.set_weight('bold')
         self.env_btn.on_clicked(self._envelope_click)
+
+        # Кепстр (2D): периоды повторения импульсов, 0–50 мс
+        self.cep_btn = self._make_button([0.682, 0.894, 0.034, btn_h], 'Кепстр',
+                                         '#455A64', '#4DB6AC', fontsize=6)
+        self.cep_btn.label.set_color('white')
+        self.cep_btn.label.set_weight('bold')
+        self.cep_btn.on_clicked(self._cepstrum_click)
 
         # Начальная раскраска датчиков: в 3D — нейтральная
         self._update_sensor_buttons()
@@ -1072,6 +1118,10 @@ class CascadeSpectrumViewer:
             btn.on_clicked(lambda e, m=mode: self._channel_click(m))
             self.channel_buttons[mode] = btn
         self._update_channel_buttons()
+
+        # Наблюдаемость ШИМ 2–4 кГц (датчики генератора 6–8)
+        self.pwm_note = plt.figtext(0.72, 0.800, '', fontsize=6.5, color='#555555')
+        self._update_pwm_note()
 
         # Заголовок списка архивов + сортировка; прокрутка — колесом мыши
         self.archives_header = plt.figtext(0.72, 0.740, 'Архивы:',
@@ -1208,8 +1258,9 @@ class CascadeSpectrumViewer:
             self.fig.canvas.flush_events()
 
     def _update_freq_checks_visibility(self):
-        """Чекбоксы семейств видны только в 2D и не в режиме огибающей."""
-        visible = self.analysis_mode == '2D' and not self.show_envelope
+        """Чекбоксы семейств видны только в 2D вне огибающей и кепстра."""
+        visible = (self.analysis_mode == '2D'
+                   and not self.show_envelope and not self.show_cepstrum)
         for ax in self.freq_check_axes:
             ax.set_visible(visible)
         if self.freq_checks_title is not None:
@@ -1252,6 +1303,44 @@ class CascadeSpectrumViewer:
             btn.color = col
             btn.ax.patch.set_facecolor(col)
 
+    def _current_fs(self):
+        """Fs текущего загруженного канала (None — данных нет)."""
+        label = next(iter(self.spectra_data), None)
+        values_fs = self.raw_values.get(label) if label else None
+        return float(values_fs[1]) if values_fs else None
+
+    def _update_pwm_note(self):
+        """Строка наблюдаемости ШИМ 2–4 кГц (только датчики генератора)."""
+        if self.pwm_note is None:
+            return
+        if self.current_sensor not in (6, 7, 8):
+            self.pwm_note.set_text('')
+            return
+        fs = self._current_fs()
+        if fs is None:
+            self.pwm_note.set_text('ШИМ 2–4 кГц: нет данных')
+            self.pwm_note.set_color('#777777')
+            return
+        try:
+            config = self._frequency_model().config
+        except Exception:
+            config = None
+        result = pwm_observability(fs, config)
+        low, high = result.band_hz
+        if result.observable:
+            text = f'ШИМ {low / 1000:g}–{high / 1000:g} кГц: видна целиком'
+            color = '#2E7D32'
+        elif result.overlap_fraction > 0:
+            text = (f'ШИМ {low / 1000:g}–{high / 1000:g} кГц: частично '
+                    f'{result.overlap_fraction * 100:.0f} % (Nyq {result.nyquist_hz / 1000:g} кГц)')
+            color = '#EF6C00'
+        else:
+            text = (f'ШИМ {low / 1000:g}–{high / 1000:g} кГц: не видна '
+                    f'(Nyq {result.nyquist_hz / 1000:g} кГц)')
+            color = '#C62828'
+        self.pwm_note.set_text(text)
+        self.pwm_note.set_color(color)
+
     def _channel_click(self, mode):
         """Переключить канал отображения: HIGH / FILTER / BOTH."""
         if self.is_loading:
@@ -1268,9 +1357,12 @@ class CascadeSpectrumViewer:
         if self.load_spectra(self.current_sensor, mode):
             if self.show_envelope and not self._compute_envelope():
                 self._set_envelope_off()
+            if self.show_cepstrum and not self._compute_cepstrum():
+                self._set_cepstrum_off()
             self._redraw_current()
         else:
             self._show_sensor_missing(self.current_sensor)
+        self._update_pwm_note()
         self.fig.canvas.draw_idle()
         self.fig.canvas.flush_events()
 
@@ -1283,6 +1375,9 @@ class CascadeSpectrumViewer:
                 lo, hi = self.envelope_band
                 title = (f'Sensor {self.current_sensor} · {self._channel_label()} — '
                          f'огибающая {lo / 1000:g}–{hi / 1000:g} кГц, 0–{ENVELOPE_X_MAX_HZ:g} Гц')
+            elif self.show_cepstrum and self.cepstrum_data:
+                title = (f'Sensor {self.current_sensor} · {self._channel_label()} — '
+                         f'кепстр, 0–{CEPSTRUM_X_MAX_MS:g} мс')
         else:
             title = f'Sensor {self.current_sensor} · {self._channel_label()} — {n} records'
         self.plot_cascade(title)
@@ -1853,12 +1948,14 @@ class CascadeSpectrumViewer:
         self.analysis_mode = target
         if target == '3D':
             self._set_envelope_off()
+            self._set_cepstrum_off()
         self._rebuild_axes(target)
         self._show_empty_state()
         self._update_band_visibility()
         self._update_sensor_buttons()
         self._update_freq_checks_visibility()
         self._update_envelope_button()
+        self._update_cepstrum_button()
         self._update_process_btn()
         self._update_mode_btn()
         self.fig.canvas.draw_idle()
@@ -1882,6 +1979,7 @@ class CascadeSpectrumViewer:
         """Сбросить график и показать инструкцию для текущего режима."""
         self._stop_animation()
         self._set_envelope_off()
+        self._set_cepstrum_off()
         if self.legend:
             try:
                 self.legend.remove()
@@ -1951,6 +2049,8 @@ class CascadeSpectrumViewer:
         self.use_archives = True
         print(f'Processing {count} archives...')
         self._set_envelope_off()
+        self._set_cepstrum_off()
+        self._hf_cache.clear()
         if self.load_spectra(self.current_sensor, self.channel_mode):
             self._has_data = True
             self._redraw_current()
@@ -2256,6 +2356,10 @@ class CascadeSpectrumViewer:
                   по X — 0–500 Гц, пунктиром BPFO/BPFI и 2×гармоники.
                   Если HF/ref > 1, сверху появляется плашка с частотами
                   подшипников для проверки.
+    Кепстр      — кепстр (только 2D, вместо огибающей): по X — 0–50 мс,
+                  пунктиром ожидаемые периоды 1/BPFO, 1/BPFI, 1/2×BPFO,
+                  1/GMF3; пики печатаются в консоль.
+                  У датчиков 7/8 линии BPFO/BPFI — допущение по HSS.
 
     Автомасштаб: если одиночный пик более чем в 4 раза
     превышает 99.5-й перцентиль, шкала ограничивается,
@@ -2273,6 +2377,11 @@ class CascadeSpectrumViewer:
              резонансы подшипников 3-8 кГц, смазка 5-10 кГц,
              электроэрозия (EDM) 10-12.5 кГц, ШИМ.
     BOTH   — наложение: HIGH сплошной линией, FILTER пунктиром.
+
+    Для датчиков генератора 6-8 под кнопками канала выводится строка
+    «ШИМ 2-4 кГц: видна целиком / частично N % / не видна»: при Fs
+    25600 Гц полоса видна полностью, при 5120 Гц — частично (28 %),
+    при 2560 Гц — не видна.
 
     ВАЖНО: зона ISO и индикатор запаса всегда считаются по HIGH —
     FILTER имеет более широкую полосу и завышает абсолютный
@@ -2414,6 +2523,7 @@ class CascadeSpectrumViewer:
     dB           — логарифмическая шкала амплитуды
     Hz           — линии характерных частот
     Огиб.        — спектр огибающей (2D; 0–500 Гц, линии BPFO/BPFI)
+    Кепстр       — кепстр (2D; 0–50 мс, линии периодов BPFO/BPFI/GMF3)
     HIGH/FILTER/BOTH — канал отображения (зона ISO всегда по HIGH)
     дата/зона    — сортировка списка архивов
     колесо мыши  — прокрутка списка архивов (окно 14 строк)
@@ -2494,10 +2604,13 @@ class CascadeSpectrumViewer:
         if self.load_spectra(sid, self.channel_mode):
             if self.show_envelope and not self._compute_envelope():
                 self._set_envelope_off()
+            if self.show_cepstrum and not self._compute_cepstrum():
+                self._set_cepstrum_off()
             self._redraw_current()
         else:
             self._show_sensor_missing(sid)
         self._update_checkboxes()
+        self._update_pwm_note()
         self.fig.canvas.draw_idle()
         self.fig.canvas.flush_events()
 
@@ -2505,6 +2618,7 @@ class CascadeSpectrumViewer:
         """Показать сообщение вместо графика, если датчика нет в записях."""
         self._stop_animation()
         self._set_envelope_off()
+        self._set_cepstrum_off()
         if self.legend:
             try: self.legend.remove()
             except Exception: pass
@@ -2582,6 +2696,9 @@ class CascadeSpectrumViewer:
         if self.show_envelope:
             print('Огибающая: шкала g/мм/с недоступна — выключите «Огиб.»')
             return
+        if self.show_cepstrum:
+            print('Кепстр: шкала g/мм/с недоступна — выключите «Кепстр»')
+            return
         self.y_mode = 'velocity' if self.y_mode == 'accel' else 'accel'
         self.y_btn.label.set_text('мм/с' if self.y_mode == 'velocity' else 'g')
         self.y_btn.label.set_fontsize(7 if self.y_mode == 'velocity' else 8)
@@ -2594,6 +2711,9 @@ class CascadeSpectrumViewer:
     def _db_click(self, event):
         """Вкл/выкл логарифмическую шкалу амплитуды (dB re 1 mg)."""
         if self.is_loading or not self._has_data: return
+        if self.show_cepstrum:
+            print('Кепстр: шкала dB недоступна — амплитуда знакопеременная')
+            return
         self.db_scale = not self.db_scale
         col = '#00897B' if self.db_scale else '#455A64'
         self.db_btn.color = col
@@ -2703,6 +2823,8 @@ class CascadeSpectrumViewer:
         if not self.show_envelope:
             if not self._compute_envelope():
                 return
+            if self.show_cepstrum:
+                self._set_cepstrum_off()
             self.show_envelope = True
         else:
             self._set_envelope_off()
@@ -2754,6 +2876,15 @@ class CascadeSpectrumViewer:
                          bbox=dict(boxstyle='round,pad=0.3', fc='#FAFAFA',
                                    ec='#BDBDBD', lw=0.7))
             return
+        assumed = self._assumed_bearing_sensors()
+        if self.current_sensor in assumed:
+            self.ax.text(0.005, 0.03,
+                         'BPFO/BPFI — допущение по геометрии HSS '
+                         '(геометрия генератора не подтверждена)',
+                         transform=self.ax.transAxes, fontsize=7.5, color='#6D4C41',
+                         ha='left', va='bottom', zorder=12,
+                         bbox=dict(boxstyle='round,pad=0.3', fc='#FFF8E1',
+                                   ec='#FFCC80', lw=0.7))
         placed = []
         for item in features:
             f_hz = item.frequency_hz
@@ -2770,6 +2901,166 @@ class CascadeSpectrumViewer:
             placed.append((f_hz, y_level))
             name = item.label.split(' ', 1)[-1]
             self.ax.text(f_hz, y_level, f'{name} {f_hz:.1f}', transform=self.ax.get_xaxis_transform(),
+                         fontsize=7, color=color, ha='center', va='top', zorder=12,
+                         bbox=dict(boxstyle='square,pad=0.15', fc='white',
+                                   ec='none', alpha=0.8))
+
+    def _assumed_bearing_sensors(self):
+        """Датчики, где геометрия подшипника взята по допущению (HSS)."""
+        try:
+            bearing = self._frequency_model().bearings.get('SG3X_HSS', {})
+        except Exception:
+            return ()
+        return tuple(int(s) for s in bearing.get('assumed_sensors', ()))
+
+    def _hf_ratio(self, label):
+        """Отношение HF/ref в полосе 5–10 кГц для записи (с кэшем)."""
+        key = (label, self.current_sensor)
+        if key in self._hf_cache:
+            return self._hf_cache[key]
+        values_fs = self.raw_values.get(label)
+        ratio = None
+        if values_fs:
+            values, fs = values_fs
+            if fs / 2.0 > 10000.0:
+                hf = band_rms(values, fs, (5000.0, 10000.0))
+                ref = band_rms(values, fs, (1000.0, 2000.0))
+                if ref > 0:
+                    ratio = hf / ref
+        self._hf_cache[key] = ratio
+        return ratio
+
+    def _draw_hf_badge(self):
+        """Плашка BEARING_HF в обычном 2D-спектре (датчики 4/7/8)."""
+        if self.analysis_mode != '2D' or self.show_envelope or self.show_cepstrum:
+            return
+        if self.current_sensor not in HF_SENSORS:
+            return
+        label = next(iter(self.spectra_data), None)
+        ratio = self._hf_ratio(label) if label else None
+        if ratio is None or ratio <= 1.0:
+            return
+        self.ax.text(0.99, 0.965,
+                     f'ВЧ 5–10 кГц: HF/ref = {ratio:.2f} — включите «Огиб.» '
+                     f'для проверки подшипников',
+                     transform=self.ax.transAxes, fontsize=7.5, color='#B71C1C',
+                     ha='right', va='top', zorder=12,
+                     bbox=dict(boxstyle='round,pad=0.3', fc='#FFEBEE',
+                               ec='#EF9A9A', lw=0.8))
+
+    # ─── КЕПСТР (2D) ───
+
+    def _compute_cepstrum(self):
+        """Рассчитать кепстр текущего канала (2D, один датчик)."""
+        self.cepstrum_data = {}
+        label = next(iter(self.spectra_data), None)
+        values_fs = self.raw_values.get(label) if label else None
+        if not label or not values_fs:
+            print('Кепстр: нет сырых данных канала')
+            return False
+        values, fs = values_fs
+        try:
+            result = compute_cepstrum(values, fs)
+        except Exception as e:
+            print(f'Кепстр: ошибка расчёта: {e}')
+            return False
+        quefrency_ms = result.quefrency_s * 1000.0
+        self.cepstrum_data = {label: (quefrency_ms, result.amplitude)}
+        peaks = cepstrum_peaks(result, top_n=3,
+                               min_quefrency_s=0.001,
+                               max_quefrency_s=CEPSTRUM_X_MAX_MS / 1000.0)
+        if peaks:
+            top = ', '.join(f'{p.frequency_hz:.1f} Гц ({p.quefrency_s * 1000:.1f} мс)'
+                            for p in peaks)
+            print(f'Кепстр: {result.df_hz:.3g} Гц/бин; пики: {top}')
+        else:
+            print(f'Кепстр: {result.df_hz:.3g} Гц/бин')
+        return True
+
+    def _set_cepstrum_off(self):
+        """Выключить кепстр и очистить его данные."""
+        self.show_cepstrum = False
+        self.cepstrum_data = {}
+        self._update_cepstrum_button()
+
+    def _update_cepstrum_button(self):
+        """Подсветить кнопку кепстра."""
+        if self.cep_btn is None:
+            return
+        active = self.show_cepstrum and self.analysis_mode == '2D'
+        col = '#00897B' if active else '#455A64'
+        self.cep_btn.color = col
+        self.cep_btn.ax.patch.set_facecolor(col)
+        self._update_freq_checks_visibility()
+
+    def _cepstrum_click(self, event):
+        """Вкл/выкл кепстр текущего канала (только 2D)."""
+        if self.is_loading or not self._has_data:
+            return
+        if self.analysis_mode != '2D':
+            print('Кепстр доступен только в 2D')
+            return
+        if not self.show_cepstrum:
+            if not self._compute_cepstrum():
+                return
+            if self.show_envelope:
+                self._set_envelope_off()
+            self.show_cepstrum = True
+        else:
+            self._set_cepstrum_off()
+        self._update_cepstrum_button()
+        print(f'Кепстр: {"ON" if self.show_cepstrum else "OFF"}')
+        self._redraw_current()
+        self.fig.canvas.draw_idle()
+        self.fig.canvas.flush_events()
+
+    def _draw_cepstrum_series(self):
+        """Отрисовать кепстр(ы) с ISO-цветом записи."""
+        colors = {'A': '#2E7D32', 'B': '#F9A825', 'C': '#EF6C00', 'D': '#C62828'}
+        all_amp = []
+        all_quef = []
+        for label, (quefrency_ms, amp) in sorted(self.cepstrum_data.items()):
+            level, zone = self._iso_for(label)
+            self.iso_levels[label] = level
+            line, = self.ax.plot(quefrency_ms, amp, color=colors[zone],
+                                 linewidth=1.0, label=f'{label} ({zone})')
+            self.lines.append(line)
+            all_amp.append(amp)
+            all_quef.append(quefrency_ms)
+        self._apply_auto_ylim(all_amp, all_quef)
+
+    def _draw_cepstrum_lines(self):
+        """Линии ожидаемых периодов повторения (BPFO/BPFI/2×, GMF3) в мс."""
+        rpm = self.current_rpm or SG3X_BASE_RPM
+        try:
+            model = self._frequency_model()
+            features = list(envelope_features(model, rpm, self.current_sensor))
+            gmf3 = next((item for item in model.features(rpm, self.current_sensor)
+                         if item.key == 'GMF3'), None)
+        except Exception as e:
+            print(f'Кепстр: линии периодов недоступны: {e}')
+            return
+        if gmf3 is not None:
+            features.append(gmf3)
+        color = sensor_color(self.current_sensor)
+        placed = []
+        for item in features:
+            if item.frequency_hz <= 0:
+                continue
+            period_ms = 1000.0 / item.frequency_hz
+            if period_ms <= 0 or period_ms > CEPSTRUM_X_MAX_MS:
+                continue
+            line = self.ax.axvline(period_ms, color=color, linestyle=':', linewidth=0.9,
+                                   alpha=0.75, zorder=1)
+            self.char_lines.append(line)
+            y_level = 0.965
+            while any(abs(period_ms - x) < 0.09 * CEPSTRUM_X_MAX_MS
+                      and abs(y_level - y) < 0.06 for x, y in placed):
+                y_level -= 0.07
+            placed.append((period_ms, y_level))
+            name = item.label.split(' ', 1)[-1]
+            self.ax.text(period_ms, y_level, f'{name} {period_ms:.1f} мс',
+                         transform=self.ax.get_xaxis_transform(),
                          fontsize=7, color=color, ha='center', va='top', zorder=12,
                          bbox=dict(boxstyle='square,pad=0.15', fc='white',
                                    ec='none', alpha=0.8))

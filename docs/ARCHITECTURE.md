@@ -19,7 +19,7 @@ minimodul_4-7/
 │   ├── quality/                     # M1, M4: проверки, гейты, зоны, режим работы
 │   └── analysis/                    # M2–M5: FrequencyModel, resolvability, спектр, огибающая/кепстр/ШИМ
 ├── config/                          # kubatron_frequencies.json, quality_gates.json
-├── analysis/                        # Диагностика (v1.10.0), только numpy
+├── analysis/                        # Диагностика (v1.11.0), только numpy
 │   ├── __init__.py                  # Реэкспорт публичных функций
 │   ├── methods.py                   # Огибающая, кепстр, полосовые СКЗ, статистика
 │   ├── diagnosis.py                 # Частоты узлов, сигнатуры, прогноз
@@ -31,7 +31,7 @@ minimodul_4-7/
 ├── utils/
 │   ├── __init__.py
 │   └── conversions.py              # Преобразование единиц
-├── tests/                           # pytest: 239 тестов, backend Agg
+├── tests/                           # pytest: 247 тестов, backend Agg
 │   ├── conftest.py                  # Фикстуры: синтетические .rd2/ZIP, viewer
 │   ├── test_parser.py
 │   ├── test_analyzer.py
@@ -43,14 +43,14 @@ minimodul_4-7/
 │   ├── test_stat_spectrum.py        # M3
 │   ├── test_operating_mode.py       # M4: режимы записи
 │   ├── test_m5_methods.py           # M5: огибающая, кепстр, ШИМ
-│   └── test_ui_smoke.py             # UI: каналы, панель, заключение, огибающая
+│   └── test_ui_smoke.py             # UI: каналы, панель, заключение, огибающая, кепстр, ШИМ
 ├── docs/
 │   ├── ISO_10816.md                 # Стандарт ISO 10816
 │   ├── ALGORITHMS.md                # Алгоритмы (FFT, RMS, пики, огибающая, прогноз)
 │   ├── DIAGNOSTICS.md               # Каталог сигнатур, карта датчиков SG3.X, пороги
 │   ├── KUBATRON_CORE.md             # M0–M5 и план M6–M10
 │   ├── ARCHITECTURE.md              # Этот файл
-│   └── releases/v1.10/              # Эталонные скриншоты UI + описание
+│   └── releases/v1.11/              # Эталонные скриншоты UI (18 кадров) + описание
 ├── tools/
 │   └── save_reference_shots.py      # Offscreen-рендер эталонов (Agg)
 └── test_data/
@@ -102,7 +102,13 @@ minimodul_4-7/
 | `_envelope_click(event)` | Вкл/выкл спектр огибающей (только 2D) |
 | `_compute_envelope()` | Полоса демодуляции → Гильберт → спектр в `envelope_data` |
 | `_draw_envelope_series()` | Отрисовка спектра огибающей с ISO-цветом записи |
-| `_draw_bearing_lines()` | Линии BPFO/BPFI из `FrequencyModel` (M5) |
+| `_draw_bearing_lines()` | Линии BPFO/BPFI из `FrequencyModel` (M5), плашка допущения HSS |
+| `_cepstrum_click(event)` | Вкл/выкл кепстр (только 2D, взаимоисключающ с огибающей) |
+| `_compute_cepstrum()` | Кепстр текущего канала → `cepstrum_data` (мс, амплитуда) |
+| `_draw_cepstrum_series()` / `_draw_cepstrum_lines()` | Кепстр и линии периодов 1/BPFO, 1/BPFI, 1/2×BPFO, 1/GMF3 |
+| `_update_pwm_note()` | Строка наблюдаемости ШИМ 2–4 кГц (датчики 6–8) |
+| `_hf_ratio(label)` / `_draw_hf_badge()` | HF/ref 5–10 кГц и плашка `BEARING_HF` в обычном 2D |
+| `_assumed_bearing_sensors()` | Датчики с допущением HSS (`assumed_sensors`) |
 | `_frequency_model()` | Ленивое создание модели частот M2 |
 
 ### 2. analysis/ — диагностика (v1.8.0)

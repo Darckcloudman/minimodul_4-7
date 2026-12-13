@@ -39,7 +39,7 @@ def test_plot_empty_creates_ui(viewer):
     assert viewer.mode_3d_btn.color == '#2196F3'
     assert viewer.mode_2d_btn.color == '#546E7A'
 
-    assert main.APP_TITLE == 'KUBATRON v1.10.0'
+    assert main.APP_TITLE == 'KUBATRON v1.11.0'
     assert 'KUBATRON' in viewer.fig._suptitle.get_text()
     assert viewer.empty_text is not None
     # Кнопки отображения: Y (g/мм/с), dB, Hz, Огиб., Снимок
@@ -314,7 +314,7 @@ def test_y_mode_adds_iso_thresholds(viewer, sample_zip):
 
 
 def test_iso_gauge_shows_level_and_margin(viewer, sample_zip):
-    """Индикатор показывает уровень, зону и запас до D."""
+    """Индикатор показывает уровень, зону и запас до D в разах."""
     _plot_2d(viewer, sample_zip)
 
     level = viewer._current_iso_level()
@@ -324,7 +324,8 @@ def test_iso_gauge_shows_level_and_margin(viewer, sample_zip):
     title = viewer.gauge_ax.get_title()
     assert 'мм/с' in title
     assert 'зона A' in title
-    assert 'до D' in title
+    assert 'запас до D' in title
+    assert '×' in title
 
 
 def test_iso_gauge_empty_state(viewer):
@@ -449,6 +450,168 @@ def test_envelope_disabled_on_3d_switch(viewer, sample_zip):
     viewer._set_mode('3D')
     assert viewer.show_envelope is False
     assert viewer.envelope_data == {}
+
+
+def test_cepstrum_toggle(viewer, sample_zip):
+    """Кнопка «Кепстр»: пик периода BPFO и линии 1/BPFO, 1/BPFI, GMF3."""
+    _plot_2d(viewer, sample_zip)
+    fs, n = 25600.0, 65536
+    values = np.zeros(n)
+    period = int(round(fs / 130.6))  # 196 отсчётов ≈ 7.66 мс
+    values[::period] = 1.0
+    label = next(iter(viewer.spectra_data))
+    viewer.raw_values[label] = (values, fs)
+    viewer.current_sensor = 4
+
+    viewer._cepstrum_click(None)
+
+    assert viewer.show_cepstrum is True
+    assert viewer.cep_btn.color == '#00897B'
+    assert label in viewer.cepstrum_data
+    quef, amp = viewer.cepstrum_data[label]
+    peak_ms = float(quef[int(np.argmax(amp))])
+    assert peak_ms == pytest.approx(1000.0 / 130.6, abs=0.15)
+    assert viewer.ax.get_xlabel() == 'Quefrency (ms)'
+    assert viewer.ax.get_xlim() == pytest.approx((0.0, 50.0))
+    assert all(not ax.get_visible() for ax in viewer.freq_check_axes)
+
+    # Линии периодов из модели M2: 1/BPFO, 1/BPFI, 1/GMF3
+    rpm = viewer.current_rpm or 1125.0
+    xdata = sorted(float(line.get_xdata()[0]) for line in viewer.char_lines)
+    for f_hz in (130.6 * rpm / 1125.0, 206.9 * rpm / 1125.0, 543.75 * rpm / 1125.0):
+        assert any(abs(x - 1000.0 / f_hz) < 0.2 for x in xdata)
+
+    viewer._cepstrum_click(None)
+    assert viewer.show_cepstrum is False
+    assert viewer.cep_btn.color == '#455A64'
+    assert viewer.ax.get_xlabel() == 'Frequency (Hz)'
+    assert all(ax.get_visible() for ax in viewer.freq_check_axes)
+
+
+def test_cepstrum_requires_2d(viewer, sample_zip):
+    _plot_2d(viewer, sample_zip)
+    viewer.analysis_mode = '3D'
+    viewer._cepstrum_click(None)
+    assert viewer.show_cepstrum is False
+
+
+def test_cepstrum_disabled_on_3d_switch(viewer, sample_zip):
+    _plot_2d(viewer, sample_zip)
+    viewer.show_cepstrum = True
+    viewer.cepstrum_data = {'x': (np.array([1.0]), np.array([1.0]))}
+    viewer.selected_indices = set(range(4))
+    viewer._set_mode('3D')
+    assert viewer.show_cepstrum is False
+    assert viewer.cepstrum_data == {}
+
+
+def test_cepstrum_blocks_db_and_velocity(viewer, sample_zip):
+    """В кепстре dB и мм/с недоступны: амплитуда знакопеременная."""
+    _plot_2d(viewer, sample_zip)
+    fs, n = 25600.0, 4096
+    label = next(iter(viewer.spectra_data))
+    viewer.raw_values[label] = (np.random.default_rng(0).normal(size=n), fs)
+    viewer.current_sensor = 4
+    viewer._cepstrum_click(None)
+    assert viewer.show_cepstrum is True
+
+    viewer._db_click(None)
+    assert viewer.db_scale is False
+    viewer._y_mode_click(None)
+    assert viewer.y_mode == 'accel'
+
+
+def test_cepstrum_and_envelope_mutually_exclusive(viewer, sample_zip):
+    """Включение кепстра выключает огибающую и наоборот."""
+    _plot_2d(viewer, sample_zip)
+    fs, n = 25600.0, 65536
+    t = np.arange(n, dtype=float) / fs
+    values = (1.0 + 0.6 * np.sin(2 * np.pi * 130.6 * t)) * np.sin(2 * np.pi * 8000.0 * t)
+    label = next(iter(viewer.spectra_data))
+    viewer.raw_values[label] = (values, fs)
+    viewer.current_sensor = 4
+
+    viewer._envelope_click(None)
+    assert viewer.show_envelope is True
+    viewer._cepstrum_click(None)
+    assert viewer.show_cepstrum is True
+    assert viewer.show_envelope is False
+
+    viewer._envelope_click(None)
+    assert viewer.show_envelope is True
+    assert viewer.show_cepstrum is False
+
+
+def test_pwm_note_generator_sensors(viewer, sample_zip):
+    """Строка ШИМ: видна / частично / не видна в зависимости от Fs."""
+    _plot_2d(viewer, sample_zip)
+    label = next(iter(viewer.spectra_data))
+    viewer.current_sensor = 7
+
+    viewer.raw_values[label] = (np.zeros(4096), 25600.0)
+    viewer._update_pwm_note()
+    assert 'видна целиком' in viewer.pwm_note.get_text()
+    assert viewer.pwm_note.get_color() == '#2E7D32'
+
+    viewer.raw_values[label] = (np.zeros(5120), 5120.0)
+    viewer._update_pwm_note()
+    assert 'частично 28' in viewer.pwm_note.get_text()
+    assert viewer.pwm_note.get_color() == '#EF6C00'
+
+    viewer.raw_values[label] = (np.zeros(2560), 2560.0)
+    viewer._update_pwm_note()
+    assert 'не видна' in viewer.pwm_note.get_text()
+    assert viewer.pwm_note.get_color() == '#C62828'
+
+    # Не генератор — строка скрыта
+    viewer.current_sensor = 2
+    viewer._update_pwm_note()
+    assert viewer.pwm_note.get_text() == ''
+
+
+def test_hf_badge_in_regular_2d(viewer, sample_zip):
+    """Рост HF/ref в обычном 2D даёт плашку с подсказкой включить «Огиб.»."""
+    _plot_2d(viewer, sample_zip)
+    fs, n = 25600.0, 65536
+    t = np.arange(n, dtype=float) / fs
+    values = 0.01 * np.sin(2 * np.pi * 50.0 * t) + np.sin(2 * np.pi * 8000.0 * t)
+    label = next(iter(viewer.spectra_data))
+    viewer.raw_values[label] = (values, fs)
+    viewer._hf_cache.clear()
+    viewer.current_sensor = 4
+
+    viewer.plot_cascade('2D HF')
+
+    texts = [t.get_text() for t in viewer.ax.texts]
+    assert any('HF/ref' in s and 'Огиб.' in s for s in texts)
+
+    # Датчик 2 (не ВЧ) — плашки нет
+    viewer.current_sensor = 2
+    viewer.plot_cascade('2D no HF')
+    texts = [t.get_text() for t in viewer.ax.texts]
+    assert not any('HF/ref' in s for s in texts)
+
+
+def test_hss_assumption_badge(viewer, sample_zip):
+    """Для датчиков 7/8 в огибающей — плашка о допущении HSS."""
+    _plot_2d(viewer, sample_zip)
+    fs, n = 25600.0, 65536
+    t = np.arange(n, dtype=float) / fs
+    values = (1.0 + 0.6 * np.sin(2 * np.pi * 130.6 * t)) * np.sin(2 * np.pi * 8000.0 * t)
+    label = next(iter(viewer.spectra_data))
+    viewer.raw_values[label] = (values, fs)
+
+    viewer.current_sensor = 7
+    viewer._envelope_click(None)
+    texts = [t.get_text() for t in viewer.ax.texts]
+    assert any('допущение' in s and 'HSS' in s for s in texts)
+
+    # Датчик 4 — геометрия подтверждена, плашки допущения нет
+    viewer._set_envelope_off()
+    viewer.current_sensor = 4
+    viewer._envelope_click(None)
+    texts = [t.get_text() for t in viewer.ax.texts]
+    assert not any('допущение' in s for s in texts)
 
 
 def test_auto_ylim_clips_single_outlier(viewer):
