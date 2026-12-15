@@ -43,13 +43,14 @@ def test_plot_empty_creates_ui(viewer):
     assert main.APP_TITLE == f'{main.APP_NAME} v{main.APP_VERSION}'
     assert 'KUBATRON' in viewer.fig._suptitle.get_text()
     assert viewer.empty_text is not None
-    # Кнопки отображения: Y (g/мм/с), dB, Hz, Огиб., Снимок
+    # Кнопки отображения: Y (g/мм/с), dB, Hz, Огиб., Retrospective
     assert viewer.y_btn.label.get_text() == 'g'
     assert viewer.db_btn is not None
     assert viewer.freq_btn is not None
     assert viewer.env_btn.label.get_text() == 'Огиб.'
     assert viewer.env_btn.color == '#455A64'
-    assert viewer.snapshot_btn is not None
+    assert viewer.retrospective_btn is not None
+    assert viewer.retrospective_btn.label.get_text() == 'Retrospective'
     assert viewer.gauge_ax is not None
     assert viewer.legend_ax is not None
 
@@ -646,7 +647,7 @@ def test_auto_ylim_velocity_keeps_iso_bounds(viewer):
 
 
 def test_no_autosave_on_plot(viewer, sample_zip, monkeypatch):
-    """PNG сохраняется только по кнопке «Снимок»."""
+    """PNG не сохраняется автоматически при перерисовке графика."""
     import main
 
     calls = []

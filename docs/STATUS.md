@@ -17,12 +17,12 @@
 | Репозиторий | `https://github.com/Darckcloudman/minimodul_4-7` |
 | Локальная папка | `D:\Coding\minimodul_4-7` (историческое имя, продукт — KUBATRON) |
 | Ветка | `master` |
-| Версия приложения | **1.12.0** — источник: `kubatron/__init__.py: __version__` |
-| Дата релиза | 2026-12-13 |
-| Тег | `v1.12.0` |
+| Версия приложения | **1.13.0** — источник: `kubatron/__init__.py: __version__` |
+| Дата релиза | 2026-12-15 |
+| Тег | `v1.13.0` |
 | Python | 3.8+ (разрабатывается и проверяется на **3.11.9**, Windows 11) |
 | Зависимости | `numpy`, `matplotlib` (TkAgg), `tkinter`. **Без scipy, pandas, PyQt** |
-| Тестов | **255** (11 файлов + тест согласованности версий) |
+| Тестов | **289** (13 файлов + тест согласованности версий) |
 
 ### ⚠️ Не путать с другим проектом
 
@@ -55,7 +55,7 @@ python -m pytest -q --no-header -p no:cacheprovider        # тесты
 python main.py                                             # запуск GUI
 ```
 
-Ожидается: версия `1.12.0`, все тесты зелёные, окно `KUBATRON v1.12.0`.
+Ожидается: версия `1.13.0`, все тесты зелёные, окно `KUBATRON v1.13.0`.
 
 > Примечание: на Windows pytest иногда печатает
 > `PermissionError: [WinError 5] … pytest-current` в atexit — это дефект
@@ -76,20 +76,23 @@ python main.py                                             # запуск GUI
 | **M3** — статистики и спектры | ✅ | `kubatron/analysis/analysis_stat_spectrum.py` | `test_stat_spectrum.py` (18) | — |
 | **M4** — режим работы записи | ✅ | `kubatron/quality/operating_mode.py`, гейт `MODE_UNKNOWN` в `gates.py` | `test_operating_mode.py` (19) | — |
 | **M5** — огибающая, кепстр, ШИМ | ✅ | `kubatron/analysis/envelope.py`, `cepstrum.py`, `pwm.py` + UI | `test_m5_methods.py` (16), UI-тесты | — |
-| **M6** — хранилище и baseline | ⛔ | — | — | индекс записей, дедупликация, baseline по парку |
+| **M6** — хранилище и baseline | 🟡 | `kubatron/store/` (SQLite: `store.py`, `scales.py`, `ingest.py`), `retrospective_window.py`, `parsers/archive_adapter.py` (RWD) | `test_store.py` (25), `test_retrospective.py` (9) | baseline по парку (окно 8 недель, z-score), кэш спектров/статистик |
 | **M7** — сигнатуры и дифдиагностика | 🟡 | старый слой `analysis/diagnosis.py` (сигнатуры, прогноз) | `test_diagnosis.py` (21) | перенос сигнатур на модель M2–M3, дифдиагностика «преднатяг TRB vs EDM» |
 | **M8** — отчёт и CLI | 🟡 | текст заключения и экспорт `.md` в UI (`analysis/report.py`) | — | CLI `python -m …`, пакетный прогон, PDF |
 | **M9** — UI на ядре `kubatron.*` | 🟡 | `main.py` уже использует M2/M5 (`FrequencyModel`, `envelope`, `cepstrum`, `pwm`) | `test_ui_smoke.py` (58) | парсинг и качество всё ещё на старом пути `parsers/rd2_parser.py` |
 | **M10** — карта частот SG3.X в UI | 🟡 | `analysis/sensor_map.py` + чекбоксы семейств | `test_ui_smoke.py` | RPM по каждой записи (сейчас один на набор); подтверждённая геометрия подшипников генератора для датчиков 7/8 (сейчас — явное допущение HSS) |
 
-**Итого:** 6 этапов готово (M0–M5), 4 частично (M7, M8, M9, M10), 1 не начат (M6).
+**Итого:** 6 этапов готово (M0–M5), 5 частично (M6, M7, M8, M9, M10), 0 не начато.
 
 ### Что это значит на практике
 
 - Пользователь **может** строить 2D/3D спектры, включать зоны ISO, линии
   семейств частот, спектр огибающей (0–500 Гц), кепстр (0–50 мс),
   видеть наблюдаемость ШИМ и плашки ВЧ-предупреждения.
-- **Чего ещё нет:** хранения истории записей и baseline по парку (M6),
+- **M6 (частично):** история записей уже хранится в локальной БД SQLite
+  (`data/kubatron.sqlite3`), окно Retrospective показывает виброскорость по
+  ВЭУ и датчикам; baseline по парку ещё не реализован.
+- **Чего ещё нет:** baseline по парку (остаток M6),
   полного CLI/PDF-отчёта (M8), работы UI целиком на `kubatron.*` (M9).
 - **Честные отказы — это фича, а не баг:** `NOT_COMPUTED`, `NOT_RESOLVABLE`,
   `OUT_OF_BAND`, `MODE_UNKNOWN` вместо выдуманных чисел.
@@ -102,7 +105,7 @@ python main.py                                             # запуск GUI
    Сейчас UI парсит старым `parsers/rd2_parser.py` и не показывает
    `QualityReport`. Это главный разрыв: ядро M0/M1 готово и протестировано,
    но пользователь его не видит.
-2. **M6 — хранилище и baseline** (после M9, чтобы не кэшировать данные дважды).
+2. **M6 (остаток)** — baseline по парку и кэш спектров/статистик (локальная БД SQLite и Retrospective уже реализованы).
 3. **M8 — CLI и пакетный отчёт.**
 4. **M10 (остаток)** — RPM по каждой записи, геометрия генератора для 7/8.
 
@@ -114,16 +117,18 @@ python main.py                                             # запуск GUI
 
 ```
 main.py                      # UI CascadeSpectrumViewer (единственный исполняемый)
-kubatron/                    # ядро M0–M5, без UI, только numpy
+retrospective_window.py      # M6: окно Retrospective (Tk + matplotlib)
+kubatron/                    # ядро M0–M6, без UI, только numpy/stdlib
   parsers/                   #   M0
   quality/                   #   M1, M4
   analysis/                  #   M2, M3, M5
+  store/                     #   M6: SQLite-хранилище (store.py, scales.py, ingest.py)
 config/
   kubatron_frequencies.json  # частоты, полосы, подшипники (версия 3)
   quality_gates.json         # пороги гейтов и режимов
 analysis/                    # старый слой диагностики (methods, diagnosis, report, sensor_map)
 parsers/rd2_parser.py        # старый парсер + VibrationAnalyzer для UI
-tests/                       # 255 тестов, backend Agg
+tests/                       # 289 тестов, backend Agg
 docs/
   STATUS.md                  # ЭТОТ ФАЙЛ — статус
   KUBATRON_CORE.md           # этапы M0–M10 и правила ядра
@@ -161,6 +166,7 @@ AGENTS.md                    # короткая точка входа для с�
 
 | Версия | Дата | Главное |
 |---|---|---|
+| **1.13.0** | 2026-12-15 | M6: локальная БД SQLite `data/kubatron.sqlite3` (3 таблицы, дедупликация, автозапись открытых архивов, виброскорость по датчикам 01–08), окно Retrospective (8 датчиков, кусочно-линейная шкала A/B/C/D, таблица, сводка, статистика БД), кнопка «Retrospective» вместо «Снимок», 277 тестов. |
 | **1.12.0** | 2026-12-13 | Документы разработки (`KUBATRON_PARSER`, `KUBATRON_QUALITY`, `KUBATRON_GUIDE`, `KUBATRON_DATA_FINDINGS`, `KUBATRON_ANALYSIS_PROMPT`, `KUBATRON_IMPLEMENTATION_PLAN` с проектом SQLite M6), очистка рабочей папки. Функциональность не менялась. |
 | 1.11.1 | 2026-12-13 | Единый источник версии (`kubatron.__version__`), этот файл статуса, `AGENTS.md`, тест согласованности версий. Функциональность не менялась. |
 | 1.11.0 | 2026-12-13 | Кепстр в UI (0–50 мс), строка наблюдаемости ШИМ, плашка `BEARING_HF` в обычном 2D, явное допущение HSS для 7/8, «запас до D: ×N», эталоны v1.11 |

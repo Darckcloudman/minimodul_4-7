@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-KUBATRON v1.11.0 - Cascade Spectrum Viewer
+KUBATRON v1.13.0 - Cascade Spectrum Viewer
 2D/3D визуализация спектров вибрации ветрогенераторов
 
 Стандарт: ISO 10816-21:2015 / ГОСТ 10816-21:2021
@@ -161,6 +161,7 @@ class CascadeSpectrumViewer:
         self.legend_ax = None
         self.gauge_ax = None
         self.snapshot_btn = None
+        self.retrospective_btn = None
         self.y_btn = None
         self.db_btn = None
         self.freq_btn = None
@@ -1078,11 +1079,11 @@ class CascadeSpectrumViewer:
         self.select_btn.label.set_weight('bold')
         self.select_btn.on_clicked(self._select_archives)
 
-        # Снимок текущего графика (раньше сохранялся при каждой перерисовке)
-        self.snapshot_btn = self._make_button([0.915, 0.90, 0.065, 0.03], 'Снимок', '#455A64', '#78909C', fontsize=8)
-        self.snapshot_btn.label.set_color('white')
-        self.snapshot_btn.label.set_weight('bold')
-        self.snapshot_btn.on_clicked(self._save_snapshot)
+        # Retrospective — ретроспектива виброскорости по ВЭУ из локальной БД
+        self.retrospective_btn = self._make_button([0.915, 0.90, 0.065, 0.03], 'Retrospective', '#455A64', '#78909C', fontsize=6.5)
+        self.retrospective_btn.label.set_color('white')
+        self.retrospective_btn.label.set_weight('bold')
+        self.retrospective_btn.on_clicked(self._show_retrospective)
 
         # Две кнопки режима анализа 50/50: 2D (1 запись) / 3D (4-7 записей)
         self.mode_2d_btn = self._make_button([0.72, 0.86, 0.127, 0.03],
@@ -1500,7 +1501,7 @@ class CascadeSpectrumViewer:
         """Все кнопки главного окна (для блокировки на время разбора)."""
         buttons = list(self.buttons) + list(self.band_buttons) + list(self.peak_buttons)
         buttons += list(getattr(self, 'channel_buttons', {}).values())
-        for name in ('select_btn', 'snapshot_btn', 'mode_2d_btn', 'mode_3d_btn',
+        for name in ('select_btn', 'retrospective_btn', 'mode_2d_btn', 'mode_3d_btn',
                      'clear_btn', 'process_btn', 'conclusion_btn', 'help_btn',
                      'y_btn', 'db_btn', 'freq_btn', 'sort_btn'):
             btn = getattr(self, name, None)
@@ -1550,6 +1551,17 @@ class CascadeSpectrumViewer:
         self.fig.canvas.draw_idle()
         self.fig.canvas.flush_events()
 
+    @staticmethod
+    def _parse_rwd_archives(fp):
+        """Прочитать RWD/смешанный архив через M0 ArchiveReader."""
+        from kubatron.parsers.archive_reader import ArchiveReader
+        from parsers.archive_adapter import adapt_archive_result
+
+        result = ArchiveReader().read(fp)
+        if not getattr(result, 'ok', False):
+            return []
+        return adapt_archive_result(result)
+
     def _parse_worker(self, file_paths):
         """Фоновый разбор ZIP-архивов (без обращения к UI)."""
         results = []
@@ -1557,12 +1569,22 @@ class CascadeSpectrumViewer:
             if self._parse_cancel:
                 break
             try:
+                parsers = []
                 parser = MultiSensorRD2Parser(fp)
                 if parser.parse():
+                    parsers = [parser]
+                else:
+                    # RWD-контейнеры (вложенный ZIP) и смешанные архивы
+                    parsers = self._parse_rwd_archives(fp)
+                if not parsers:
+                    print(f'  Error parsing {fp}: формат не распознан')
+                for parser in parsers:
                     archive = self._build_archive(fp, parser)
                     if archive:
                         results.append(archive)
                         print(f"  Parsed: {archive['label']} ({archive['time']})")
+                        if not self._parse_cancel:
+                            self._store_archive(archive)
             except Exception as e:
                 print(f'  Error parsing {fp}: {e}')
             self._parse_done = i
@@ -1571,17 +1593,29 @@ class CascadeSpectrumViewer:
 
     def _build_archive(self, fp, parser):
         """Собрать словарь архива из разобранного парсера."""
+        from kubatron.parsers.header_parser import parse_datetime
+
         fname = Path(fp).name
         m = re.search(r'SMP_(\d{8})_(\d+)', fname)
-        if m:
-            date_str = m.group(1)
-            record_num = m.group(2)
-        else:
-            date_str = '00000000'
-            record_num = '------'
-        dt = datetime.strptime(date_str, '%Y%m%d')
-        date_formatted = dt.strftime('%d.%m.%Y')
         metrics = parser.get_turbine_metrics()
+        raw_meta = getattr(parser, 'turbine_metadata', {}) or {}
+        record_num = m.group(2) if m else str(raw_meta.get('record_number') or '------')
+
+        dt = None
+        if m:
+            try:
+                dt = datetime.strptime(m.group(1), '%Y%m%d')
+            except ValueError:
+                dt = None
+        if dt is None:
+            dt = parse_datetime(metrics.get('record_datetime')
+                                or raw_meta.get('record_datetime'))
+        if dt is None:
+            try:
+                dt = datetime.fromtimestamp(Path(fp).stat().st_mtime)
+            except OSError:
+                dt = datetime(1970, 1, 1)
+        date_formatted = dt.strftime('%d.%m.%Y')
         wtg = metrics.get('wtg_id', 'WTG??')
         gen_speed = metrics.get('generator_speed_rpm', 0)
         active_power = metrics.get('power_kw', 0)
@@ -2534,7 +2568,7 @@ class CascadeSpectrumViewer:
     3D анализ    — каскад 4-7 записей; активный режим подсвечен
     Заключение и прогноз — окно с методами и текстом заключения
     Обработать   — построение графика в текущем режиме
-    Снимок       — сохранить текущий график в PNG
+    Retrospective — ретроспектива виброскорости по ВЭУ из локальной БД SQLite
     ЛКМ+drag     — вращение 3D камеры (только режим 3D)
     Колёсико     — масштабирование
 
@@ -2584,8 +2618,11 @@ class CascadeSpectrumViewer:
       отзывчивым, прогресс — полосой вверху окна с «Отменой».
     - Спектры кэшируются по (запись, датчик, фильтр), поэтому
       повторное переключение датчиков выполняется мгновенно.
-    - PNG сохраняется только по кнопке «Снимок» (раньше —
-      при каждой перерисовке).
+    - При открытии архивов запись автоматически попадает в локальную
+      БД SQLite (data/kubatron.sqlite3): ВЭУ, № записи, дата/время,
+      RPM, кВт и виброскорость/зоны по датчикам 01–08.
+    - Кнопка Retrospective открывает ретроспективу виброскорости
+      по ВЭУ (график 8 датчиков, таблица, сводка динамики).
 
     АВТОРЫ
     ------
@@ -3067,7 +3104,7 @@ class CascadeSpectrumViewer:
                                    ec='none', alpha=0.8))
 
     def _save_snapshot(self, event):
-        """Сохранить текущий график в PNG по кнопке (не при каждой перерисовке)."""
+        """Сохранить текущий график в PNG (вызывается вручную/из кода)."""
         if self.fig is None:
             return
         out = Path(__file__).parent / f'kubatron_{datetime.now():%Y%m%d_%H%M%S}.png'
@@ -3076,6 +3113,39 @@ class CascadeSpectrumViewer:
             print(f'Snapshot saved: {out.name}')
         except Exception as e:
             print(f'Snapshot error: {e}')
+
+    # ─── RETROSPECTIVE (M6) ───
+
+    def _store_archive(self, archive):
+        """Автоматически записать открытый архив в локальную БД SQLite."""
+        try:
+            from kubatron.store import Store, import_parsed_archive
+
+            store = Store.open()
+            report = import_parsed_archive(
+                store, archive.get('path'), archive.get('parsed'), archive,
+            )
+            if report.get('error'):
+                print(f'  SQLite: {report["error"]}')
+            elif report.get('inserted'):
+                print(f'  SQLite: +1 запись #{report.get("record_number")} '
+                      f'({report.get("wtg_id")})')
+            else:
+                print(f'  SQLite: дубль #{report.get("record_number")} '
+                      f'({report.get("wtg_id")})')
+        except Exception as e:
+            print(f'  SQLite error: {e}')
+
+    def _show_retrospective(self, event=None):
+        """Окно Retrospective: виброскорость по ВЭУ из локальной БД SQLite."""
+        if self.is_loading:
+            return
+        try:
+            from retrospective_window import open_retrospective_window
+
+            open_retrospective_window()
+        except Exception as e:
+            print(f'Retrospective error: {e}')
 
 
 def main():

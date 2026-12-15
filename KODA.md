@@ -8,7 +8,7 @@
 ## 1. Обзор проекта
 
 - **Название:** KUBATRON (Cascade Spectrum Viewer); историческое имя репозитория — minimodul_4-7
-- **Текущая версия:** **v1.12.0** — 2D/3D режимы, фоновый парсинг с отменой, кэш спектров, ядро анализа M0–M5 (M6–M10 — план), огибающая/кепстр/ШИМ в UI, полный комплект документов разработки, pytest
+- **Текущая версия:** **v1.13.0** — 2D/3D режимы, фоновый парсинг с отменой, кэш спектров, ядро анализа M0–M5, M6 (локальная БД SQLite и окно Retrospective), огибающая/кепстр/ШИМ в UI, полный комплект документов разработки, pytest
 - **Единый источник версии:** `kubatron/__init__.py: __version__`; `main.APP_VERSION` берёт значение оттуда. Ни в одном другом файле версия не задаётся вручную.
 - **Единый источник статуса:** `docs/STATUS.md` (таблица M0–M10, что готово и что осталось). При расхождении с любым другим документом прав `docs/STATUS.md`.
 - **Назначение:** визуализация спектров вибрации ветроэнергетических установок (ВЭУ). Пользователь выбирает ZIP-архивы записей, затем либо 1 запись для 2D-графика, либо 4–7 записей для 3D-каскада, с зонированием по ISO 10816-21:2015 / ГОСТ 10816-21:2021.
@@ -26,12 +26,14 @@
 ```
 minimodul_4-7/                    # историческое имя папки; продукт — KUBATRON
 ├── main.py                       # Главный модуль — класс CascadeSpectrumViewer (UI + визуализация)
-├── kubatron/                     # ядро анализа M0–M5 (без UI, только numpy)
+├── retrospective_window.py       # M6: окно Retrospective (Tk + matplotlib) по БД SQLite
+├── kubatron/                     # ядро анализа M0–M6 (без UI, только numpy/stdlib)
 │   ├── __init__.py               # __version__ — ЕДИНЫЙ источник версии продукта
 │   ├── parsers/                  # M0: ArchiveReader, ChannelData, HeaderParserMixin
 │   ├── quality/                  # M1/M4: проверки, гейты, зоны NOT_COMPUTED, режим работы
-│   └── analysis/                 # M2/M3/M5: FrequencyModel, resolvability,
-│                                 #   analysis_stat_spectrum, envelope, cepstrum, pwm
+│   ├── analysis/                 # M2/M3/M5: FrequencyModel, resolvability,
+│   │                             #   analysis_stat_spectrum, envelope, cepstrum, pwm
+│   └── store/                    # M6: SQLite-хранилище (store.py, scales.py, ingest.py)
 ├── config/                       # kubatron_frequencies.json, quality_gates.json
 ├── analysis/                     # диагностика: methods, diagnosis, sensor_map, report (только numpy)
 │   └── sensor_map.py             # карта «датчик SG3.X -> частоты», семейства, BPFO/BPFI HSS
@@ -53,6 +55,7 @@ minimodul_4-7/                    # историческое имя папки; 
 │   ├── test_stat_spectrum.py     # M3: статистики, спектр, пики, виброскорость
 │   ├── test_m5_methods.py        # M5: огибающая, кепстр, наблюдаемость ШИМ
 │   ├── test_operating_mode.py    # M4: режимы TEST/WORKING/STANDSTILL/UNKNOWN
+│   ├── test_store.py             # M6: зоны/шкала, SQLite-хранилище, импорт архивов
 │   ├── test_version_consistency.py # версия и число тестов во всех документах совпадают
 │   └── test_ui_smoke.py          # UI, режимы, чек-боксы, огибающая, кепстр, ШИМ, кэш, фоновый парсинг
 ├── docs/
@@ -77,8 +80,8 @@ minimodul_4-7/                    # историческое имя папки; 
 ├── requirements.txt              # numpy>=1.24.0, matplotlib>=3.7.0
 ├── requirements-dev.txt          # + pytest>=7.0
 ├── pytest.ini                    # testpaths = tests
-├── README.md                     # Полное описание v1.12.0
-├── CHANGELOG.md                  # История версий v1.0 → … → v1.12.0
+├── README.md                     # Полное описание v1.13.0
+├── CHANGELOG.md                  # История версий v1.0 → … → v1.13.0
 ├── KODA.md                       # Этот файл — инструкционный контекст («идеальный промт»)
 ├── AGENTS.md                     # Короткая точка входа для сторонних агентов
 └── .gitignore                    # __pycache__, *.pyc, снимки, выгрузки заключений, SGRE/
@@ -125,7 +128,8 @@ pip install -r requirements-dev.txt
 python -m pytest -q --no-header -p no:cacheprovider
 ```
 
-Полный набор — 255 тестов, GUI не требуется (`Agg`):
+Полный набор — 289 тестов, GUI не требуется (`Agg`; тесты окна Retrospective
+создают Tk-корни и пропускаются, если Tk недоступен):
 - `tests/test_parser.py` — `RD2Parser`, `RD2ParserFromContent`, `MultiSensorRD2Parser` (ZIP, одиночный `.rd2`, неполный архив, ошибки);
 - `tests/test_analyzer.py` — FFT, RMS, зоны ISO, поиск пиков, единицы;
 - `tests/test_methods.py` — огибающая, кепстр, полосовые СКЗ, пик-фактор, эксцесс;
@@ -138,7 +142,9 @@ python -m pytest -q --no-header -p no:cacheprovider
 - `tests/test_resolvability.py` — M2: частоты, коллизии, выводы;
 - `tests/test_stat_spectrum.py` — M3: статистики, спектр, пики, виброскорость;
 - `tests/test_operating_mode.py` — M4: режимы записи и гейт `MODE_UNKNOWN`;
-- `tests/test_m5_methods.py` — M5: огибающая, кепстр, наблюдаемость ШИМ.
+- `tests/test_m5_methods.py` — M5: огибающая, кепстр, наблюдаемость ШИМ;
+- `tests/test_store.py` — M6: зоны и кусочно-линейная шкала, SQLite-хранилище, импорт архивов, RWD-контейнеры;
+- `tests/test_retrospective.py` — M6: окно Retrospective (выбор ВЭУ при двух Tk-корнях, цвета датчиков под чекбоксами, автообновление).
 
 ---
 
@@ -598,18 +604,19 @@ tag     v1.6.1 → (см. `git tag -l`)
 | v1.10.0 | Спектр огибающей в UI (кнопка «Огиб.», 0–500 Гц, линии BPFO/BPFI из модели M2, плашка ВЧ), M5 (`envelope.py`/`cepstrum.py`/`pwm.py`), M4 (режимы `TEST`/`WORKING`/`STANDSTILL`/`UNKNOWN`, гейт `MODE_UNKNOWN`), подшипник `SG3X_HSS`, эталоны v1.10, 239 тестов |
 | v1.11.0 | Кепстр в UI (кнопка «Кепстр», 0–50 мс, линии периодов из модели), строка наблюдаемости ШИМ 2–4 кГц, плашка `BEARING_HF` в обычном 2D, явное допущение HSS для датчиков 7/8 (`assumed_sensors`), подпись «запас до D: ×N», эталоны v1.11, 247 тестов |
 | v1.11.1 | Единый источник версии (`kubatron.__version__`), `docs/STATUS.md` (таблица M0–M10), `AGENTS.md`, тест согласованности версий; 255 тестов |
-| v1.12.0 | Документы разработки: `KUBATRON_PARSER`, `KUBATRON_QUALITY`, `KUBATRON_GUIDE`, `KUBATRON_DATA_FINDINGS`, `KUBATRON_ANALYSIS_PROMPT`, `KUBATRON_IMPLEMENTATION_PLAN` с проектом SQLite M6; очистка рабочей папки — **текущая** |
+| v1.12.0 | Документы разработки: `KUBATRON_PARSER`, `KUBATRON_QUALITY`, `KUBATRON_GUIDE`, `KUBATRON_DATA_FINDINGS`, `KUBATRON_ANALYSIS_PROMPT`, `KUBATRON_IMPLEMENTATION_PLAN` с проектом SQLite M6; очистка рабочей папки |
+| v1.13.0 | M6: локальная БД SQLite `data/kubatron.sqlite3` (3 таблицы, дедупликация по ключу и sha256, автозапись открытых архивов, виброскорость 10–1000 Гц по 01–08), окно Retrospective (8 датчиков, кусочно-линейная шкала A/B/C/D, таблица, сводка, статистика БД), кнопка «Retrospective» вместо «Снимок», RWD-контейнеры через M0 `ArchiveReader`, цвета датчиков под чекбоксами, выбор любой ВЭУ (Tk-переменные с master), 289 тестов — **текущая** |
 | Unreleased | — |
 
 Откат к стабильной версии:
 
 ```powershell
-git checkout v1.12.0
+git checkout v1.13.0
 ```
 
 ---
 
-## 11. Текущий статус и следующий шаг (2026-12-13)
+## 11. Текущий статус и следующий шаг (2026-12-15)
 
 **Готово и проверено:**
 
@@ -634,16 +641,20 @@ git checkout v1.12.0
   записи и гейт `MODE_UNKNOWN`, M5 — огибающая/кепстр/ШИМ на модели M2;
 - эталоны UI: `docs/releases/v1.11/shots/` (18 кадров) + генератор
   `tools/save_reference_shots.py`;
+- хранилище M6: локальная БД SQLite `data/kubatron.sqlite3` (3 таблицы),
+  автозапись при открытии архивов (`_store_archive`), окно Retrospective
+  (кнопка вместо «Снимок»): 8 датчиков, кусочно-линейная шкала A/B/C/D,
+  таблица, сводка динамики, строка состояния БД;
 - версия и статус: `kubatron.__version__` (единый источник) + `docs/STATUS.md`
   (таблица M0–M10) + `tests/test_version_consistency.py`;
-- тесты: 255, все зелёные (`python -m pytest`).
+- тесты: 289, все зелёные (`python -m pytest`).
 
 **Что осталось (приоритет):**
 
 1. **M9** — подключить `kubatron.parsers` и `kubatron.quality` к UI (сейчас
    UI парсит старым `parsers/rd2_parser.py` и не показывает `QualityReport`);
    без этого M0/M1 не видны пользователю.
-2. **M6** — хранилище и baseline по парку; **M8** — CLI и пакетный отчёт.
+2. **M6 (остаток)** — baseline по парку (окно 8 недель, z-score); **M8** — CLI и пакетный отчёт.
 3. **M10 (остаток)** — RPM по каждой записи (сейчас один на набор) и
    подтверждённая геометрия подшипников генератора для датчиков 7/8
    (сейчас — явное допущение HSS).

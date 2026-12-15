@@ -33,13 +33,13 @@
 | M3 — статистики и спектры | ✅ | `analysis_stat_spectrum.py` | 18 |
 | M4 — режим работы | ✅ | `operating_mode.py` + гейт | 19 |
 | M5 — огибающая, кепстр, ШИМ | ✅ | `envelope.py`, `cepstrum.py`, `pwm.py` + UI | 16 + UI |
-| M6 — хранилище и baseline | ⛔ | `kubatron/store/` + SQLite | — |
+| M6 — хранилище и baseline | 🟡 | `kubatron/store/` (SQLite) + `retrospective_window.py`; baseline — план | 25 |
 | M7 — сигнатуры и дифдиагностика | 🟡 | старый `analysis/diagnosis.py` | 21 |
 | M8 — отчёт и CLI | 🟡 | отчёт в UI | — |
 | M9 — UI на ядре `kubatron.*` | 🟡 | `main.py` на M2/M5 | 58 |
 | M10 — карта SG3.X в UI | 🟡 | `analysis/sensor_map.py` | UI |
 
-Итого: 6 готово, 4 частично, 1 не начат. Число тестов — 255.
+Итого: 6 готово, 5 частично, 0 не начато. Число тестов — 289.
 
 ---
 
@@ -145,7 +145,7 @@
 
 ---
 
-## 8. M6 — хранилище и baseline (⛔ следующий крупный этап)
+## 8. M6 — хранилище и baseline (🟡 SQLite и Retrospective реализованы в v1.13.0; baseline — следующий шаг)
 
 ### 8.1 Зачем
 
