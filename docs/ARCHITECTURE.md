@@ -36,7 +36,7 @@ minimodul_4-7/
 ├── utils/
 │   ├── __init__.py
 │   └── conversions.py              # Преобразование единиц
-├── tests/                           # pytest: 412 тестов, backend Agg
+├── tests/                           # pytest: 413 тестов, backend Agg
 │   ├── conftest.py                  # Фикстуры: синтетические .rd2/ZIP, viewer
 │   ├── test_parser.py
 │   ├── test_analyzer.py
@@ -381,7 +381,8 @@ zlabel_pad = 15
 - **Пакетная запись в БД** — `Store.ensure_schema(conn)` (схема применяется
   один раз на Store), `Store.upsert_record(..., conn=None)`,
   `import_parsed_archive(..., conn=None)`; `main._parse_worker` и
-  `scan_and_import` используют одно соединение на пакет/скан.
+  `scan_and_import` используют одно соединение на пакет/скан; уровни
+  датчиков пишутся одним `conn.executemany` (`Store._upsert_record`).
 - **Один sha256 на файл** — `main._parse_worker` и
   `kubatron/monitor/scanner.py` (`hash_cache`, `hash_used`) считают
   `file_sha256` однократно; хэш передаётся только первой записи файла

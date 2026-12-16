@@ -94,6 +94,10 @@
   виброскорости по датчикам 01–08 в пуле до 4 потоков при ≥ 100 000
   отсчётов; `get_sensor_data` вызывается в главном потоке, порядок
   `SensorLevel` — 01…08.
+- **`executemany` для уровней датчиков** (`Store._upsert_record`): 8 отдельных
+  `conn.execute` в цикле заменены одним `conn.executemany` по списку строк
+  (тот же SQL, тот же порядок, `commit()` на месте; `_merge_missing_levels`
+  не изменён).
 - Замер на реальных архивах (`D:\RAW_DATA`, 6 CPU): плоский ZIP 7.7 МБ —
   1.40 → 0.84 с (1.7×), RWD-контейнер 38.7 МБ (5 записей) — 12.15 → 3.81 с
   (3.2×), `extract_levels` — 53 → 21 мс (2.6×), полный `scan_and_import`
@@ -108,9 +112,9 @@
   соединение); `tests/test_retrospective.py` — 52 теста (панель сканирования,
   путь, статус, журнал, завершение скана); `tests/test_kubatron_parser.py` —
   36 тестов (быстрый путь/fallback, параллельный и последовательный разбор
-  идентичны, порядок ошибок); `tests/test_store.py` — 30 тестов (ленивая
-  схема, общее соединение, один Store/хэш на файл, потоки FFT); всего
-  **412 тестов**.
+  идентичны, порядок ошибок); `tests/test_store.py` — 31 тест (ленивая
+  схема, общее соединение, один Store/хэш на файл, потоки FFT, `executemany`
+  для уровней); всего **413 тестов**.
 - Обновлены `docs/KUBATRON_MONITOR.md`, `README.md`, `KODA.md`,
   `AGENTS.md`, `docs/STATUS.md`, `docs/ARCHITECTURE.md`,
   `docs/KUBATRON_IMPLEMENTATION_PLAN.md`.

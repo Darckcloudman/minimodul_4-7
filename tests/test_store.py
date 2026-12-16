@@ -129,6 +129,47 @@ class TestStore:
         assert 'CREATE TABLE' not in sql
         assert sql.count('INSERT INTO RECORDS') == 3
 
+    def test_upsert_record_uses_executemany_for_levels(self, tmp_path):
+        store = Store.open(tmp_path / 'many_levels.sqlite3')
+
+        class SpyConnection:
+            def __init__(self, inner):
+                self.inner = inner
+                self.executemany_calls = []
+
+            def execute(self, *args, **kwargs):
+                return self.inner.execute(*args, **kwargs)
+
+            def executemany(self, sql, rows):
+                rows = list(rows)
+                self.executemany_calls.append((sql, rows))
+                return self.inner.executemany(sql, rows)
+
+            def commit(self):
+                return self.inner.commit()
+
+            def rollback(self):
+                return self.inner.rollback()
+
+        with store.connection() as conn:
+            spy = SpyConnection(conn)
+            inserted, record_id = store.upsert_record(
+                wtg_id='WTG1', record_number='1',
+                recorded_at='2026-12-01 00:00:00',
+                levels=_levels(), conn=spy,
+            )
+            assert inserted is True
+            assert len(spy.executemany_calls) == 1
+            sql, rows = spy.executemany_calls[0]
+            assert 'sensor_levels' in sql.lower()
+            assert len(rows) == 8
+            assert [row[1] for row in rows] == list(range(1, 9))
+            saved = conn.execute(
+                'SELECT sensor_id, zone, velocity_mm_s FROM sensor_levels '
+                'WHERE record_id = ? ORDER BY sensor_id', (record_id,)
+            ).fetchall()
+            assert [int(row['sensor_id']) for row in saved] == list(range(1, 9))
+
     def test_direct_store_applies_schema_lazily(self, tmp_path):
         store = Store(tmp_path / 'lazy.sqlite3')
         assert store._schema_ready is False

@@ -363,13 +363,17 @@ class Store:
                  source_path, file_hash),
             )
             record_id = int(cursor.lastrowid)
-            for level in levels:
-                conn.execute(
+            rows = [
+                (record_id, int(level.sensor_id), level.zone,
+                 level.velocity_mm_s, level.source_channel, level.status)
+                for level in levels
+            ]
+            if rows:
+                conn.executemany(
                     'INSERT OR REPLACE INTO sensor_levels '
                     '(record_id, sensor_id, zone, velocity_mm_s, '
                     'source_channel, status) VALUES (?, ?, ?, ?, ?, ?)',
-                    (record_id, int(level.sensor_id), level.zone,
-                     level.velocity_mm_s, level.source_channel, level.status),
+                    rows,
                 )
             conn.commit()
             return True, record_id
