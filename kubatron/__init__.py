@@ -18,4 +18,4 @@
 проверяет, что README, CHANGELOG, KODA.md и docs/STATUS.md не разошлись.
 """
 
-__version__ = '1.14.0'
+__version__ = '1.17.0'

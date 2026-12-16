@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "source": "docs/KUBATRON_MONITOR.md; промт заказчика «KUBATRON – Monitor»",
+  "poll_interval_minutes": 30,
+  "folders": [
+    "PERIODIC RAWDATA",
+    "PERIODIC SPECTRA",
+    "WARNING RAWDATA",
+    "WARNING SPECTRA"
+  ],
+  "warning_folders": [
+    "WARNING RAWDATA",
+    "WARNING SPECTRA"
+  ],
+  "archive_suffixes": [
+    ".zip",
+    ".rd2",
+    ".rw2"
+  ],
+  "turbine_count": 57,
+  "scale_max_mm_s": 10.0,
+  "delta_epsilon": 0.01
+}

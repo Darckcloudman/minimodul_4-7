@@ -32,12 +32,16 @@
 from __future__ import annotations
 
 import io
+import os
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Union
 
 from .channel_data import (
     CHANNEL_ORDER,
+    MAX_PARSE_WORKERS,
+    PARALLEL_MIN_CHANNELS,
     ArchiveResult,
     ArchiveStatus,
     ChannelData,
@@ -50,6 +54,36 @@ from .channel_data import (
 )
 
 PathLike = Union[str, Path]
+
+ZipOpener = Callable[[], zipfile.ZipFile]
+
+
+def _read_and_parse_member(
+    opener: ZipOpener,
+    member: str,
+    source: str,
+    record_type: RecordType,
+) -> Dict[str, Any]:
+    """Воркер потока: прочитать и разобрать один файл канала из ZIP.
+
+    Не трогает ``ArchiveResult``/``RecordData`` — результат применяется в
+    главном потоке в исходном порядке файлов (детерминизм).
+    """
+    try:
+        with opener() as zf:
+            raw = zf.read(member)
+    except Exception as exc:
+        return {'read_error': str(exc)}
+    try:
+        channel = parse_channel_text(
+            decode_bytes(raw),
+            source=source,
+            archive_member=member,
+            record_type=record_type,
+        )
+    except Exception as exc:
+        return {'parse_error': str(exc)}
+    return {'channel': channel}
 
 
 def decode_bytes(raw: bytes) -> str:
@@ -296,6 +330,7 @@ class ArchiveReader:
                     source=str(path),
                     depth=0,
                     record_type_hint=record_type,
+                    opener=lambda p=path: zipfile.ZipFile(p),
                 )
         except zipfile.BadZipFile as exc:
             result.status = ArchiveStatus.ARCHIVE_CORRUPTED
@@ -317,6 +352,7 @@ class ArchiveReader:
         source: str,
         depth: int,
         record_type_hint: Optional[Union[RecordType, str]],
+        opener: Optional[ZipOpener] = None,
     ) -> None:
         """Разобрать уже открытый ZIP: каналы и/или вложенные ZIP-записи."""
         infos = [info for info in archive.infolist() if not info.is_dir()]
@@ -334,24 +370,41 @@ class ArchiveReader:
         if channel_infos:
             record = RecordData(source=source, record_type=result.record_type)
 
-            for info in channel_infos:
-                try:
-                    raw = archive.read(info)
-                except Exception as exc:
-                    result.status = ArchiveStatus.ARCHIVE_CORRUPTED
-                    result.errors.append(
-                        f'{source}!{info.filename}: ошибка чтения/CRC ({exc})'
-                    )
-                    continue
+            if (opener is not None
+                    and len(channel_infos) >= PARALLEL_MIN_CHANNELS
+                    and (os.cpu_count() or 1) > 1):
+                workers = min(MAX_PARSE_WORKERS, len(channel_infos))
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    futures = [
+                        pool.submit(
+                            _read_and_parse_member, opener, info.filename,
+                            source, result.record_type,
+                        )
+                        for info in channel_infos
+                    ]
+                    outcomes = [future.result() for future in futures]
+                for info, outcome in zip(channel_infos, outcomes):
+                    self._apply_member_outcome(
+                        result, record, source, info.filename, outcome)
+            else:
+                for info in channel_infos:
+                    try:
+                        raw = archive.read(info)
+                    except Exception as exc:
+                        result.status = ArchiveStatus.ARCHIVE_CORRUPTED
+                        result.errors.append(
+                            f'{source}!{info.filename}: ошибка чтения/CRC ({exc})'
+                        )
+                        continue
 
-                channel = self._parse_channel(
-                    result,
-                    decode_bytes(raw),
-                    source=source,
-                    member=info.filename,
-                )
-                if channel is not None:
-                    record.channels.append(channel)
+                    channel = self._parse_channel(
+                        result,
+                        decode_bytes(raw),
+                        source=source,
+                        member=info.filename,
+                    )
+                    if channel is not None:
+                        record.channels.append(channel)
 
             if record.channels:
                 record.channels.sort(key=_channel_sort_key)
@@ -396,6 +449,7 @@ class ArchiveReader:
                             source=nested_source,
                             depth=depth + 1,
                             record_type_hint=nested_hint,
+                            opener=lambda data=raw: zipfile.ZipFile(io.BytesIO(data)),
                         )
                 except Exception as exc:
                     nested_result.status = ArchiveStatus.ARCHIVE_CORRUPTED
@@ -421,6 +475,32 @@ class ArchiveReader:
             result.errors.append(
                 f'{source}: в ZIP нет ни .rd2/.rw2/.txt, ни вложенных ZIP'
             )
+
+    @staticmethod
+    def _apply_member_outcome(
+        result: ArchiveResult,
+        record: RecordData,
+        source: str,
+        member: str,
+        outcome: Dict[str, Any],
+    ) -> None:
+        """Применить результат воркера к результату чтения (в порядке файлов)."""
+        if 'read_error' in outcome:
+            result.status = ArchiveStatus.ARCHIVE_CORRUPTED
+            result.errors.append(
+                f'{source}!{member}: ошибка чтения/CRC ({outcome["read_error"]})'
+            )
+            return
+        if 'parse_error' in outcome:
+            if result.status == ArchiveStatus.OK:
+                result.status = ArchiveStatus.PARSE_ERROR
+            result.errors.append(f'{source}!{member}: {outcome["parse_error"]}')
+            return
+        channel = outcome.get('channel')
+        if channel is not None:
+            result.files_read += 1
+            result.dropped_rows_total += channel.dropped_rows
+            record.channels.append(channel)
 
     def _parse_channel(
         self,

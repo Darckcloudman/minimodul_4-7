@@ -1,0 +1,82 @@
+# -*- coding: utf-8 -*-
+"""KUBATRON – Monitor: фоновый мониторинг папки архива и рейтинг 57 ВЭУ.
+
+Пакет не зависит от UI: только стандартная библиотека, numpy и
+``kubatron.store`` / ``kubatron.parsers``.
+
+Модули:
+- ``config``  — ``config/monitor.json`` (интервал 30 минут, 4 папки, шкала);
+- ``scanner`` — быстрый обход папок, сверка с БД, импорт новых записей;
+- ``ranking`` — рейтинг 57 ВЭУ по общему вибросостоянию (средние по
+  датчикам за все записи ВЭУ в БД, доли %, тренд, цвета);
+- ``service`` — фоновая служба ``MonitorService`` и настройка пути
+  (используется окном Retrospective).
+"""
+
+from .config import (
+    MonitorConfigError,
+    find_monitor_config_path,
+    load_monitor_config,
+    poll_interval_seconds,
+    reload_monitor_config,
+)
+from .ranking import (
+    GRADIENT_STOPS,
+    TurbineRank,
+    build_ranking,
+    format_trend,
+    format_velocity,
+    gradient_color,
+    normalize_wtg_id,
+    parse_recorded_at,
+    scale_fraction,
+    wtg_label,
+    wtg_number,
+)
+from .scanner import (
+    ArchiveCandidate,
+    ScanResult,
+    collect_candidates,
+    existing_record_keys,
+    extract_metadata,
+    format_scan_summary,
+    parse_archive_file,
+    scan_and_import,
+)
+from .service import (
+    SETTINGS_KEY,
+    MonitorService,
+    load_monitor_path,
+    save_monitor_path,
+)
+
+__all__ = [
+    'MonitorConfigError',
+    'find_monitor_config_path',
+    'load_monitor_config',
+    'poll_interval_seconds',
+    'reload_monitor_config',
+    'GRADIENT_STOPS',
+    'TurbineRank',
+    'build_ranking',
+    'format_trend',
+    'format_velocity',
+    'gradient_color',
+    'normalize_wtg_id',
+    'parse_recorded_at',
+    'scale_fraction',
+    'wtg_label',
+    'wtg_number',
+    'ArchiveCandidate',
+    'ScanResult',
+    'collect_candidates',
+    'existing_record_keys',
+    'extract_metadata',
+    'format_scan_summary',
+    'parse_archive_file',
+    'scan_and_import',
+    'SETTINGS_KEY',
+    'MonitorService',
+    'load_monitor_path',
+    'save_monitor_path',
+]

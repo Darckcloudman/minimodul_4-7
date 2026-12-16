@@ -2,6 +2,8 @@
 """M6: локальное хранилище SQLite, зоны/шкала и запись архивов."""
 
 import math
+import queue
+import sqlite3
 from datetime import datetime
 
 import numpy as np
@@ -106,6 +108,60 @@ class TestStore:
         assert stats['records_total'] == 0
         assert stats['turbines_total'] == 0
         assert stats['by_wtg'] == []
+
+    def test_schema_is_applied_once_per_store(self, tmp_path):
+        store = Store.open(tmp_path / 'schema.sqlite3')
+        assert store._schema_ready is True
+        conn = store.connect()
+        try:
+            trace = []
+            conn.set_trace_callback(trace.append)
+            for i in range(3):
+                inserted, _ = store.upsert_record(
+                    wtg_id='WTG1', record_number=str(i),
+                    recorded_at=f'2026-12-0{i + 1} 00:00:00',
+                    levels=_levels(), conn=conn,
+                )
+                assert inserted is True
+        finally:
+            conn.close()
+        sql = ' '.join(trace).upper()
+        assert 'CREATE TABLE' not in sql
+        assert sql.count('INSERT INTO RECORDS') == 3
+
+    def test_direct_store_applies_schema_lazily(self, tmp_path):
+        store = Store(tmp_path / 'lazy.sqlite3')
+        assert store._schema_ready is False
+        conn = store.connect()
+        try:
+            inserted, _ = store.upsert_record(
+                wtg_id='WTG2', record_number='1',
+                recorded_at='2026-12-01 00:00:00',
+                levels=_levels(), conn=conn,
+            )
+            assert inserted is True
+            assert store._schema_ready is True
+        finally:
+            conn.close()
+
+    def test_import_parsed_archive_uses_given_connection(self, tmp_path, sample_zip):
+        from parsers.rd2_parser import MultiSensorRD2Parser
+        from kubatron.store import import_parsed_archive
+
+        parser = MultiSensorRD2Parser(str(sample_zip))
+        assert parser.parse() is True
+        store = Store.open(tmp_path / 'conn.sqlite3')
+        closed = store.connect()
+        closed.close()
+
+        failed = import_parsed_archive(store, sample_zip, parser, conn=closed)
+        assert failed['inserted'] is False
+        assert failed['error']
+        assert store.stats()['records_total'] == 0
+
+        report = import_parsed_archive(store, sample_zip, parser)
+        assert report['inserted'] is True
+        assert store.stats()['records_total'] == 1
 
     def test_upsert_and_read(self, tmp_path):
         store = Store.open(tmp_path / 'kubatron.sqlite3')
@@ -306,6 +362,56 @@ class TestImportArchive:
         assert len(summary['sources']) == 2
 
 
+# ─── Виброскорость: потоки FFT ───
+
+class TestExtractLevelsParallel:
+    @staticmethod
+    def _parser(n=20000):
+        class FakeParser:
+            def __init__(self):
+                t = np.arange(n) / 2560.0
+                self.signal = (np.sin(2 * np.pi * 50 * t)
+                               + 0.1 * np.sin(2 * np.pi * 120 * t))
+                self.calls = []
+
+            def get_sensor_data(self, sensor_id):
+                self.calls.append(sensor_id)
+                if sensor_id in (2, 7):
+                    return None
+                return {
+                    'high_freq': self.signal,
+                    'high_freq_fs': 2560.0,
+                    'acceleration': self.signal * 0.5,
+                    'acceleration_fs': 2560.0,
+                }
+
+        return FakeParser()
+
+    def test_parallel_matches_sequential(self, monkeypatch):
+        import kubatron.store.ingest as ingest_mod
+
+        parser_parallel = self._parser()
+        parallel = extract_levels(parser_parallel)
+        assert parser_parallel.calls == list(range(1, 9))
+
+        monkeypatch.setattr(ingest_mod, '_PARALLEL_MIN_SAMPLES', 10 ** 12)
+        parser_seq = self._parser()
+        sequential = extract_levels(parser_seq)
+        assert parser_seq.calls == list(range(1, 9))
+
+        def key(level):
+            return (level.sensor_id, level.zone, level.velocity_mm_s,
+                    level.source_channel, level.status)
+
+        assert [key(item) for item in parallel] == \
+            [key(item) for item in sequential]
+        assert [item.sensor_id for item in parallel] == list(range(1, 9))
+        assert parallel[1].status == 'NOT_COMPUTED'
+        assert parallel[1].zone == 'NOT_COMPUTED'
+        assert parallel[0].status == 'OK'
+        assert parallel[0].velocity_mm_s > 0
+
+
 # ─── RWD-контейнеры (вложенный ZIP) ───
 
 class TestRwdAdapter:
@@ -342,6 +448,59 @@ class TestRwdAdapter:
         assert report['error'] is None
         assert report['inserted'] is True
         assert store.stats()['records_total'] == 1
+
+    def test_parse_worker_reuses_store_and_hash_per_file(
+            self, tmp_path, monkeypatch):
+        import zipfile
+        import main
+        import kubatron.store as store_mod
+        from conftest import build_zip
+
+        record_a = build_zip(tmp_path / 'a.zip', sensors=(1,),
+                             filters=('HIGH',), record='36106')
+        record_b = build_zip(tmp_path / 'b.zip', sensors=(1,),
+                             filters=('HIGH',), record='36199')
+        rwd = tmp_path / 'W1436 WTG35 SMP_RWD_20251003.zip'
+        with zipfile.ZipFile(rwd, 'w') as zf:
+            zf.write(record_a, record_a.name)
+            zf.write(record_b, record_b.name)
+
+        db_path = tmp_path / 'worker.sqlite3'
+        monkeypatch.setenv('KUBATRON_SQLITE_DB', str(db_path))
+
+        open_calls = []
+        real_open = store_mod.Store.open.__func__
+
+        def counting_open(cls, path=None):
+            open_calls.append(path)
+            return real_open(cls, path)
+
+        monkeypatch.setattr(store_mod.Store, 'open', classmethod(counting_open))
+
+        hash_calls = []
+        real_sha = store_mod.file_sha256
+
+        def counting_sha(path):
+            hash_calls.append(str(path))
+            return real_sha(path)
+
+        monkeypatch.setattr(store_mod, 'file_sha256', counting_sha)
+
+        viewer = main.CascadeSpectrumViewer()
+        viewer._parse_cancel = False
+        viewer._parse_done = 0
+        viewer._parse_total = 1
+        viewer._parse_results = []
+        viewer._progress_queue = queue.Queue()
+        viewer._parse_worker([str(rwd)])
+
+        assert viewer._parse_finished is True
+        assert len(viewer._parse_results) == 2
+        assert len(open_calls) == 1
+        assert len(hash_calls) == 1
+        assert hash_calls[0] == str(rwd)
+        store = Store.open(db_path)
+        assert store.stats()['records_total'] == 2
 
     def test_main_build_archive_without_filename_date(self, tmp_path, sample_zip):
         import zipfile

@@ -24,11 +24,12 @@
 from __future__ import annotations
 
 import re
+import warnings
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -41,6 +42,11 @@ SUPPORTED_SUFFIXES = ('.rd2', '.rw2', '.txt')
 
 #: Порядок каналов внутри одного датчика (для стабильной сортировки).
 CHANNEL_ORDER = ('LOW_W', 'HIGH_W', 'FILTER_W')
+
+#: Порог включения потоков: меньше каналов — разбираем последовательно.
+PARALLEL_MIN_CHANNELS = 4
+#: Максимум потоков на один архив (zlib/парсинг частично отпускают GIL).
+MAX_PARSE_WORKERS = 4
 
 _SENSOR_CHANNEL_RE = re.compile(
     r'SENSOR[_\s-]*(\d{1,2})[_\s-]*(LOW|HIGH|FILTER)(?:_?W)?',
@@ -408,6 +414,42 @@ def apply_record_metadata(record: RecordData) -> None:
             )
 
 
+def parse_numeric_rows(
+    data_lines: Sequence[str],
+) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """
+    Быстрый разбор строк данных ``idx, t_s, value`` через numpy (C-парсер).
+
+    Возвращает ``(indices, timestamps, values)`` или ``None``, если строки
+    не «чистые» (пустое/нечисловое поле, разное число столбцов, nan/inf и
+    т.п.). Тогда вызывающий код использует построчный разбор с точными
+    счётчиками ``dropped_rows``/``invalid_rows``.
+    """
+    if not data_lines:
+        return None
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            rows = np.loadtxt(
+                data_lines,
+                delimiter=',',
+                usecols=(0, 1, 2),
+                dtype=float,
+                comments=None,
+                ndmin=2,
+            )
+    except Exception:
+        return None
+    if rows.ndim != 2 or rows.shape[1] != 3 or rows.size == 0:
+        return None
+    if not np.isfinite(rows).all():
+        return None
+    if not np.all(np.abs(rows[:, 0]) < 2 ** 63 - 1):
+        return None
+    indices = rows[:, 0].astype(np.int64)
+    return indices, rows[:, 1].copy(), rows[:, 2].copy()
+
+
 def parse_channel_text(
     content: str,
     *,
@@ -447,38 +489,48 @@ def parse_channel_text(
     except ValueError as exc:
         raise ChannelParseError(f"Файл {archive_member or source}: {exc}") from exc
 
-    indices: List[int] = []
-    timestamps: List[float] = []
-    values: List[float] = []
-    dropped_rows = 0
-    invalid_rows = 0
+    fast = parse_numeric_rows(lines[5:])
+    if fast is not None:
+        idx_arr, timestamps_arr, values_arr = fast
+        dropped_rows = 0
+        invalid_rows = 0
+    else:
+        indices: List[int] = []
+        timestamps: List[float] = []
+        values: List[float] = []
+        dropped_rows = 0
+        invalid_rows = 0
 
-    for raw_line in lines[5:]:
-        line = raw_line.strip()
-        if not line:
-            continue
+        for raw_line in lines[5:]:
+            line = raw_line.strip()
+            if not line:
+                continue
 
-        parts = [part.strip() for part in line.rstrip(',').split(',')]
-        if len(parts) < 3:
-            dropped_rows += 1
-            continue
+            parts = [part.strip() for part in line.rstrip(',').split(',')]
+            if len(parts) < 3:
+                dropped_rows += 1
+                continue
 
-        if parts[2] == '':
-            # Пустое третье поле — штатный признак отброшенной строки.
-            dropped_rows += 1
-            continue
+            if parts[2] == '':
+                # Пустое третье поле — штатный признак отброшенной строки.
+                dropped_rows += 1
+                continue
 
-        try:
-            index = int(float(parts[0]))
-            timestamp = float(parts[1]) if parts[1] else float('nan')
-            value = float(parts[2])
-        except (ValueError, OverflowError):
-            invalid_rows += 1
-            continue
+            try:
+                index = int(float(parts[0]))
+                timestamp = float(parts[1]) if parts[1] else float('nan')
+                value = float(parts[2])
+            except (ValueError, OverflowError):
+                invalid_rows += 1
+                continue
 
-        indices.append(index)
-        timestamps.append(timestamp)
-        values.append(value)
+            indices.append(index)
+            timestamps.append(timestamp)
+            values.append(value)
+
+        idx_arr = np.asarray(indices, dtype=np.int64)
+        timestamps_arr = np.asarray(timestamps, dtype=float)
+        values_arr = np.asarray(values, dtype=float)
 
     fs = _to_optional_float(header.get('sampling_frequency')) or 0.0
     if fs <= 0:
@@ -486,7 +538,7 @@ def parse_channel_text(
         if sampling_time and sampling_time > 0:
             fs = 1.0 / sampling_time
 
-    n = len(values)
+    n = int(values_arr.size)
     df = fs / n if fs > 0 and n > 0 else 0.0
     duration = n / fs if fs > 0 and n > 0 else (
         _to_optional_float(header.get('record_length')) or 0.0
@@ -508,8 +560,8 @@ def parse_channel_text(
         n=n,
         duration=duration,
         df=df,
-        values=np.asarray(values, dtype=float),
-        idx=np.asarray(indices, dtype=np.int64),
+        values=values_arr,
+        idx=idx_arr,
         dropped_rows=dropped_rows,
         header=header,
         source=source,
@@ -519,7 +571,7 @@ def parse_channel_text(
         timestamp=parse_datetime(header.get('record_datetime')),
         rpm=_to_optional_float(header.get('generator_speed')),
         power_kw=_to_optional_float(header.get('active_power')),
-        timestamps=np.asarray(timestamps, dtype=float),
+        timestamps=timestamps_arr,
         invalid_rows=invalid_rows,
         record_type=record_type,
     )

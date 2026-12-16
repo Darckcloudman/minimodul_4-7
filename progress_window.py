@@ -23,6 +23,12 @@ BG = '#2B2B2B'
 PANEL_BG = '#1E1E1E'
 FG = '#E0E0E0'
 
+# Компактное окно прогресса (в ~2 раза меньше прежнего 640x420)
+WINDOW_WIDTH = 340
+WINDOW_HEIGHT = 230
+WINDOW_MIN_WIDTH = 300
+WINDOW_MIN_HEIGHT = 190
+
 # Цвета строк журнала: тег -> цвет текста
 LOG_COLORS = {
     'ok': '#A5D6A7',
@@ -58,12 +64,12 @@ class ParseProgressWindow:
         self.done = 0
         self._cancelled = False
         self._closed = False
+        self._placement = (0, 0)
 
         self.top = tk.Toplevel(master)
         self.top.title(title)
         self.top.configure(bg=BG)
-        self.top.geometry('640x420')
-        self.top.minsize(480, 320)
+        self.top.minsize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
         try:
             self.top.transient(master)
         except tk.TclError:
@@ -76,14 +82,14 @@ class ParseProgressWindow:
         self._percent_var = tk.DoubleVar(master=self.top, value=0.0)
 
         header = tk.Frame(self.top, bg=BG)
-        header.pack(fill=tk.X, padx=12, pady=(12, 4))
+        header.pack(fill=tk.X, padx=10, pady=(8, 2))
         tk.Label(header, textvariable=self.status_var, bg=BG, fg=FG,
-                 font=('Segoe UI', 10, 'bold'), anchor='w').pack(side=tk.LEFT)
+                 font=('Segoe UI', 9, 'bold'), anchor='w').pack(side=tk.LEFT)
         tk.Label(header, textvariable=self.count_var, bg=BG, fg='#90CAF9',
-                 font=('Consolas', 10, 'bold'), anchor='e').pack(side=tk.RIGHT)
+                 font=('Consolas', 9, 'bold'), anchor='e').pack(side=tk.RIGHT)
 
         bar_row = tk.Frame(self.top, bg=BG)
-        bar_row.pack(fill=tk.X, padx=12, pady=(0, 8))
+        bar_row.pack(fill=tk.X, padx=10, pady=(0, 6))
         self.progress = ttk.Progressbar(
             bar_row, orient=tk.HORIZONTAL, mode='determinate',
             maximum=100.0, variable=self._percent_var,
@@ -92,21 +98,21 @@ class ParseProgressWindow:
         self.cancel_btn = tk.Button(
             bar_row, text='Отмена', command=self._cancel,
             bg='#F44336', fg='white', activebackground='#C62828',
-            activeforeground='white', font=('Segoe UI', 9, 'bold'),
-            relief=tk.FLAT, padx=14, pady=2,
+            activeforeground='white', font=('Segoe UI', 8, 'bold'),
+            relief=tk.FLAT, padx=10, pady=1,
         )
-        self.cancel_btn.pack(side=tk.RIGHT, padx=(8, 0))
+        self.cancel_btn.pack(side=tk.RIGHT, padx=(6, 0))
 
         tk.Label(self.top, text='Журнал разбора:', bg=BG, fg='#B0BEC5',
-                 font=('Segoe UI', 9), anchor='w').pack(
-            fill=tk.X, padx=12, pady=(0, 2))
+                 font=('Segoe UI', 8), anchor='w').pack(
+            fill=tk.X, padx=10, pady=(0, 2))
 
         log_frame = tk.Frame(self.top, bg=BG)
-        log_frame.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 12))
+        log_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 8))
         self.log_text = tk.Text(
             log_frame, bg=PANEL_BG, fg=FG, insertbackground=FG,
-            font=('Consolas', 9), wrap='word', state='disabled',
-            relief=tk.FLAT, highlightthickness=0, padx=6, pady=6,
+            font=('Consolas', 8), wrap='word', state='disabled',
+            relief=tk.FLAT, highlightthickness=0, padx=5, pady=4,
         )
         log_scroll = ttk.Scrollbar(log_frame, orient=tk.VERTICAL,
                                    command=self.log_text.yview)
@@ -115,6 +121,42 @@ class ParseProgressWindow:
         log_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         for tag, color in LOG_COLORS.items():
             self.log_text.tag_configure(tag, foreground=color)
+
+        self._center_on_parent()
+
+    def _center_on_parent(self) -> None:
+        """Поставить окно по центру главного окна (или экрана)."""
+        try:
+            self.top.update_idletasks()
+            width = WINDOW_WIDTH
+            height = WINDOW_HEIGHT
+            x = y = None
+            try:
+                parent = self.master.winfo_toplevel()
+                pw = parent.winfo_width()
+                ph = parent.winfo_height()
+                if pw > 1 and ph > 1:
+                    px = parent.winfo_rootx()
+                    py = parent.winfo_rooty()
+                    x = px + (pw - width) // 2
+                    y = py + (ph - height) // 2
+            except (tk.TclError, AttributeError):
+                x = y = None
+            if x is None or y is None:
+                sw = self.top.winfo_screenwidth()
+                sh = self.top.winfo_screenheight()
+                x = (sw - width) // 2
+                y = (sh - height) // 2
+            x = max(0, int(x))
+            y = max(0, int(y))
+            self._placement = (x, y)
+            self.top.geometry(f'{width}x{height}+{x}+{y}')
+            try:
+                self.top.lift()
+            except tk.TclError:
+                pass
+        except tk.TclError:
+            pass
 
     # ------------------------------------------------------------------
     # Состояние

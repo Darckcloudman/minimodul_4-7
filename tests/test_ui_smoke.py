@@ -2,6 +2,7 @@
 """Smoke-тесты UI: окно, режимы, чек-боксы, кэш, фоновый парсинг."""
 
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -51,8 +52,193 @@ def test_plot_empty_creates_ui(viewer):
     assert viewer.env_btn.color == '#455A64'
     assert viewer.retrospective_btn is not None
     assert viewer.retrospective_btn.label.get_text() == 'Retrospective'
+    assert viewer.monitor_btn is not None
+    assert viewer.monitor_btn.label.get_text() == 'Monitor'
     assert viewer.gauge_ax is not None
     assert viewer.legend_ax is not None
+
+
+def test_hidden_tools_default_hidden(viewer):
+    """Огиб., Кепстр, Заключение и прогноз скрыты до Ctrl+Alt+Shift+Home."""
+    assert viewer._tools_visible is False
+    assert len(viewer._hidden_tool_buttons) == 3
+    for btn in (viewer.env_btn, viewer.cep_btn, viewer.conclusion_btn):
+        assert btn is not None
+        assert btn.ax.get_visible() is False
+    # Остальные кнопки интерфейса остаются на месте
+    assert viewer.y_btn.ax.get_visible() is True
+    assert viewer.db_btn.ax.get_visible() is True
+    assert viewer.freq_btn.ax.get_visible() is True
+    assert viewer.retrospective_btn.ax.get_visible() is True
+    assert viewer.select_btn.ax.get_visible() is True
+    assert viewer.help_btn.ax.get_visible() is True
+
+
+def test_hidden_tools_hotkey_tokens(viewer):
+    """Комбинация Ctrl+Alt+Shift+Home распознаётся в любом порядке."""
+    assert viewer._is_hidden_tools_hotkey('ctrl+alt+shift+home') is True
+    assert viewer._is_hidden_tools_hotkey('ctrl+shift+alt+home') is True
+    assert viewer._is_hidden_tools_hotkey('alt+ctrl+shift+home') is True
+    assert viewer._is_hidden_tools_hotkey('control+alt+shift+home') is True
+    assert viewer._is_hidden_tools_hotkey('ctrl+alt+home') is False
+    assert viewer._is_hidden_tools_hotkey('shift+home') is False
+    assert viewer._is_hidden_tools_hotkey('home') is False
+    assert viewer._is_hidden_tools_hotkey('') is False
+    assert viewer._is_hidden_tools_hotkey(None) is False
+
+
+def test_hidden_tools_key_press_toggles(viewer):
+    """mpl-событие клавиатуры показывает и снова скрывает инструменты."""
+    viewer._on_key_press(SimpleNamespace(key='ctrl+alt+shift+home'))
+    assert viewer._tools_visible is True
+    for btn in (viewer.env_btn, viewer.cep_btn, viewer.conclusion_btn):
+        assert btn.ax.get_visible() is True
+
+    viewer._on_key_press(SimpleNamespace(key='ctrl+alt+shift+home'))
+    assert viewer._tools_visible is False
+    for btn in (viewer.env_btn, viewer.cep_btn, viewer.conclusion_btn):
+        assert btn.ax.get_visible() is False
+
+    # Посторонние комбинации ничего не меняют
+    viewer._on_key_press(SimpleNamespace(key='ctrl+alt+home'))
+    assert viewer._tools_visible is False
+
+
+def test_hidden_tools_tk_binding(viewer):
+    """В TkAgg горячая клавиша вешается через bind_all на виджет окна."""
+    bound = {}
+
+    class FakeWidget:
+        def bind_all(self, sequence, callback):
+            bound[sequence] = callback
+
+    viewer._hotkey_bound = False
+    viewer.fig.canvas.get_tk_widget = lambda: FakeWidget()
+    viewer._bind_hidden_tools_hotkey()
+
+    assert viewer._hotkey_bound is True
+    assert '<Control-Alt-Shift-Home>' in bound
+    assert '<Control-Alt-Shift-KP_Home>' in bound
+    # Tk-обработчик переключает видимость; mpl-дубль не срабатывает
+    bound['<Control-Alt-Shift-Home>'](None)
+    assert viewer._tools_visible is True
+    viewer._on_key_press(SimpleNamespace(key='ctrl+alt+shift+home'))
+    assert viewer._tools_visible is True
+
+
+def test_hidden_tools_work_after_reveal(viewer, sample_zip):
+    """После показа скрытые кнопки работают как положено."""
+    _plot_2d(viewer, sample_zip)
+    viewer._toggle_hidden_tools()
+    assert viewer._tools_visible is True
+
+    fs, n = 25600.0, 65536
+    t = np.arange(n, dtype=float) / fs
+    values = (1.0 + 0.6 * np.sin(2 * np.pi * 130.6 * t)) * np.sin(2 * np.pi * 8000.0 * t)
+    label = next(iter(viewer.spectra_data))
+    viewer.raw_values[label] = (values, fs)
+    viewer.current_sensor = 4
+    viewer._envelope_click(None)
+    assert viewer.show_envelope is True
+    assert viewer.env_btn.color == '#00897B'
+    viewer._envelope_click(None)
+    assert viewer.show_envelope is False
+
+    # Заключение доступно: кнопка видима и не заблокирована
+    assert viewer.conclusion_btn.ax.get_visible() is True
+    assert viewer.conclusion_btn.eventson is True
+
+
+def test_hidden_tools_stay_visible_across_modes(viewer, sample_zip):
+    """Переключение 2D/3D не скрывает показанные инструменты."""
+    _add_archive(viewer, sample_zip)
+    viewer._update_checkboxes()
+    viewer.selected_indices = {0}
+    viewer._set_mode('2D')
+    viewer._toggle_hidden_tools()
+
+    viewer._set_mode('3D')
+    for btn in (viewer.env_btn, viewer.cep_btn, viewer.conclusion_btn):
+        assert btn.ax.get_visible() is True
+
+    viewer._set_mode('2D')
+    for btn in (viewer.env_btn, viewer.cep_btn, viewer.conclusion_btn):
+        assert btn.ax.get_visible() is True
+
+
+def test_top_buttons_three_equal_width(viewer):
+    """Верхняя строка панели: 3 равные по ширине кнопки без наложений."""
+    buttons = [viewer.select_btn, viewer.retrospective_btn,
+               viewer.monitor_btn]
+    assert [b.label.get_text() for b in buttons] == [
+        'Выбрать архивы', 'Retrospective', 'Monitor']
+    positions = [b.ax.get_position() for b in buttons]
+    for pos in positions:
+        assert pos.y0 == pytest.approx(positions[0].y0)
+        assert pos.height == pytest.approx(positions[0].height)
+        assert pos.width == pytest.approx(positions[0].width)
+    assert positions[0].x0 == pytest.approx(0.72)
+    assert positions[2].x1 == pytest.approx(0.98)
+    for left, right in zip(positions, positions[1:]):
+        gap = right.x0 - left.x1
+        assert 0 < gap < 0.01
+    for btn in buttons:
+        assert btn.ax.get_visible() is True
+        assert btn.eventson is True
+    # Кнопка справки выше и не пересекает строку кнопок
+    help_pos = viewer.help_btn.ax.get_position()
+    assert help_pos.y0 > positions[0].y1
+
+
+def test_monitor_button_opens_monitor_window(viewer, monkeypatch):
+    """Кнопка Monitor открывает окно мониторинга (в фоне загрузки — нет)."""
+    import monitor_window
+
+    calls = []
+    monkeypatch.setattr(
+        monitor_window, 'open_monitor_window',
+        lambda **kwargs: calls.append(kwargs))
+    viewer._show_monitor()
+    assert len(calls) == 1
+    assert 'master' in calls[0]
+    viewer.is_loading = True
+    viewer._show_monitor()
+    assert len(calls) == 1
+    viewer.is_loading = False
+
+
+def test_archive_checkboxes_enlarged(viewer):
+    """Чекбоксы списка архивов крупнее (~x2), колонки не перекрываются."""
+    import main
+
+    viewer.archives = _fake_archives(3)
+    viewer._update_checkboxes()
+    cb = viewer.check_buttons
+    assert cb is not None
+    # Прежний маркер при шрифте 6: s = (6/2)^2 = 9 pt^2; теперь >= 36
+    old_area = (main.CHECKBOX_FONT_SIZE / 2) ** 2
+    assert main.CHECKBOX_MARKER_SIZE >= 4 * old_area
+    assert all(size >= main.CHECKBOX_MARKER_SIZE
+               for size in cb._frames.get_sizes())
+    assert all(size >= main.CHECKBOX_MARKER_SIZE
+               for size in cb._checks.get_sizes())
+    assert all(lw >= 1.4 for lw in cb._frames.get_linewidths())
+    assert all(lw >= 1.8 for lw in cb._checks.get_linewidths())
+    assert cb.labels[0].get_fontsize() == main.CHECKBOX_FONT_SIZE
+    # Маркер слева, подпись правее маркера
+    offset = cb._frames.get_offsets()[0]
+    label_x, _label_y = cb.labels[0].get_position()
+    assert 0.01 < offset[0] < label_x < 0.08
+    # Строки и колонки зон/номера/мм/с на месте (по 10 текстов на строку
+    # плюс подписи CheckButtons)
+    assert len(viewer._row_ys) == 3
+    assert len(viewer.check_axes.texts) >= 3 * 10
+    num_texts = [t for t in viewer.check_axes.texts
+                 if t.get_text().startswith('#')]
+    vel_texts = [t for t in viewer.check_axes.texts
+                 if t.get_text().endswith('мм/с')]
+    assert len(num_texts) == 3
+    assert len(vel_texts) == 3
 
 
 def test_mode_buttons_switch(viewer, sample_zip):
@@ -286,18 +472,34 @@ def test_parse_progress_log_contains_result(viewer, sample_zip):
 
 
 def test_progress_window_widgets():
-    """ParseProgressWindow: полоса, счётчик, журнал и «Отмена»."""
+    """ParseProgressWindow: компактное окно, полоса, счётчик, журнал, «Отмена»."""
     import tkinter as tk
-    from progress_window import ParseProgressWindow, detect_log_tag
+    from progress_window import (
+        WINDOW_HEIGHT,
+        WINDOW_WIDTH,
+        ParseProgressWindow,
+        detect_log_tag,
+    )
 
     try:
         root = tk.Tk()
     except tk.TclError:
         pytest.skip('Tk недоступен')
     root.withdraw()
+    root.geometry('800x600+100+100')
+    root.update_idletasks()
     cancelled = []
     try:
         win = ParseProgressWindow(root, on_cancel=lambda: cancelled.append(True))
+        # Окно в ~2 раза меньше прежнего 640x420
+        assert WINDOW_WIDTH <= 360 and WINDOW_HEIGHT <= 260
+        assert win.top.minsize() == (300, 190)
+        # Окно центрируется относительно главного окна
+        x, y = win._placement
+        expected_x = root.winfo_rootx() + (root.winfo_width() - WINDOW_WIDTH) // 2
+        expected_y = root.winfo_rooty() + (root.winfo_height() - WINDOW_HEIGHT) // 2
+        assert abs(x - expected_x) <= 1
+        assert abs(y - expected_y) <= 1
         win.set_total(4)
         assert win.count_var.get() == '0 из 4 (0%)'
         win.update_progress(2, 4)
@@ -329,13 +531,48 @@ def test_progress_window_widgets():
             pass
 
 
+def test_progress_window_reopens_each_load(viewer, monkeypatch):
+    """Окно прогресса создаётся заново при каждой новой загрузке архивов."""
+    import main
+
+    created = []
+
+    class _FakeProgressWindow:
+        def __init__(self, master, on_cancel=None):
+            self.master = master
+            self.on_cancel = on_cancel
+            self.total = None
+            self.closed = False
+            created.append(self)
+
+        def set_total(self, total):
+            self.total = total
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(main, 'ParseProgressWindow', _FakeProgressWindow)
+    monkeypatch.setattr(viewer, '_progress_master', lambda: object())
+
+    viewer._show_progress(3)
+    viewer._show_progress(5)
+    assert len(created) == 2
+    assert created[0].closed is True
+    assert created[1].closed is False
+    assert created[1].total == 5
+    assert viewer._progress_window is created[1]
+    viewer._hide_progress()
+    assert created[1].closed is True
+    assert viewer._progress_window is None
+
+
 def test_save_last_dir_keeps_retro_settings(viewer, tmp_path, monkeypatch):
     """main._save_last_dir не затирает ключи retro_* в общем JSON настроек."""
     import json
     import main
 
     settings = tmp_path / '.kubatron_settings.json'
-    settings.write_text(json.dumps({'retro_order': True, 'retro_zones': False}),
+    settings.write_text(json.dumps({'retro_order': True, 'retro_highlight': False}),
                         encoding='utf-8')
     monkeypatch.setattr(main, 'SETTINGS_PATH', settings)
     viewer._save_last_dir('D:/archives')
@@ -343,7 +580,7 @@ def test_save_last_dir_keeps_retro_settings(viewer, tmp_path, monkeypatch):
     data = json.loads(settings.read_text(encoding='utf-8'))
     assert data['last_dir'] == 'D:/archives'
     assert data['retro_order'] is True
-    assert data['retro_zones'] is False
+    assert data['retro_highlight'] is False
 
 
 def test_store_report_text(viewer):

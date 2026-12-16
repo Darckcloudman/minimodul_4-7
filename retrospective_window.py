@@ -15,7 +15,12 @@ KUBATRON — окно Retrospective (M6).
   (NOT_COMPUTED — серой подписью «н/д N» под группой);
 - фильтр по датам, экспорт текущей таблицы и статистики зон в CSV;
 - строка состояния БД, сводка динамики по датчикам;
-- настройки чекбоксов сохраняются в ``~/.kubatron_settings.json``.
+- выбор сетевой папки архивных записей («Путь к архивным записям»),
+  фоновая проверка каждые 30 минут (``MonitorService``), ручная проверка
+  «Проверить сейчас», статус и сворачиваемый журнал сканирования —
+  перенесено из окна Monitor (v1.16.0);
+- настройки чекбоксов и путь к архиву сохраняются в
+  ``~/.kubatron_settings.json``.
 
 Окно открывается кнопкой «Retrospective» на главной панели KUBATRON.
 """
@@ -24,6 +29,8 @@ from __future__ import annotations
 
 import csv
 import json
+import queue
+import re
 import tkinter as tk
 from datetime import date, datetime
 from pathlib import Path
@@ -34,8 +41,9 @@ import matplotlib.dates as mdates
 import numpy as np
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
-from matplotlib.ticker import FuncFormatter, MultipleLocator
+from matplotlib.ticker import FuncFormatter
 
+from kubatron.monitor import MonitorService, format_scan_summary
 from kubatron.store import (
     ZONE_ORDER,
     Store,
@@ -84,13 +92,11 @@ SETTINGS_KEYS = {
     'order': 'retro_order',
     'window': 'retro_window',
     'highlight': 'retro_highlight',
-    'zones': 'retro_zones',
 }
 DEFAULT_OPTIONS = {
     'order': False,
     'window': False,
     'highlight': True,
-    'zones': True,
 }
 
 # Окно прокрутки в равномерном режиме, записей
@@ -103,8 +109,11 @@ OPTION_TOOLTIPS = {
     'order': 'X = 0…N−1 вместо дат, без временных провалов',
     'window': 'Окно 30 записей + горизонтальный скроллбар',
     'highlight': 'Мигающие маркеры выбранной строки таблицы',
-    'zones': 'Гистограмма A/B/C/D по датчикам 01–08 справа от таблицы',
 }
+
+# Цвет и прозрачность линий границ годов на графике
+YEAR_LINE_COLOR = '#546E7A'
+YEAR_LINE_ALPHA = 0.45
 
 
 def parse_recorded_at(value: Any) -> Optional[datetime]:
@@ -113,12 +122,31 @@ def parse_recorded_at(value: Any) -> Optional[datetime]:
     if not text:
         return None
     for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%dT%H:%M:%S',
-                '%d.%m.%Y %H:%M:%S', '%Y-%m-%d'):
+                '%Y-%m-%d %H:%M', '%Y-%m-%d',
+                '%d.%m.%Y %H:%M:%S', '%d.%m.%Y %H:%M', '%d.%m.%Y',
+                '%d/%m/%Y %H:%M:%S'):
         try:
             return datetime.strptime(text, fmt)
         except ValueError:
             continue
     return None
+
+
+def chronological_key(rec: Any) -> Tuple[int, datetime, int]:
+    """Ключ хронологической сортировки: год, месяц, день, время, id."""
+    dt = parse_recorded_at(getattr(rec, 'recorded_at', ''))
+    try:
+        rec_id = int(getattr(rec, 'id', 0) or 0)
+    except (TypeError, ValueError):
+        rec_id = 0
+    if dt is not None:
+        return 0, dt, rec_id
+    return 1, datetime.max, rec_id
+
+
+def sort_records_chronologically(records: Sequence[Any]) -> List[Any]:
+    """Отсортировать записи строго по дате/времени (год, месяц, день, время)."""
+    return sorted(records, key=chronological_key)
 
 
 def _parse_filter_date(text: Any) -> Tuple[bool, Optional[date]]:
@@ -161,14 +189,19 @@ def markevery_for(count: int) -> int:
 
 def format_zone_tooltip(sensor_id: int, zone: str, count: int,
                         total: int) -> str:
-    """Текст подсказки гистограммы: «Датчик 06 | Зона B: 12 из 51 (23.5 %)»."""
+    """Текст подсказки гистограммы с пояснением, что это записи в БД.
+
+    Пример: «Датчик 06 | Зона B: 12 из 51 записей в БД (23.5 %)».
+    """
     sid = int(sensor_id)
     if total <= 0:
-        return f'Датчик {sid:02d} | нет данных'
+        return f'Датчик {sid:02d} | нет записей в БД'
     if zone == 'NOT_COMPUTED':
-        return f'Датчик {sid:02d} | нет данных: {count} из {total}'
+        return (f'Датчик {sid:02d} | нет данных: {count} из {total} '
+                f'записей в БД')
     pct = count / total * 100.0
-    return f'Датчик {sid:02d} | Зона {zone}: {count} из {total} ({pct:.1f} %)'
+    return (f'Датчик {sid:02d} | Зона {zone}: {count} из {total} '
+            f'записей в БД ({pct:.1f} %)')
 
 
 def load_retro_settings(path: Optional[Any] = None) -> Dict[str, bool]:
@@ -259,12 +292,16 @@ class RetrospectiveWindow:
     """Окно ретроспективы виброскорости по ВЭУ из локальной БД."""
 
     def __init__(self, root: tk.Tk, db_path: Optional[str] = None,
-                 settings_path: Optional[Any] = None):
+                 settings_path: Optional[Any] = None,
+                 initial_wtg: Optional[str] = None):
         self.root = root
         self.store = Store(db_path)
         self.settings_path = (Path(settings_path) if settings_path is not None
                               else SETTINGS_PATH)
         self._options_state = load_retro_settings(self.settings_path)
+        # ВЭУ, которую нужно выбрать при первом заполнении списка
+        # (переход из окна Monitor по кнопке «Открыть в Retrospective»)
+        self._initial_wtg: Optional[str] = initial_wtg
 
         self._all_records: List[Any] = []
         self._records: List[Any] = []
@@ -299,7 +336,14 @@ class RetrospectiveWindow:
         self._zone_stats: Dict[int, Dict[str, int]] = {}
         self._zone_total = 0
         self._hist_bars: Dict[Tuple[int, str], Any] = {}
-        self._hist_visible = False
+        self._hist_visible = True
+
+        # Линии границ годов на графике (пунктир + подписи)
+        self._year_lines: List[Any] = []
+        self._year_labels: List[Any] = []
+        self._year_xs: List[float] = []
+        self.refresh_btn: Optional[tk.Button] = None
+        self.export_btn: Optional[tk.Button] = None
 
         # master=root обязателен: в главном окне KUBATRON уже есть свой Tk-корень
         # (TkAgg), и переменная без master привязалась бы к чужому интерпретатору.
@@ -315,9 +359,39 @@ class RetrospectiveWindow:
         self._date_from_var = tk.StringVar(master=root, value='')
         self._date_to_var = tk.StringVar(master=root, value='')
         self._last_stats_key: Optional[Tuple[Any, ...]] = None
+
+        # Сканирование сетевой папки архивных записей (перенесено из Monitor)
+        self._scan_events: 'queue.Queue[Tuple[str, Any]]' = queue.Queue()
+        self._scan_events_job: Optional[str] = None
+        self._scan_tick_job: Optional[str] = None
+        self._scan_log_visible = False
+        self._scanning = False
+        self._closed = False
+        self._scan_service = MonitorService(
+            db_path=db_path, settings_path=self.settings_path,
+            on_event=self._enqueue_scan_event,
+        )
+        self.path_btn: Optional[tk.Button] = None
+        self.path_label: Optional[tk.Label] = None
+        self.check_btn: Optional[tk.Button] = None
+        self.scan_log_btn: Optional[tk.Button] = None
+        self.scan_status_label: Optional[tk.Label] = None
+
         self._build_ui()
         self.refresh()
         self._schedule_auto_refresh()
+        self._refresh_path_label()
+        self._update_scan_status()
+        self._append_scan_log(
+            'KUBATRON – Retrospective: фоновая проверка каждые '
+            f'{self._scan_service.config.get("poll_interval_minutes", 30)} мин')
+        if self._scan_service.root_path is not None:
+            try:
+                self._scan_service.start()
+            except Exception:
+                pass
+        self._schedule_scan_events()
+        self._schedule_scan_tick()
 
     # ------------------------------------------------------------------
     # Интерфейс
@@ -342,11 +416,48 @@ class RetrospectiveWindow:
         self.root.geometry('1360x960')
         self.root.configure(bg=BG)
 
+        # Панель сетевой папки архивных записей (перенесено из Monitor)
+        scan_bar = tk.Frame(self.root, bg=BG)
+        scan_bar.pack(fill=tk.X, padx=10, pady=(8, 2))
+        self.path_btn = tk.Button(
+            scan_bar, text='Путь к архивным записям',
+            command=self._choose_scan_path, bg='#2196F3', fg='white',
+            activebackground='#1976D2', activeforeground='white',
+            font=('Segoe UI', 9, 'bold'), relief=tk.FLAT, padx=12, pady=2,
+        )
+        self.path_btn.pack(side=tk.LEFT)
+        self.path_label = tk.Label(
+            scan_bar, text='Путь не выбран', bg=BG, fg='#90CAF9',
+            font=('Consolas', 9), anchor='w',
+        )
+        self.path_label.pack(side=tk.LEFT, padx=(10, 10), fill=tk.X, expand=True)
+        attach_tooltip(
+            self.path_label, 'Папка архива сервера диагностики не выбрана')
+        self.check_btn = tk.Button(
+            scan_bar, text='Проверить сейчас', command=self._check_scan_now,
+            bg='#455A64', fg='white', activebackground='#607D8B',
+            activeforeground='white', font=('Segoe UI', 8, 'bold'),
+            relief=tk.FLAT, padx=10, pady=2,
+        )
+        self.check_btn.pack(side=tk.LEFT, padx=(0, 8))
+        self.scan_log_btn = tk.Button(
+            scan_bar, text='Журнал', command=self._toggle_scan_log,
+            bg='#455A64', fg='white', activebackground='#607D8B',
+            activeforeground='white', font=('Segoe UI', 8),
+            relief=tk.FLAT, padx=8, pady=2,
+        )
+        self.scan_log_btn.pack(side=tk.LEFT)
+        self.scan_status_label = tk.Label(
+            scan_bar, text='Ожидание проверки…', bg=BG, fg='#B0BEC5',
+            font=('Consolas', 9), anchor='e',
+        )
+        self.scan_status_label.pack(side=tk.RIGHT)
+
         self.db_label = tk.Label(
             self.root, text='SQLite: …', bg=BG, fg='#A5D6A7',
             font=('Segoe UI', 9), anchor='w', justify='left',
         )
-        self.db_label.pack(fill=tk.X, padx=10, pady=(8, 2))
+        self.db_label.pack(fill=tk.X, padx=10, pady=(0, 2))
 
         top = tk.Frame(self.root, bg=BG)
         top.pack(fill=tk.X, padx=10, pady=4)
@@ -403,19 +514,22 @@ class RetrospectiveWindow:
             bar.pack_propagate(False)
             self.sensor_color_bars[sid] = bar
 
-        tk.Button(
+        # Кнопки — сразу справа от датчиков, не прижаты к правому краю
+        self.refresh_btn = tk.Button(
             top, text='Обновить', command=self.refresh, bg='#2196F3', fg='white',
             activebackground='#1976D2', activeforeground='white',
             font=('Segoe UI', 9, 'bold'), relief=tk.FLAT, padx=12,
-        ).pack(side=tk.RIGHT)
-        tk.Button(
+        )
+        self.refresh_btn.pack(side=tk.LEFT, padx=(28, 6))
+        self.export_btn = tk.Button(
             top, text='Экспорт CSV', command=self._export_csv_dialog,
             bg='#455A64', fg='white', activebackground='#607D8B',
             activeforeground='white', font=('Segoe UI', 9, 'bold'),
             relief=tk.FLAT, padx=10,
-        ).pack(side=tk.RIGHT, padx=(0, 6))
+        )
+        self.export_btn.pack(side=tk.LEFT)
 
-        # Полоса режимов: 4 чекбокса + фильтр по датам + сброс
+        # Полоса режимов: 3 чекбокса + фильтр по датам + сброс
         options = tk.Frame(self.root, bg=BG)
         options.pack(fill=tk.X, padx=10, pady=(0, 2))
 
@@ -425,8 +539,6 @@ class RetrospectiveWindow:
             master=self.root, value=bool(self._options_state['window']))
         self._highlight_var = tk.BooleanVar(
             master=self.root, value=bool(self._options_state['highlight']))
-        self._zones_var = tk.BooleanVar(
-            master=self.root, value=bool(self._options_state['zones']))
 
         self._option_check(options, 'order', 'По порядку записей',
                            self._order_var).pack(side=tk.LEFT, padx=(0, 6))
@@ -434,9 +546,7 @@ class RetrospectiveWindow:
             options, 'window', 'Фикс. шаг + прокрутка', self._window_var)
         window_check.pack(side=tk.LEFT, padx=(0, 6))
         self._option_check(options, 'highlight', 'Подсветка записи',
-                           self._highlight_var).pack(side=tk.LEFT, padx=(0, 6))
-        self._option_check(options, 'zones', 'Статистика зон',
-                           self._zones_var).pack(side=tk.LEFT, padx=(0, 12))
+                           self._highlight_var).pack(side=tk.LEFT, padx=(0, 12))
 
         tk.Label(options, text='Даты с', bg=BG, fg='#B0BEC5',
                  font=('Segoe UI', 8)).pack(side=tk.LEFT)
@@ -551,11 +661,46 @@ class RetrospectiveWindow:
         )
         self.summary_label.pack(fill=tk.X, padx=10, pady=(2, 8))
 
-        # Начальное состояние чекбоксов/панелей
+        # Журнал сканирования сетевой папки — отдельное сворачиваемое окно,
+        # чтобы не отнимать высоту у графика и сводки Retrospective.
+        self.scan_log_window = tk.Toplevel(self.root)
+        self.scan_log_window.withdraw()
+        self.scan_log_window.title('KUBATRON — Журнал сканирования')
+        try:
+            self.scan_log_window.geometry('760x240')
+            self.scan_log_window.configure(bg=BG)
+            self.scan_log_window.protocol(
+                'WM_DELETE_WINDOW', self._hide_scan_log)
+        except tk.TclError:
+            pass
+        self.scan_log_frame = tk.Frame(self.scan_log_window, bg=BG)
+        self.scan_log_frame.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+        self.scan_log_text = tk.Text(
+            self.scan_log_frame, height=5, bg=PANEL_BG, fg=FG,
+            insertbackground=FG, relief=tk.FLAT, font=('Consolas', 8),
+            state=tk.DISABLED, wrap=tk.NONE,
+        )
+        scan_log_scroll = ttk.Scrollbar(
+            self.scan_log_frame, orient=tk.VERTICAL,
+            command=self.scan_log_text.yview)
+        self.scan_log_text.configure(yscrollcommand=scan_log_scroll.set)
+        self.scan_log_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scan_log_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.scan_log_text.tag_configure('error', foreground='#EF9A9A')
+        self.scan_log_text.tag_configure('new', foreground='#A5D6A7')
+        self.scan_log_text.tag_configure('warn', foreground='#FFB74D')
+        self.scan_log_text.tag_configure('time', foreground='#78909C')
+
+        # Начальное состояние чекбоксов/панелей: статистика зон всегда видна
         window_check.configure(
             state=tk.NORMAL if self._order_var.get() else tk.DISABLED)
+        self._hist_visible = True
         self.paned.add(self.table_frame, stretch='always', minsize=420)
-        self._set_zones_visible(bool(self._zones_var.get()))
+        self.paned.add(self.hist_frame, stretch='never', minsize=240)
+        try:
+            self.root.after_idle(self._apply_pane_layout)
+        except tk.TclError:
+            pass
 
     def _apply_pane_layout(self) -> None:
         """Выставить перегородку таблица/гистограмма в пропорции 65/35."""
@@ -569,32 +714,16 @@ class RetrospectiveWindow:
         except tk.TclError:
             pass
 
-    def _set_zones_visible(self, visible: bool) -> None:
-        """Показать/скрыть правую панель статистики зон."""
-        self._hist_visible = bool(visible)
-        panes = tuple(str(p) for p in self.paned.panes())
-        hist_name = str(self.hist_frame)
-        if visible:
-            if hist_name not in panes:
-                self.paned.add(self.hist_frame, stretch='never', minsize=240)
-            try:
-                self.root.after_idle(self._apply_pane_layout)
-            except tk.TclError:
-                pass
-        elif hist_name in panes:
-            self.paned.forget(self.hist_frame)
-
     def _options(self) -> Dict[str, bool]:
-        """Текущее состояние 4 чекбоксов."""
+        """Текущее состояние чекбоксов."""
         return {
             'order': bool(self._order_var.get()),
             'window': bool(self._window_var.get()),
             'highlight': bool(self._highlight_var.get()),
-            'zones': bool(self._zones_var.get()),
         }
 
     def _on_option_changed(self) -> None:
-        """Обработчик 4 чекбоксов: шкала, прокрутка, подсветка, гистограмма."""
+        """Обработчик чекбоксов: шкала, прокрутка, подсветка."""
         order = bool(self._order_var.get())
         if not order:
             self._window_var.set(False)
@@ -607,7 +736,6 @@ class RetrospectiveWindow:
                 self._highlight.set_visible(False)
             if self._vline is not None:
                 self._vline.set_visible(False)
-        self._set_zones_visible(bool(self._zones_var.get()))
         save_retro_settings(self._options(), self.settings_path)
         self._redraw_chart()
 
@@ -638,6 +766,8 @@ class RetrospectiveWindow:
 
     def _auto_refresh(self) -> None:
         """Автообновление: при изменении БД перечитать список ВЭУ и график."""
+        if self._closed:
+            return
         try:
             stats = self.store.stats()
             if self._stats_key(stats) != self._last_stats_key:
@@ -646,6 +776,214 @@ class RetrospectiveWindow:
             pass
         finally:
             self._schedule_auto_refresh()
+
+    # ------------------------------------------------------------------
+    # Сканирование сетевой папки архивных записей (перенесено из Monitor)
+    # ------------------------------------------------------------------
+    def _enqueue_scan_event(self, kind: str, payload: Any) -> None:
+        self._scan_events.put((kind, payload))
+
+    def _schedule_scan_events(self) -> None:
+        if self._closed:
+            return
+        try:
+            self._scan_events_job = self.root.after(150, self._drain_scan_events)
+        except tk.TclError:
+            self._scan_events_job = None
+
+    def _drain_scan_events(self) -> None:
+        self._scan_events_job = None
+        if self._closed:
+            return
+        try:
+            while True:
+                kind, payload = self._scan_events.get_nowait()
+                if kind == 'log':
+                    text = str(payload)
+                    self._append_scan_log(text, self._scan_log_tag_for(text))
+                elif kind == 'scan_started':
+                    self._scanning = True
+                    self._update_scan_status()
+                elif kind == 'scan_finished':
+                    self._handle_scan_finished(payload)
+        except queue.Empty:
+            pass
+        except tk.TclError:
+            return
+        self._schedule_scan_events()
+
+    def _handle_scan_finished(self, result: Any) -> None:
+        self._scanning = False
+        if result is not None:
+            try:
+                self._append_scan_log(format_scan_summary(result))
+            except Exception:
+                pass
+            try:
+                self.refresh()
+            except Exception:
+                pass
+        self._update_scan_status()
+
+    def _append_scan_log(self, text: str, tag: Optional[str] = None) -> None:
+        if not hasattr(self, 'scan_log_text'):
+            return
+        try:
+            stamp = datetime.now().strftime('%H:%M:%S')
+            self.scan_log_text.configure(state=tk.NORMAL)
+            self.scan_log_text.insert(tk.END, f'[{stamp}] ', 'time')
+            self.scan_log_text.insert(tk.END, f'{text}\n', tag or ())
+            lines = int(self.scan_log_text.index('end-1c').split('.')[0])
+            if lines > 1000:
+                self.scan_log_text.delete('1.0', f'{lines - 1000}.0')
+            self.scan_log_text.see(tk.END)
+            self.scan_log_text.configure(state=tk.DISABLED)
+        except tk.TclError:
+            pass
+
+    @staticmethod
+    def _scan_log_tag_for(text: str) -> Optional[str]:
+        if text.startswith('✗') or 'Ошибка' in text or 'недоступна' in text:
+            return 'error'
+        if '⚠' in text:
+            return 'warn'
+        if text.startswith('+ '):
+            return 'new'
+        return None
+
+    def _toggle_scan_log(self) -> None:
+        self._scan_log_visible = not self._scan_log_visible
+        if self._scan_log_visible:
+            try:
+                self.scan_log_window.deiconify()
+                self.scan_log_window.lift()
+            except tk.TclError:
+                pass
+            if self.scan_log_btn is not None:
+                self.scan_log_btn.config(text='Скрыть журнал')
+        else:
+            self._hide_scan_log()
+
+    def _hide_scan_log(self) -> None:
+        self._scan_log_visible = False
+        try:
+            self.scan_log_window.withdraw()
+        except tk.TclError:
+            pass
+        if self.scan_log_btn is not None:
+            self.scan_log_btn.config(text='Журнал')
+
+    def _refresh_path_label(self) -> None:
+        if self.path_label is None:
+            return
+        path = self._scan_service.root_path
+        if path is None:
+            self.path_label.config(text='Путь не выбран', fg='#FFB74D')
+            tooltip = 'Папка архива сервера диагностики не выбрана'
+        else:
+            text = str(path)
+            shown = text if len(text) <= 72 else '…' + text[-71:]
+            self.path_label.config(text=shown, fg='#90CAF9')
+            tooltip = text
+        try:
+            if getattr(self.path_label, '_tooltip', None) is not None:
+                self.path_label._tooltip.text = tooltip
+        except Exception:
+            pass
+
+    def _choose_scan_path(self) -> None:
+        initial = str(Path.home())
+        root_path = self._scan_service.root_path
+        if root_path is not None and Path(root_path).exists():
+            initial = str(root_path)
+        try:
+            folder = filedialog.askdirectory(
+                title='Путь к архивным записям', initialdir=initial,
+                parent=self.root,
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._append_scan_log(f'✗ Диалог выбора папки: {exc}', 'error')
+            return
+        if not folder:
+            return
+        self.set_scan_root(folder)
+
+    def set_scan_root(self, folder: Any) -> None:
+        """Установить папку архива, сохранить в настройках и запустить скан."""
+        self._scan_service.set_root(folder)
+        self._refresh_path_label()
+        self._append_scan_log(f'Путь к архивным записям: {folder}')
+        self._scanning = True
+        self._update_scan_status()
+
+    def _check_scan_now(self) -> None:
+        if self._scan_service.root_path is None:
+            self._append_scan_log('Сначала выберите путь к архивным записям', 'warn')
+            return
+        self._append_scan_log('Проверка по запросу…')
+        self._scan_service.check_now()
+        self._scanning = True
+        self._update_scan_status()
+
+    def _update_scan_status(self) -> None:
+        if self.scan_status_label is None:
+            return
+        service = self._scan_service
+        if service.root_path is None:
+            text = 'Путь к архиву не выбран'
+            color = '#FFB74D'
+        elif self._scanning or service.busy:
+            text = 'Проверка…'
+            color = '#90CAF9'
+        elif service.last_check_at is not None:
+            last = service.last_check_at.strftime('%H:%M:%S')
+            if service.next_check_at is not None:
+                remaining = max(0, int(
+                    (service.next_check_at - datetime.now()).total_seconds()))
+                text = (f'Последняя проверка: {last} · следующая через '
+                        f'{remaining // 60:02d}:{remaining % 60:02d}')
+            else:
+                text = f'Последняя проверка: {last}'
+            color = '#A5D6A7'
+        else:
+            text = 'Ожидание проверки…'
+            color = '#B0BEC5'
+        try:
+            self.scan_status_label.config(text=text, fg=color)
+        except tk.TclError:
+            pass
+
+    def _schedule_scan_tick(self) -> None:
+        if self._closed:
+            return
+        try:
+            self._scan_tick_job = self.root.after(1000, self._scan_tick)
+        except tk.TclError:
+            self._scan_tick_job = None
+
+    def _scan_tick(self) -> None:
+        self._scan_tick_job = None
+        if self._closed:
+            return
+        self._update_scan_status()
+        self._schedule_scan_tick()
+
+    def close(self) -> None:
+        """Остановить фоновую службу сканирования и отменить таймеры окна."""
+        self._closed = True
+        try:
+            self._scan_service.stop()
+        except Exception:
+            pass
+        for job in (self._scan_events_job, self._scan_tick_job, self._blink_job):
+            if job is not None:
+                try:
+                    self.root.after_cancel(job)
+                except Exception:
+                    pass
+        self._scan_events_job = None
+        self._scan_tick_job = None
+        self._blink_job = None
 
     def refresh(self) -> None:
         """Перечитать статистику БД, список ВЭУ и выбранную ВЭУ."""
@@ -659,11 +997,11 @@ class RetrospectiveWindow:
         labels = [f"{item['wtg_id']} ({item['count']})" for item in items]
         self.wtg_combo['values'] = labels
 
-        previous = self._wtg or self._current_wtg()
+        previous = self._wtg or self._initial_wtg or self._current_wtg()
+        self._initial_wtg = None
         wtg_ids = [item['wtg_id'] for item in items]
-        if previous and previous in wtg_ids:
-            index = wtg_ids.index(previous)
-        else:
+        index = self._find_wtg_index(wtg_ids, previous) if previous else -1
+        if index < 0:
             index = 0
 
         if labels:
@@ -675,6 +1013,45 @@ class RetrospectiveWindow:
             self._wtg = None
             self._all_records = []
             self._refresh_records()
+
+    @staticmethod
+    def _find_wtg_index(wtg_ids: Sequence[str], target: Optional[str]) -> int:
+        """Найти ВЭУ в списке: точное совпадение или по номеру (WTG01 = WTG1)."""
+        text = str(target or '').strip()
+        if not text:
+            return -1
+        if text in wtg_ids:
+            return wtg_ids.index(text)
+        match = re.search(r'(\d+)', text)
+        if not match:
+            return -1
+        number = int(match.group(1))
+        for index, wtg_id in enumerate(wtg_ids):
+            item = re.search(r'(\d+)', str(wtg_id))
+            if item and int(item.group(1)) == number:
+                return index
+        return -1
+
+    def select_wtg(self, wtg_id: Optional[str]) -> bool:
+        """Выбрать ВЭУ в списке и загрузить её записи (переход из Monitor)."""
+        target = str(wtg_id or '').strip()
+        if not target:
+            return False
+        stats = self.store.stats()
+        items = stats.get('by_wtg', []) if stats.get('connected') else []
+        wtg_ids = [item['wtg_id'] for item in items]
+        index = self._find_wtg_index(wtg_ids, target)
+        if index < 0:
+            self._initial_wtg = target
+            self.refresh()
+            return False
+        labels = [f"{item['wtg_id']} ({item['count']})" for item in items]
+        self.wtg_combo['values'] = labels
+        self._wtg = None
+        self._initial_wtg = None
+        self.wtg_combo.current(index)
+        self._load_wtg(wtg_ids[index])
+        return True
 
     def _on_wtg_changed(self, event=None) -> None:
         wtg = self._current_wtg()
@@ -696,7 +1073,11 @@ class RetrospectiveWindow:
         self._refresh_records()
 
     def _refresh_records(self) -> None:
-        """Применить фильтр по датам и перестроить таблицу/график/сводку."""
+        """Применить фильтр по датам и перестроить таблицу/график/сводку.
+
+        Записи всегда упорядочиваются хронологически (год, месяц, день,
+        время) — независимо от порядка строк в БД и формата recorded_at.
+        """
         records = list(self._all_records)
         if self._filter_from is not None or self._filter_to is not None:
             filtered = []
@@ -711,6 +1092,7 @@ class RetrospectiveWindow:
                     continue
                 filtered.append(rec)
             records = filtered
+        records = sort_records_chronologically(records)
         self._records = records
         self._clear_highlight()
         self._fill_table()
@@ -740,6 +1122,8 @@ class RetrospectiveWindow:
         self._highlight = None
         self._vline = None
         self._gap_points = []
+        self._year_lines = []
+        self._year_labels = []
         a, b, c = zone_thresholds()
         thresholds = (a, b, c)
 
@@ -838,8 +1222,6 @@ class RetrospectiveWindow:
                 plotted = True
 
         if uniform:
-            step = max(1, len(self._records) // 8)
-            ax.xaxis.set_major_locator(MultipleLocator(step))
             records = self._records
 
             def _uniform_formatter(value, _pos):
@@ -855,11 +1237,15 @@ class RetrospectiveWindow:
             ax.xaxis.set_major_formatter(FuncFormatter(_uniform_formatter))
             ax.set_xlabel('Порядок записей (№ записи / дата)', fontsize=9)
         else:
-            ax.xaxis.set_major_locator(mdates.AutoDateLocator(maxticks=8))
+            # minticks=3: иначе диапазон в 4–5 лет не набирает 5 годовых
+            # тиков и AutoDateLocator падает в месячный интервал с warning
+            ax.xaxis.set_major_locator(
+                mdates.AutoDateLocator(minticks=3, maxticks=8))
             ax.xaxis.set_major_formatter(mdates.DateFormatter('%d.%m.%Y\n%H:%M'))
             ax.set_xlabel('Дата и время записи', fontsize=9)
 
         valid_dates = [dt for dt in dates if dt is not None]
+        self._draw_year_boundaries(uniform, dates, valid_dates)
         period = ''
         if valid_dates:
             period = (f', период {min(valid_dates):%d.%m.%Y} – '
@@ -876,6 +1262,80 @@ class RetrospectiveWindow:
         self.fig.tight_layout()
         self.canvas.draw_idle()
 
+    def _draw_year_boundaries(
+        self,
+        uniform: bool,
+        dates: Sequence[Optional[datetime]],
+        valid_dates: Sequence[datetime],
+    ) -> None:
+        """Полупрозрачный пунктир на границах годов с подписью года.
+
+        Годы определяются по данным автоматически (2022…2026 и т.д.).
+        В режиме дат линия стоит на 1 января (для первого года — на первой
+        дате данных), в равномерном режиме — на первой записи года.
+        """
+        self._year_lines = []
+        self._year_labels = []
+        self._year_xs = []
+        years = sorted({dt.year for dt in valid_dates})
+        if not years:
+            return
+        first_dt = min(valid_dates)
+        for index, year in enumerate(years):
+            if uniform:
+                idx = next(
+                    (i for i, dt in enumerate(dates)
+                     if dt is not None and dt.year == year), None)
+                if idx is None:
+                    continue
+                x = float(idx)
+            else:
+                boundary = datetime(year, 1, 1)
+                if boundary < first_dt:
+                    boundary = first_dt
+                x = mdates.date2num(boundary)
+            line = self.ax.axvline(
+                x, color=YEAR_LINE_COLOR, linestyle='--', linewidth=1.0,
+                alpha=YEAR_LINE_ALPHA, zorder=2,
+            )
+            self._year_lines.append(line)
+            self._year_xs.append(x)
+            first = index == 0
+            label = self.ax.annotate(
+                str(year), xy=(x, 0.97), xycoords=('data', 'axes fraction'),
+                xytext=(2 if first else 0, 0), textcoords='offset points',
+                ha='left' if first else 'center', va='top',
+                fontsize=8, fontweight='bold', color=YEAR_LINE_COLOR,
+                alpha=0.85, zorder=11,
+                bbox=dict(boxstyle='round,pad=0.15', facecolor='white',
+                          edgecolor='none', alpha=0.65),
+            )
+            self._year_labels.append(label)
+
+    def _update_year_visibility(self) -> None:
+        """Скрыть линии и подписи годов вне текущего окна оси X.
+
+        Без этого подпись года, оставшаяся за пределами xlim (режим
+        «Фикс. шаг + прокрутка»), учитывается в tight_layout и сжимает
+        график, оставляя пустое поле справа.
+        """
+        if not self._year_lines:
+            return
+        try:
+            x0, x1 = self.ax.get_xlim()
+        except Exception:
+            return
+        lo, hi = (x0, x1) if x0 <= x1 else (x1, x0)
+        eps = max(1e-9, abs(hi - lo)) * 1e-6
+        for x, line, label in zip(
+                self._year_xs, self._year_lines, self._year_labels):
+            visible = (lo - eps) <= x <= (hi + eps)
+            try:
+                line.set_visible(visible)
+                label.set_visible(visible)
+            except Exception:
+                pass
+
     def _apply_xlim(self) -> None:
         """Границы оси X: окно 30 записей или весь диапазон."""
         if not self._records:
@@ -887,6 +1347,7 @@ class RetrospectiveWindow:
             # растягивается до 1970 года.
             self.ax.relim(visible_only=True)
             self.ax.autoscale_view(scalex=True, scaley=False)
+            self._update_year_visibility()
             return
         if self._window_var.get():
             n = len(self._records)
@@ -896,6 +1357,30 @@ class RetrospectiveWindow:
                              self._scroll_start + WINDOW_SIZE)
         else:
             self.ax.set_xlim(-0.5, max(0.5, len(self._records) - 0.5))
+        self._update_uniform_ticks()
+        self._update_year_visibility()
+
+    def _update_uniform_ticks(self) -> None:
+        """Тики равномерной шкалы только внутри xlim (без краевых подписей).
+
+        Подпись тика ровно на правой границе окна вылезает за ось, и
+        ``tight_layout`` сжимает график, оставляя пустое поле справа.
+        """
+        if not self._order_var.get() or not self._records:
+            return
+        n = len(self._records)
+        step = max(1, n // 8)
+        try:
+            x0, x1 = self.ax.get_xlim()
+        except Exception:
+            return
+        lo, hi = sorted((float(x0), float(x1)))
+        margin = step * 0.35
+        ticks = [i for i in range(n)
+                 if i % step == 0 and (lo + margin) <= i <= (hi - margin)]
+        if not ticks:
+            ticks = [int(round((lo + hi) / 2.0))]
+        self.ax.set_xticks(ticks)
 
     # ------------------------------------------------------------------
     # Горизонтальная прокрутка
@@ -1197,7 +1682,10 @@ class RetrospectiveWindow:
             except (TypeError, ValueError):
                 return 1, str(rec.record_number)
         if col == 'recorded_at':
-            return 0, rec.recorded_at
+            dt = parse_recorded_at(rec.recorded_at)
+            if dt is not None:
+                return 0, dt
+            return 1, str(rec.recorded_at)
         if col == 'rpm':
             return 0, rec.rpm if rec.rpm is not None else -1.0
         if col == 'power':
@@ -1288,9 +1776,9 @@ class RetrospectiveWindow:
             ax.set_xticks([])
             ax.set_yticks([])
             ax.set_title('Статистика зон A/B/C/D', fontsize=9,
-                         fontweight='bold')
-            self.hist_fig.subplots_adjust(left=0.08, right=0.98,
-                                          top=0.9, bottom=0.12)
+                         fontweight='bold', pad=6)
+            self.hist_fig.subplots_adjust(left=0.10, right=0.98,
+                                          top=0.86, bottom=0.30)
             self.hist_canvas.draw_idle()
             return
 
@@ -1314,10 +1802,10 @@ class RetrospectiveWindow:
         ax.set_xticks(xs)
         ax.set_xticklabels([f'{sid:02d}' for sid in xs], fontsize=8)
         ax.set_ylabel('Доля записей, %', fontsize=8)
-        ax.set_xlabel('Датчик', fontsize=8)
+        ax.set_xlabel('Датчики', fontsize=8, labelpad=2)
         ax.set_ylim(0, 110)
         ax.set_title(f'Статистика зон A/B/C/D (записей: {total})',
-                     fontsize=9, fontweight='bold', pad=14)
+                     fontsize=9, fontweight='bold', pad=6)
         ax.grid(True, axis='y', alpha=0.25)
         ax.tick_params(axis='y', labelsize=7)
         for sid in xs:
@@ -1328,10 +1816,13 @@ class RetrospectiveWindow:
                     textcoords='offset points', ha='center', va='top',
                     fontsize=7, color='#9E9E9E', annotation_clip=False,
                 )
+        # Описание цветов — под словом «Датчики», вне области шкал,
+        # чтобы не перекрывать подписи столбцов и верхнюю границу.
         ax.legend(ncol=4, fontsize=7, loc='upper center', frameon=False,
-                  handlelength=1.0, columnspacing=0.8,
-                  bbox_to_anchor=(0.5, 1.0))
-        self.hist_fig.tight_layout(rect=(0, 0, 1, 0.97))
+                  handlelength=1.0, columnspacing=0.8, borderaxespad=0.0,
+                  bbox_to_anchor=(0.5, -0.24))
+        self.hist_fig.subplots_adjust(left=0.10, right=0.98,
+                                      top=0.86, bottom=0.30)
         self.hist_canvas.draw_idle()
 
     def _on_hist_motion(self, event) -> None:
@@ -1441,18 +1932,114 @@ class RetrospectiveWindow:
         self.summary_label.config(text='\n'.join(lines))
 
 
-def open_retrospective_window(db_path: Optional[str] = None,
-                              settings_path: Optional[Any] = None) -> None:
-    """Открыть окно Retrospective в отдельном Tk-цикле."""
-    root = tk.Tk()
-    RetrospectiveWindow(root, db_path=db_path, settings_path=settings_path)
+# Единственное окно Retrospective (singleton): повторный вызов поднимает его
+_retro_window: Optional[RetrospectiveWindow] = None
+_retro_root: Optional[tk.Misc] = None
+
+
+def _existing_retrospective() -> Optional[RetrospectiveWindow]:
+    """Вернуть живое окно Retrospective или None (и очистить ссылки)."""
+    global _retro_window, _retro_root
+    if _retro_window is None or _retro_root is None:
+        return None
     try:
-        root.mainloop()
-    finally:
+        if _retro_root.winfo_exists():
+            return _retro_window
+    except tk.TclError:
+        pass
+    _retro_window = None
+    _retro_root = None
+    return None
+
+
+def close_retrospective_window() -> None:
+    """Закрыть окно Retrospective, если оно открыто."""
+    global _retro_window, _retro_root
+    window = _existing_retrospective()
+    root = _retro_root
+    _retro_window = None
+    _retro_root = None
+    if window is not None:
+        try:
+            window.close()
+        except Exception:
+            pass
+    if window is not None and root is not None:
         try:
             root.destroy()
         except tk.TclError:
             pass
+
+
+def open_retrospective_window(db_path: Optional[str] = None,
+                              settings_path: Optional[Any] = None,
+                              master: Optional[tk.Misc] = None,
+                              wtg_id: Optional[str] = None
+                              ) -> Optional[RetrospectiveWindow]:
+    """Открыть единственное окно Retrospective (повторный вызов — поднять).
+
+    Если передан ``master`` (главное окно KUBATRON), создаётся ``Toplevel``
+    в его цикле событий. Без ``master`` — отдельный ``Tk`` с ``mainloop``.
+    ``wtg_id`` — ВЭУ, которую нужно выбрать (переход из окна Monitor).
+    """
+    global _retro_window, _retro_root
+    existing = _existing_retrospective()
+    if existing is not None:
+        if wtg_id:
+            try:
+                existing.select_wtg(wtg_id)
+            except Exception:
+                pass
+        try:
+            existing.root.deiconify()
+            existing.root.lift()
+            existing.root.focus_force()
+        except tk.TclError:
+            pass
+        return existing
+
+    standalone = master is None
+    root: tk.Misc = tk.Tk() if standalone else tk.Toplevel(master)
+    window = RetrospectiveWindow(
+        root, db_path=db_path, settings_path=settings_path,
+        initial_wtg=wtg_id)
+
+    def _on_close() -> None:
+        global _retro_window, _retro_root
+        _retro_window = None
+        _retro_root = None
+        try:
+            window.close()
+        except Exception:
+            pass
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass
+
+    try:
+        root.protocol('WM_DELETE_WINDOW', _on_close)
+    except tk.TclError:
+        pass
+    _retro_window = window
+    _retro_root = root
+
+    if standalone:
+        try:
+            root.mainloop()
+        finally:
+            try:
+                window.close()
+            except Exception:
+                pass
+            _retro_window = None
+            _retro_root = None
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+        return None
+    return window
 
 
 __all__ = [
@@ -1464,7 +2051,11 @@ __all__ = [
     'WINDOW_SIZE',
     'BLINK_MS',
     'OPTION_TOOLTIPS',
+    'YEAR_LINE_COLOR',
+    'YEAR_LINE_ALPHA',
     'parse_recorded_at',
+    'chronological_key',
+    'sort_records_chronologically',
     'slope_per_week',
     'markevery_for',
     'format_zone_tooltip',
@@ -1472,4 +2063,5 @@ __all__ = [
     'save_retro_settings',
     'RetrospectiveWindow',
     'open_retrospective_window',
+    'close_retrospective_window',
 ]

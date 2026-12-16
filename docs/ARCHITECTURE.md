@@ -10,7 +10,8 @@
 minimodul_4-7/
 ├── main.py                          # Главный модуль (CascadeSpectrumViewer)
 ├── progress_window.py               # Окно прогресса разбора (ParseProgressWindow)
-├── retrospective_window.py          # M6: окно Retrospective (Tk + matplotlib)
+├── retrospective_window.py          # M6: окно Retrospective (Tk + matplotlib) + сканирование сетевой папки
+├── monitor_window.py                # KUBATRON – Monitor: окно мониторинга 57 ВЭУ по БД (Tk)
 ├── CascadeSpectrumTest.bat          # BAT-файл запуска
 ├── requirements.txt                 # Зависимости
 ├── README.md                        # Главное описание
@@ -20,8 +21,9 @@ minimodul_4-7/
 │   ├── parsers/                     # M0: ArchiveReader, ChannelData, HeaderParser
 │   ├── quality/                     # M1, M4: проверки, гейты, зоны, режим работы
 │   ├── analysis/                    # M2–M5: FrequencyModel, resolvability, спектр, огибающая/кепстр/ШИМ
-│   └── store/                       # M6: SQLite-хранилище (store.py, scales.py, ingest.py)
-├── config/                          # kubatron_frequencies.json, quality_gates.json
+│   ├── store/                       # M6: SQLite-хранилище (store.py, scales.py, ingest.py)
+│   └── monitor/                     # Monitor: config.py, scanner.py, ranking.py, service.py
+├── config/                          # kubatron_frequencies.json, quality_gates.json, monitor.json
 ├── analysis/                        # Диагностика (v1.11.0), только numpy
 │   ├── __init__.py                  # Реэкспорт публичных функций
 │   ├── methods.py                   # Огибающая, кепстр, полосовые СКЗ, статистика
@@ -34,7 +36,7 @@ minimodul_4-7/
 ├── utils/
 │   ├── __init__.py
 │   └── conversions.py              # Преобразование единиц
-├── tests/                           # pytest: 317 тестов, backend Agg
+├── tests/                           # pytest: 412 тестов, backend Agg
 │   ├── conftest.py                  # Фикстуры: синтетические .rd2/ZIP, viewer
 │   ├── test_parser.py
 │   ├── test_analyzer.py
@@ -47,7 +49,8 @@ minimodul_4-7/
 │   ├── test_operating_mode.py       # M4: режимы записи
 │   ├── test_m5_methods.py           # M5: огибающая, кепстр, ШИМ
 │   ├── test_store.py                # M6: SQLite-хранилище, шкала зон, импорт архивов
-│   ├── test_retrospective.py        # M6: окно Retrospective (чекбоксы, подсветка, гистограмма зон)
+│   ├── test_retrospective.py        # M6: окно Retrospective (чекбоксы, подсветка, гистограмма зон, панель сканирования)
+│   ├── test_monitor.py              # Monitor: сканер, рейтинг 57 ВЭУ по общему состоянию, служба, окно, настройка пути
 │   ├── test_version_consistency.py  # версия и статус совпадают во всех документах
 │   └── test_ui_smoke.py             # UI: каналы, панель, прогресс-окно, заключение, огибающая, кепстр, ШИМ
 ├── docs/
@@ -62,6 +65,7 @@ minimodul_4-7/
 │   ├── KUBATRON_GUIDE.md            # Инженерная справка: частоты и формулы
 │   ├── KUBATRON_DATA_FINDINGS.md    # Измеренные факты SMP12C
 │   ├── KUBATRON_ANALYSIS_PROMPT.md  # Инженерный промт анализа
+│   ├── KUBATRON_MONITOR.md          # KUBATRON – Monitor: папки, планировщик, рейтинг, UI
 │   ├── ARCHITECTURE.md              # Этот файл
 │   └── releases/v1.11/              # Эталонные скриншоты UI (18 кадров) + описание
 ├── tools/
@@ -97,13 +101,14 @@ minimodul_4-7/
 | `_draw_lines()` | Отрисовка спектров и маркеров |
 | `_setup_axes()` | Настройка осей и легенды |
 | `_add_buttons()` | Создание кнопок датчиков, Bands, Peaks, Y/dB/Hz/Огиб. |
-| `_add_right_panel()` | Каналы, список архивов, индикатор ISO, заключение |
+| `_add_right_panel()` | Верхняя строка из 3 равных кнопок («Выбрать архивы» / «Retrospective» / «Monitor»), каналы, список архивов, индикатор ISO, заключение |
+| `_show_monitor(event)` | Открыть окно Monitor (`monitor_window.open_monitor_window`) |
 | `_show_progress(total)` / `_hide_progress()` | Окно прогресса `ParseProgressWindow` (`progress_window.py`): полоса, счётчик, «Отмена», журнал |
 | `_emit_progress()` / `_drain_progress_events()` | События воркера через `queue.Queue` → журнал/счётчик в главном потоке |
 | `_set_mode(target)` | Переключение 2D ⇄ 3D (2D требует ровно 1 запись) |
 | `_update_mode_btn()` | Подсветка активной из двух кнопок режима |
-| `_update_checkboxes()` | Список архивов: окно 14 строк, 8 зон, номер, мм/с |
-| `_layout_archive_rows(window)` | Геометрия строк и колонок списка |
+| `_update_checkboxes()` | Список архивов: окно 14 строк, крупные чекбоксы (`CHECKBOX_MARKER_SIZE = 42`), 8 зон, номер, мм/с |
+| `_layout_archive_rows(window)` | Геометрия строк и колонок списка (маркер, подпись, зоны, номер, мм/с) |
 | `_update_scrollbar(total, visible)` | Скролл-лента и ползунок списка |
 | `_refresh_row_highlights()` | Подсветка выбранных строк |
 | `_on_archive_hover(event)` | Подсветка строки под курсором |
@@ -124,6 +129,37 @@ minimodul_4-7/
 | `_hf_ratio(label)` / `_draw_hf_badge()` | HF/ref 5–10 кГц и плашка `BEARING_HF` в обычном 2D |
 | `_assumed_bearing_sensors()` | Датчики с допущением HSS (`assumed_sensors`) |
 | `_frequency_model()` | Ленивое создание модели частот M2 |
+
+### 1a. KUBATRON – Monitor (`monitor_window.py`, `kubatron/monitor/`, `config/monitor.json`)
+
+Оперативный мониторинг 57 ВЭУ для дежурного персонала 24/7. Окно Monitor
+читает **только БД**; выбор сетевой папки и фоновый парсинг — в окне
+Retrospective (v1.17.0). Подробное описание — `docs/KUBATRON_MONITOR.md`.
+
+```
+RetrospectiveWindow (панель «Путь к архивным записям»)
+  → MonitorService (daemon-поток, каждые 30 мин / «Проверить сейчас»)
+      → scan_and_import(root, store, start_date=startup_date)
+          → collect_candidates(): os.walk + onerror, 4 подкаталога, фильтр дат,
+            метаданные из имени/пути, группировка .rd2
+          → сверка с SQLite: (WTG, № записи, дата) и source_path
+          → MultiSensorRD2Parser / ArchiveReader + adapt_archive_result
+          → import_parsed_archive(): виброскорость 10–1000 Гц, зоны A/B/C/D
+      → события log / scan_started / scan_finished → queue.Queue
+      → RetrospectiveWindow: root.after(150, _drain_scan_events) → refresh()
+  → MonitorWindow (только БД): build_ranking(store) → canvas-дашборд 57 строк
+      (шкалы общего вибросостояния, пороги 2.3/4.5/7.8, Δ/тренд, «Записей»,
+        бейджи NEW / ⚠ NEW), нижняя панель 8 датчиков (среднее мм/с, зона, %)
+```
+
+| Компонент | Назначение |
+|-----------|------------|
+| `config/monitor.json` | интервал 30 минут, 4 подкаталога, WARNING-папки, расширения, 57 ВЭУ, шкала 0…10 мм/с, `delta_epsilon` |
+| `kubatron/monitor/scanner.py` | `collect_candidates`, `extract_metadata`, `scan_and_import`, `ScanResult` |
+| `kubatron/monitor/ranking.py` | `build_ranking` (средние по всем записям ВЭУ, `overall_velocity`, `shares` %, тренд по половинам, `is_new`/`is_warning`), `TurbineRank`, `gradient_color`, `format_trend` |
+| `kubatron/monitor/service.py` | `MonitorService`, `load_monitor_path`/`save_monitor_path` (`monitor_path` в `~/.kubatron_settings.json`); используется Retrospective |
+| `monitor_window.py` | `MonitorWindow` (только БД, автообновление раз в 2 с), `open_monitor_window`, `close_monitor_window` |
+| `retrospective_window.py` | панель сканирования: «Путь к архивным записям», «Проверить сейчас», статус, окно журнала, `MonitorService`, `close()` |
 
 ### 2. analysis/ — диагностика (исторический слой v1.8.0, ещё используется UI)
 
@@ -301,6 +337,12 @@ layout = dict(left=0.08, right=0.71, top=0.872, bottom=0.11)
 # Список архивов
 ARCHIVE_ROWS = 14           # Видимых строк в окне списка
 ARCHIVE_LIMIT = 60          # Максимум архивов за один разбор (0 — без лимита)
+CHECKBOX_MARKER_SIZE = 42   # Площадь маркера чекбокса, pt^2 (~x2 по стороне)
+
+# Monitor (config/monitor.json)
+poll_interval_minutes = 30  # Интервал фоновой проверки папки архива
+turbine_count = 57          # ВЭУ в рейтинге (WTG01…WTG57)
+scale_max_mm_s = 10.0       # Верх шкалы виброскорости
 
 # Линии
 linewidth = 1.2             # Толщина линий спектра
@@ -317,5 +359,38 @@ zlabel_pad = 15
 
 ---
 
-**Версия документа:** 1.2  
-**Дата:** 2026-12-10
+## ⚡ Производительность разбора и импорта
+
+- **Быстрый путь парсинга** — `kubatron/parsers/channel_data.py:
+  parse_numeric_rows()`: числовые строки канала разбираются `np.loadtxt`
+  (`usecols=(0,1,2)`, `dtype=float`); при любой нестандартной строке
+  (`nan`/`inf`, пустое поле, другое число столбцов, переполнение int64) —
+  откат на прежний построчный цикл, счётчики `dropped_rows`/`invalid_rows`
+  сохраняются. Общий helper используют `parse_channel_text`, `RD2Parser`,
+  `RD2ParserFromContent`.
+- **Потоки на каналы** — `ArchiveReader._read_zip_handle` и
+  `MultiSensorRD2Parser._parse_zip`: при `PARALLEL_MIN_CHANNELS = 4`
+  каналах (и `os.cpu_count() > 1`) — `ThreadPoolExecutor` до
+  `MAX_PARSE_WORKERS = 4` потоков; каждый воркер открывает свой `ZipFile`,
+  результаты применяются в порядке исходного списка (каналы, ошибки,
+  метаданные).
+- **Потоки на FFT** — `kubatron/store/ingest.py: extract_levels()`: расчёт
+  виброскорости по датчикам 01–08 в пуле до 4 потоков при ≥ 100 000
+  отсчётов (`_PARALLEL_MIN_SAMPLES`); `get_sensor_data()` вызывается в
+  главном потоке, порядок `SensorLevel` — 01…08.
+- **Пакетная запись в БД** — `Store.ensure_schema(conn)` (схема применяется
+  один раз на Store), `Store.upsert_record(..., conn=None)`,
+  `import_parsed_archive(..., conn=None)`; `main._parse_worker` и
+  `scan_and_import` используют одно соединение на пакет/скан.
+- **Один sha256 на файл** — `main._parse_worker` и
+  `kubatron/monitor/scanner.py` (`hash_cache`, `hash_used`) считают
+  `file_sha256` однократно; хэш передаётся только первой записи файла
+  (RWD-контейнер), последующим — пустой (нормализуется в `None`).
+- Замер на `D:\RAW_DATA` (6 CPU): плоский ZIP 7.7 МБ — 1.40 → 0.84 с
+  (1.7×), RWD 38.7 МБ (5 записей) — 12.15 → 3.81 с (3.2×),
+  `extract_levels` — 53 → 21 мс (2.6×), `scan_and_import` RWD — 4.33 с.
+
+---
+
+**Версия документа:** 1.5  
+**Дата:** 2026-12-16

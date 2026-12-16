@@ -8,7 +8,7 @@
 ## 1. Обзор проекта
 
 - **Название:** KUBATRON (Cascade Spectrum Viewer); историческое имя репозитория — minimodul_4-7
-- **Текущая версия:** **v1.14.0** — 2D/3D режимы, фоновый парсинг с окном прогресса `ParseProgressWindow` (полоса, «Отмена», журнал), кэш спектров, ядро анализа M0–M5, M6 (локальная БД SQLite и окно Retrospective с 4 чекбоксами, гистограммой зон, фильтром дат и экспортом CSV), огибающая/кепстр/ШИМ в UI, полный комплект документов разработки, pytest
+- **Текущая версия:** **v1.17.0** — 2D/3D режимы, фоновый парсинг с компактным центрируемым окном прогресса `ParseProgressWindow` (полоса, «Отмена», журнал), кэш спектров, ядро анализа M0–M5, M6 (локальная БД SQLite и окно Retrospective с 3 чекбоксами, всегда включённой гистограммой зон, хронологической сортировкой, границами годов, фильтром дат и экспортом CSV; выбор и фоновый парсинг сетевой папки архивных записей — «Путь к архивным записям», «Проверить сейчас», статус, журнал), KUBATRON – Monitor (оперативный мониторинг 57 ВЭУ 24/7 только по БД: рейтинг по общему вибросостоянию ВЭУ — средние замеров по датчикам 01–08 за все записи, градиентные шкалы, пороги A/B/C/D, Δ/тренд, бейджи NEW/⚠ NEW, нижняя панель 8 датчиков со средними мм/с и долей % и переходом в Retrospective), три равные кнопки верхней строки и крупные чекбоксы списка архивов, огибающая/кепстр/ШИМ в UI, полный комплект документов разработки, pytest
 - **Единый источник версии:** `kubatron/__init__.py: __version__`; `main.APP_VERSION` берёт значение оттуда. Ни в одном другом файле версия не задаётся вручную.
 - **Единый источник статуса:** `docs/STATUS.md` (таблица M0–M10, что готово и что осталось). При расхождении с любым другим документом прав `docs/STATUS.md`.
 - **Назначение:** визуализация спектров вибрации ветроэнергетических установок (ВЭУ). Пользователь выбирает ZIP-архивы записей, затем либо 1 запись для 2D-графика, либо 4–7 записей для 3D-каскада, с зонированием по ISO 10816-21:2015 / ГОСТ 10816-21:2021.
@@ -28,14 +28,16 @@ minimodul_4-7/                    # историческое имя папки; 
 ├── main.py                       # Главный модуль — класс CascadeSpectrumViewer (UI + визуализация)
 ├── progress_window.py            # Окно прогресса разбора архивов (ParseProgressWindow, tk.Toplevel)
 ├── retrospective_window.py       # M6: окно Retrospective (Tk + matplotlib) по БД SQLite
+├── monitor_window.py             # KUBATRON – Monitor: окно мониторинга 57 ВЭУ (Tk, тёмная тема)
 ├── kubatron/                     # ядро анализа M0–M6 (без UI, только numpy/stdlib)
 │   ├── __init__.py               # __version__ — ЕДИНЫЙ источник версии продукта
 │   ├── parsers/                  # M0: ArchiveReader, ChannelData, HeaderParserMixin
 │   ├── quality/                  # M1/M4: проверки, гейты, зоны NOT_COMPUTED, режим работы
 │   ├── analysis/                 # M2/M3/M5: FrequencyModel, resolvability,
 │   │                             #   analysis_stat_spectrum, envelope, cepstrum, pwm
-│   └── store/                    # M6: SQLite-хранилище (store.py, scales.py, ingest.py)
-├── config/                       # kubatron_frequencies.json, quality_gates.json
+│   ├── store/                    # M6: SQLite-хранилище (store.py, scales.py, ingest.py)
+│   └── monitor/                  # Monitor: config.py, scanner.py, ranking.py, service.py
+├── config/                       # kubatron_frequencies.json, quality_gates.json, monitor.json
 ├── analysis/                     # диагностика: methods, diagnosis, sensor_map, report (только numpy)
 │   └── sensor_map.py             # карта «датчик SG3.X -> частоты», семейства, BPFO/BPFI HSS
 ├── parsers/
@@ -57,6 +59,8 @@ minimodul_4-7/                    # историческое имя папки; 
 │   ├── test_m5_methods.py        # M5: огибающая, кепстр, наблюдаемость ШИМ
 │   ├── test_operating_mode.py    # M4: режимы TEST/WORKING/STANDSTILL/UNKNOWN
 │   ├── test_store.py             # M6: зоны/шкала, SQLite-хранилище, импорт архивов
+│   ├── test_retrospective.py     # M6: окно Retrospective (выбор ВЭУ, шкалы, гистограмма, singleton)
+│   ├── test_monitor.py           # Monitor: сканер, рейтинг по общему состоянию, служба, окно, настройка пути
 │   ├── test_version_consistency.py # версия и число тестов во всех документах совпадают
 │   └── test_ui_smoke.py          # UI, режимы, чек-боксы, огибающая, кепстр, ШИМ, кэш, фоновый парсинг
 ├── docs/
@@ -65,6 +69,7 @@ minimodul_4-7/                    # историческое имя папки; 
 │   ├── ALGORITHMS.md             # FFT, RMS, поиск пиков, каскад, анимация, парсинг
 │   ├── DIAGNOSTICS.md            # Каталог сигнатур, пороги, ограничения каналов
 │   ├── KUBATRON_CORE.md          # Конспект M0–M5 + план M6–M10
+│   ├── KUBATRON_MONITOR.md       # KUBATRON – Monitor: структура папок, планировщик, рейтинг, UI
 │   ├── ARCHITECTURE.md           # Актуальная структура и поток данных
 │   └── releases/
 │       ├── v1.10/
@@ -81,8 +86,8 @@ minimodul_4-7/                    # историческое имя папки; 
 ├── requirements.txt              # numpy>=1.24.0, matplotlib>=3.7.0
 ├── requirements-dev.txt          # + pytest>=7.0
 ├── pytest.ini                    # testpaths = tests
-├── README.md                     # Полное описание v1.14.0
-├── CHANGELOG.md                  # История версий v1.0 → … → v1.14.0
+├── README.md                     # Полное описание v1.17.0
+├── CHANGELOG.md                  # История версий v1.0 → … → v1.17.0
 ├── KODA.md                       # Этот файл — инструкционный контекст («идеальный промт»)
 ├── AGENTS.md                     # Короткая точка входа для сторонних агентов
 └── .gitignore                    # __pycache__, *.pyc, снимки, выгрузки заключений, SGRE/
@@ -129,13 +134,14 @@ pip install -r requirements-dev.txt
 python -m pytest -q --no-header -p no:cacheprovider
 ```
 
-Полный набор — 317 тестов, GUI не требуется (`Agg`; тесты окна Retrospective
-и прогресс-окна создают Tk-корни и пропускаются, если Tk недоступен):
+Полный набор — 412 теста, GUI не требуется (`Agg`; тесты окон Retrospective,
+Monitor и прогресс-окна создают Tk-корни и пропускаются, если Tk недоступен):
 - `tests/test_parser.py` — `RD2Parser`, `RD2ParserFromContent`, `MultiSensorRD2Parser` (ZIP, одиночный `.rd2`, неполный архив, ошибки);
 - `tests/test_analyzer.py` — FFT, RMS, зоны ISO, поиск пиков, единицы;
 - `tests/test_methods.py` — огибающая, кепстр, полосовые СКЗ, пик-фактор, эксцесс;
 - `tests/test_diagnosis.py` — частоты узлов, сигнатуры, прогноз, отчёт;
-- `tests/test_ui_smoke.py` — UI, режимы, Bands, `CheckButtons`, огибающая, кэш, фоновый парсинг, окно прогресса и журнал, отсутствующий датчик.
+- `tests/test_ui_smoke.py` — UI, режимы, три равные кнопки, крупные чекбоксы, Bands, `CheckButtons`, огибающая, кэш, фоновый парсинг, окно прогресса и журнал, отсутствующий датчик;
+- `tests/test_monitor.py` — Monitor: конфиг, сканер папки, импорт, рейтинг 57 ВЭУ по общему вибросостоянию (средние по всем записям, доли %, тренд по половинам), служба, окно (только БД) и singleton.
 
 Ядро M0–M5:
 - `tests/test_kubatron_parser.py` — M0: шапка, каналы, архивы;
@@ -145,7 +151,7 @@ python -m pytest -q --no-header -p no:cacheprovider
 - `tests/test_operating_mode.py` — M4: режимы записи и гейт `MODE_UNKNOWN`;
 - `tests/test_m5_methods.py` — M5: огибающая, кепстр, наблюдаемость ШИМ;
 - `tests/test_store.py` — M6: зоны и кусочно-линейная шкала, SQLite-хранилище, импорт архивов, RWD-контейнеры;
-- `tests/test_retrospective.py` — M6: окно Retrospective (выбор ВЭУ при двух Tk-корнях, цвета датчиков под чекбоксами, 4 чекбокса: равномерная шкала, окно 30 записей + скроллбар, подсветка/мигание, гистограмма зон; фильтр дат, CSV, настройки, `NOT_COMPUTED`).
+- `tests/test_retrospective.py` — M6: окно Retrospective (выбор ВЭУ при двух Tk-корнях, цвета датчиков под чекбоксами, 3 чекбокса: равномерная шкала, окно 30 записей + скроллбар, подсветка/мигание; всегда включённая гистограмма зон с легендой под «Датчиками» и тултипом «N из M записей в БД»; хронологическая сортировка записей при смешанных форматах дат; границы годов 2022…2026; кнопки у датчиков; singleton окна; фильтр дат, CSV, настройки, `NOT_COMPUTED`; панель сканирования сетевой папки: путь, «Проверить сейчас», статус, окно журнала, завершение скана).
 
 ---
 
@@ -169,12 +175,14 @@ python -m pytest -q --no-header -p no:cacheprovider
 | `analysis_mode` | `'2D'` (1 запись) или `'3D'` (4–7 записей) |
 | `empty_text` | Ссылка на `fig.text` с инструкцией — удаляется при построении |
 | `mode_2d_btn` / `mode_3d_btn` | Две кнопки режима 50/50: «2D анализ (N/1)» / «3D анализ (N/7)» |
+| `select_btn` / `retrospective_btn` / `monitor_btn` | Три равные кнопки верхней строки панели: «Выбрать архивы» / «Retrospective» / «Monitor» |
 | `record_times` | `{label: 'ЧЧ:ММ:СС'}` — время записи для легенды и оси Y |
 | `spectrum_cache` | `{(label, sensor_id, filter): [(freq, amp), ...]}` — кэш FFT |
 | `_parse_timer` / `_parse_done` / `_parse_finished` | Состояние фонового парсинга архивов |
 | `_parse_cancel` | Флаг отмены разбора (кнопка «Отмена» в окне прогресса) |
 | `sensor_zone_strips` | `{sid: Rectangle}` — полосы зон под кнопками датчиков (2D) |
 | `_progress_window` / `_progress_total` / `_progress_done` | Окно `ParseProgressWindow` и счётчики прогресса |
+| `_tools_visible` / `_hidden_tool_buttons` / `_hotkey_bound` | Скрытые инструменты: флаг видимости, кнопки (`env_btn`, `cep_btn`, `conclusion_btn`), признак Tk-привязки Ctrl+Alt+Shift+Home |
 | `_progress_queue` / `_progress_log` | Очередь событий воркера (`queue.Queue`) и накопленный журнал разбора |
 | `scroll_ax` / `scroll_thumb` / `_scroll_drag` | Скролл-лента списка архивов и состояние перетаскивания |
 | `_row_ys` / `_row_step` | `{label: y}` и шаг строк — геометрия окна списка |
@@ -206,7 +214,11 @@ python -m pytest -q --no-header -p no:cacheprovider
 | `_remove_empty_text()` | Удаление инструкции «Нет данных…» с figure |
 | `_make_button(rect, ...)` | Кнопка с закруглёнными углами (`FancyBboxPatch`) и hover-цветом |
 | `_add_buttons()` | Кнопки Sensor 1–8 и Bands Low/Med/High (компактные) |
-| `_add_right_panel()` | Правая панель: «Выбрать архивы», режимы, «Очистить список», «Архивов:», «Обработать», «?» |
+| `_add_right_panel()` | Правая панель: верхняя строка из 3 равных кнопок («Выбрать архивы» / «Retrospective» / «Monitor»), режимы, «Очистить список», «Архивов:», «Обработать», «?» |
+| `_show_monitor(event)` | Открыть окно `MonitorWindow` (`open_monitor_window(master=self._progress_master())`) |
+| `_setup_hidden_tools()` / `_set_tools_visible(visible)` | Скрыть/показать «Огиб.», «Кепстр», «Заключение и прогноз»; по умолчанию скрыты |
+| `_is_hidden_tools_hotkey(key)` / `_on_hidden_tools_hotkey(event)` / `_on_key_press(event)` | Ctrl+Alt+Shift+Home: Tk `bind_all` на виджете окна + резерв `key_press_event` (порядок модификаторов любой) |
+| `_toggle_hidden_tools()` | Переключить видимость скрытых инструментов (показать ⇄ скрыть) |
 | `_select_archives(event)` | Диалог выбора ZIP → запуск фонового парсинга |
 | `_start_parsing(paths)` | Блокировка UI, показ окна прогресса, старт потока, запуск опроса |
 | `_parse_worker(paths)` | Поток: разбор архивов без обращения к UI (проверяет `_parse_cancel`, пишет события в `_progress_queue`) |
@@ -229,8 +241,8 @@ python -m pytest -q --no-header -p no:cacheprovider
 | `_archive_row_label(arch)` | Метка строки: дата, время, WTG, режим (номер — отдельной колонкой) |
 | `_archives_header_text(total)` | «Архивов: N» или «Архивы [limit: M]: N» при `ARCHIVE_LIMIT` |
 | `_apply_archive_limit(paths)` | Обрезка выбора до `ARCHIVE_LIMIT` (60) файлов за разбор |
-| `_layout_archive_rows(window)` | Строки: метка, 8 букв зон, `#номер`, `мм/с`; шаг `1/ARCHIVE_ROWS` |
-| `_update_checkboxes()` | Перестройка списка `CheckButtons` (лимит 1 или 7) |
+| `_layout_archive_rows(window)` | Строки: крупный маркер (x=0.018), метка (x=0.045), 8 букв зон (x=0.60 + шаг 0.022), `#номер` (x=0.785), `мм/с` (x=0.998); шаг `1/ARCHIVE_ROWS` |
+| `_update_checkboxes()` | Перестройка списка `CheckButtons` (лимит 1 или 7); маркер `CHECKBOX_MARKER_SIZE = 42` pt² (×2 по стороне), рамка 1.5, галочка 2.0, шрифт 6 |
 | `_on_checkbox_change(label)` | Выбор записей, ограничение по режиму (1 / 4–7), обновление подсветки |
 | `_update_process_btn()` | Прогресс в % на кнопке «Обработать» с учётом режима |
 | `_update_mode_btn()` | Подсветка активной из двух кнопок режима и счётчик `N/1`, `N/7` |
@@ -284,6 +296,21 @@ python -m pytest -q --no-header -p no:cacheprovider
 `parsers/rd2_parser.py` (старый парсер приложения) переведён на общий
 `HeaderParserMixin`; класс `VibrationAnalyzer` оставлен как есть — его
 использует UI.
+
+Производительность разбора (шаги 1–2):
+- `kubatron/parsers/channel_data.py: parse_numeric_rows()` — быстрый путь
+  `np.loadtxt` (0–2 столбцы, `float`) с откатом на прежний построчный цикл
+  при любой нестандартной строке; `PARALLEL_MIN_CHANNELS = 4`,
+  `MAX_PARSE_WORKERS = 4`.
+- `ArchiveReader._read_zip_handle` и `MultiSensorRD2Parser._parse_zip` —
+  `ThreadPoolExecutor` при ≥ 4 каналах, каждый воркер открывает свой
+  `ZipFile`, результаты применяются в исходном порядке.
+- `kubatron/store/ingest.py: extract_levels()` — потоки на FFT при ≥ 100 000
+  отсчётов (до 4), порядок датчиков 01…08.
+- `Store.ensure_schema(conn)`, `upsert_record(..., conn=None)`,
+  `import_parsed_archive(..., conn=None)` — один `Store` и одно соединение
+  на пакет/скан; `file_sha256` считается один раз на физический файл
+  (`hash_cache`/`hash_used`), повторным записям RWD хэш не передаётся.
 
 ### parsers/rd2_parser.py
 | Класс | Назначение |
@@ -341,31 +368,71 @@ python -m pytest -q --no-header -p no:cacheprovider
 ### retrospective_window.py — окно Retrospective (M6)
 
 Tk + matplotlib (`TkAgg`), открывается кнопкой «Retrospective» главного окна
-в отдельном `Tk`-цикле (`open_retrospective_window`). Все `StringVar` /
-`BooleanVar` создаются с `master=root` окна Retrospective.
+как `Toplevel` в его цикле событий (`open_retrospective_window(master=...)`).
+Окно единственное: singleton `_retro_window`/`_retro_root`, повторный вызов
+поднимает существующее (`close_retrospective_window()` закрывает). Все
+`StringVar` / `BooleanVar` создаются с `master=root` окна Retrospective.
+Записи всегда упорядочены хронологически: `sort_records_chronologically()` /
+`chronological_key()` (год, месяц, день, время; ISO и `ДД.ММ.ГГГГ`).
 
 | Элемент | Назначение |
 |---------|------------|
 | `_order_var` — «По порядку записей» | равномерная шкала X = 0…N−1, тики `№43865 / 05.11 08:27` (`FuncFormatter`, `MultipleLocator`) |
 | `_window_var` — «Фикс. шаг + прокрутка» | окно 30 записей (`WINDOW_SIZE`), `ttk.Scrollbar` под графиком, колесо мыши по X; активен только при `_order_var` |
 | `_highlight_var` — «Подсветка записи» | маркеры `_highlight` по включённым датчикам + вертикальная линия `_vline`, мигание `BLINK_MS = 400` мс |
-| `_zones_var` — «Статистика зон» | `tk.PanedWindow(HORIZONTAL)`: таблица 65 % / гистограмма 35 % (`hist_fig`, `hist_ax`) |
-| `_redraw_chart()` | линии с `nan`-разрывами при `NOT_COMPUTED`, серые `×` на 0, `markevery` при 500+ записях, ось Y `>7.8 (D)`, заголовок с периодом |
-| `_apply_xlim()` | окно 30 записей или автошкала; `relim` + `autoscale_view(scalex=True)` в режиме дат (регрессия 1970 года) |
+| `_draw_year_boundaries()` | полупрозрачный пунктир (`YEAR_LINE_COLOR`, `alpha=0.45`) с подписями годов на 1 января (в равномерном режиме — на первой записи года) |
+| `refresh_btn` / `export_btn` | кнопки «Обновить» и «Экспорт CSV» в строке датчиков сразу после чекбоксов 01–08 |
+| `_redraw_chart()` | линии с `nan`-разрывами при `NOT_COMPUTED`, серые `×` на 0, `markevery` при 500+ записях, ось Y `>7.8 (D)`, заголовок с периодом, `AutoDateLocator(minticks=3, maxticks=8)` |
+| `_apply_xlim()` | окно 30 записей или автошкала; `relim` + `autoscale_view(scalex=True)` в режиме дат (регрессия 1970 года); затем `_update_uniform_ticks()` и `_update_year_visibility()` — тики и подписи годов только внутри xlim (иначе `tight_layout` сжимает график в режиме окна) |
 | `_on_tree_select` / `_on_chart_click` | строка таблицы ⇄ график; двойной клик — сброс (`_reset_view`) |
-| `_compute_zone_stats()` / `_draw_zone_histogram()` | счётчики A/B/C/D/NOT_COMPUTED по 01–08 от общего числа записей; подписи количеств, «н/д N» серым, tooltip |
+| `_compute_zone_stats()` / `_draw_zone_histogram()` | всегда включённая гистограмма A/B/C/D/NOT_COMPUTED по 01–08 от общего числа записей в `PanedWindow` 65/35; подписи количеств, «н/д N» серым; легенда цветов под словом «Датчики» (`bbox_to_anchor=(0.5, -0.24)`) |
+| `format_zone_tooltip()` | тултип гистограммы: «Датчик 06 | Зона B: 12 из 51 записей в БД (23.5 %)» |
 | `_apply_date_filter()` | фильтр записей «с / по» (ДД.ММ.ГГГГ) |
 | `_export_csv(path)` | таблица + статистика зон (`;`, utf-8-sig) |
-| `load_retro_settings` / `save_retro_settings` | ключи `retro_order/window/highlight/zones` в `~/.kubatron_settings.json` (не затирают `last_dir`) |
+| `load_retro_settings` / `save_retro_settings` | ключи `retro_order/window/highlight` в `~/.kubatron_settings.json` (не затирают `last_dir`; ключ `retro_zones` больше не используется) |
+| `select_wtg(wtg_id)` / `initial_wtg` | выбор ВЭУ по точному id или номеру (`WTG5` = `WTG05`) при создании окна и в уже открытом singleton-окне — переход из Monitor (`open_retrospective_window(..., wtg_id=...)`) |
+| `path_btn` / `path_label` | панель сканирования (перенесена из Monitor в v1.17.0): «Путь к архивным записям» — диалог выбора папки, текущий путь с подсказкой (длинный сокращается с `…`) |
+| `check_btn` / `scan_status_label` | «Проверить сейчас» и статус «Последняя проверка: ЧЧ:ММ:СС · следующая через ММ:СС» (таймер `after(1000, _scan_tick)`) |
+| `scan_log_btn` / `scan_log_window` | «Журнал» — отдельное сворачиваемое окно (`Toplevel`, withdraw по умолчанию), теги `error/new/warn/time`, до 1000 строк |
+| `_scan_service` (`MonitorService`) | фоновая служба каждые 30 минут (`config/monitor.json`), `startup_date = date.today()` при старте/смене пути; события `log`/`scan_started`/`scan_finished` → `queue.Queue` → `root.after(150, _drain_scan_events)`; по завершении скана `refresh()` |
+| `set_scan_root()` / `_choose_scan_path()` / `_check_scan_now()` | установить папку (сохраняется в `monitor_path`), выбрать через диалог, запросить внеочередную проверку |
+| `close()` | остановить `MonitorService` и отменить таймеры (`_scan_events_job`, `_scan_tick_job`, `_blink_job`); вызывается из `close_retrospective_window`, `_on_close`, `mainloop` |
 
 ### progress_window.py — окно прогресса разбора
 
-`ParseProgressWindow(master, on_cancel=...)` — `tk.Toplevel`:
+`ParseProgressWindow(master, on_cancel=...)` — компактный `tk.Toplevel`
+(`WINDOW_WIDTH=340`, `WINDOW_HEIGHT=230`, минимум `300×190`):
 `ttk.Progressbar` (0…100 %), счётчик «N из M (P%)», кнопка «Отмена»
 (закрытие крестиком = отмена), журнал `tk.Text` с тегами
-`ok/rwd/error/sqlite/info` (`detect_log_tag`). Создаётся в
-`main._show_progress` только при наличии Tk-окна (`_progress_master()`);
-в безголовом `Agg` остаются счётчики `_progress_total` / `_progress_done`.
+`ok/rwd/error/sqlite/info` (`detect_log_tag`). `_center_on_parent()`
+центрирует окно относительно главного окна (или экрана), позиция — в
+`_placement`. Создаётся заново в `main._show_progress` при каждой загрузке
+архивов и только при наличии Tk-окна (`_progress_master()`); в безголовом
+`Agg` остаются счётчики `_progress_total` / `_progress_done`.
+
+### KUBATRON – Monitor (monitor_window.py, kubatron/monitor/)
+
+Оперативный мониторинг 57 ВЭУ (WTG01…WTG57) для дежурного персонала 24/7.
+Окно Monitor читает **только БД**; выбор сетевой папки и фоновый парсинг
+перенесены в окно Retrospective (v1.17.0).
+Подробное описание — `docs/KUBATRON_MONITOR.md`.
+
+| Компонент | Назначение |
+|-----------|------------|
+| `config/monitor.json` | `poll_interval_minutes = 30`, 4 подкаталога (`PERIODIC RAWDATA`, `PERIODIC SPECTRA`, `WARNING RAWDATA`, `WARNING SPECTRA`), `archive_suffixes`, `turbine_count = 57`, `scale_max_mm_s = 10.0`, `delta_epsilon = 0.01`; пороги A/B/C/D — только из `config/quality_gates.json` |
+| `kubatron/monitor/config.py` | `load_monitor_config`, `poll_interval_seconds`, `find_monitor_config_path` (env `KUBATRON_MONITOR_CONFIG`), `MonitorConfigError` |
+| `kubatron/monitor/scanner.py` | `extract_metadata` (WTG, `SMP_YYYYMMDD_NNNNN`, дата из пути), `collect_candidates` (`os.walk` с `onerror`, пропуск старых веток, 4 маркерные папки, фильтр дат, группировка 24 `.rd2`), `scan_and_import` (сверка по `(WTG, №, дата)` и `source_path`, `import_parsed_archive`, WARNING-флаг, ошибки в `ScanResult.errors`) |
+| `kubatron/monitor/ranking.py` | `build_ranking` по всем записям ВЭУ: средние замеров по датчикам 01–08 (`velocities`), зоны ISO по среднему, доли датчиков (`shares`, %), общее вибросостояние `overall_velocity` = среднее средних по 8 датчикам (шкала, цвет, сортировка по убыванию), худший датчик по среднему, тренд по половинам хронологического ряда (`prev_velocity`/`delta`/`up/down/flat/none`), `record_count`, `first/last_recorded_at`, `is_new`/`is_warning` (явные ID или `created_at` за 24 ч / путь `WARNING`); `_mean` округляет до 1e-6; `max_velocity` — свойство-совместимость; `gradient_color` (6 стопов), `scale_fraction`, `format_trend`, `format_velocity` |
+| `kubatron/monitor/service.py` | `MonitorService`: поток-демон, `startup_date = date.today()` при старте/смене пути, `next_check_at = now + interval`, `check_now()` (`_force`), события `log`/`scan_started`/`scan_finished` через callback; `load_monitor_path`/`save_monitor_path` — ключ `monitor_path` в `~/.kubatron_settings.json`. Используется окном Retrospective |
+| `monitor_window.py` | `MonitorWindow` (только БД): верхняя панель (заголовок, «Обновить», автообновление раз в 2 с при изменении `Store.stats()`), canvas-дашборд 57 строк (ВЭУ, бейдж `NEW`/`⚠ NEW`, 48-сегментная градиентная шкала общего вибросостояния, пунктир порогов A/B/C, среднее мм/с · датчик, число записей, тренд), нижняя панель выбранной ВЭУ (заголовок «записей в БД: N • период • общее среднее: X.XX мм/с», поясняющая строка, 8 датчиков: зона, среднее мм/с, доля %, кнопка «Открыть в Retrospective»); singleton `open_monitor_window`/`close_monitor_window` |
+| `tests/test_monitor.py` | 47 тестов: конфиг, метаданные, кандидаты, импорт/дубли/ошибки, рейтинг по общему состоянию (средние, доли %, тренд, свежесть/WARNING из БД), настройка пути, служба, окно (только БД), singleton |
+
+Правила Monitor: окно Monitor не имеет доступа к сетевой папке и не
+запускает сканер — только `Store`; фоновый парсинг не блокирует UI (служба в
+daemon-потоке, Tk — только в главном потоке); интерфейс показывает только
+телеметрию, без текстовых рекомендаций по остановке; WARNING-записи
+помечаются `⚠ NEW`; Retrospective открывается с родителем — главным окном
+приложения, а не окном Monitor.
 
 ### Поток данных
 
@@ -567,7 +634,7 @@ frequencies, amplitudes = frequencies[1:], amplitudes[1:]  # удаление DC
 11. **`CheckButtons` пересоздаются.** Перед `check_axes.clear()` вызывать `disconnect_events()` у старого виджета — иначе краш на `draw_event`.
 12. **Потокобезопасность.** Фоновый поток только читает файлы и пишет в поля-счётчики; любые обращения к UI (кнопки, чек-боксы, canvas) — строго в главном потоке через `_poll_parsing()`.
 13. **Тесты обязательны.** После изменения парсера/анализатора/UI запускать `python -m pytest`; новые баги закрывать регрессионным тестом.
-14. **Прогресс — отдельное окно `ParseProgressWindow`.** `progress_window.py`: `tk.Toplevel` с `master` — Tk-окно главного приложения (`_progress_master()`), полоса `ttk.Progressbar`, счётчик «N из M (P%)», «Отмена» и журнал. Фоновый поток не трогает Tk: события идут через `queue.Queue` (`_emit_progress`), главный поток забирает их в `_poll_parsing` (`_drain_progress_events`). В безголовом режиме (`Agg`) окно не создаётся — счётчики `_progress_total` / `_progress_done` обновляются без Tk. Верхней полосы на matplotlib в главном окне больше нет.
+14. **Прогресс — отдельное окно `ParseProgressWindow`.** `progress_window.py`: компактный `tk.Toplevel` (340×230, минимум 300×190) с `master` — Tk-окно главного приложения (`_progress_master()`), полоса `ttk.Progressbar`, счётчик «N из M (P%)», «Отмена» и журнал; окно центрируется относительно главного (`_center_on_parent`) и создаётся заново при каждой загрузке архивов. Фоновый поток не трогает Tk: события идут через `queue.Queue` (`_emit_progress`), главный поток забирает их в `_poll_parsing` (`_drain_progress_events`). В безголовом режиме (`Agg`) окно не создаётся — счётчики `_progress_total` / `_progress_done` обновляются без Tk. Верхней полосы на matplotlib в главном окне больше нет.
 15. **Цвет датчиков по режиму.** 3D — только нейтральные серые кнопки; зоны A/B/C/D показываются полосами под кнопками и только в 2D (`_update_sensor_buttons`).
 16. **Режим — две кнопки.** `mode_2d_btn` / `mode_3d_btn` 50/50; активная подсвечена `#2196F3`, неактивная `#546E7A` (`_update_mode_btn`). Переключение — `_set_mode`, переход в 2D требует ровно одну запись.
 17. **Список архивов — единая геометрия.** Позиции строк задаются в `_layout_archive_rows` (`_row_ys`, `_row_step`), подсветка — `_refresh_row_highlights` (выбранные) и `_on_archive_hover` (курсор). Скролл — колесо или ползунок `scroll_thumb` (`_update_scrollbar`, `_scroll_to_y`).
@@ -582,6 +649,8 @@ frequencies, amplitudes = frequencies[1:], amplitudes[1:]  # удаление DC
 26. **Кепстр — отдельный режим 2D.** `show_cepstrum` взаимоисключающ с `show_envelope`; X — кефренция 0–50 мс (`CEPSTRUM_X_MAX_MS`), Y — знакопеременная амплитуда (dB и g/мм/с в этом режиме заблокированы). Линии периодов — `1/GMF3`, `1/(2×BPFO)`, `1/BPFI`, `1/BPFO` из `FrequencyModel`. При смене датчика/канала и переходе в 3D выключается (`_set_cepstrum_off`).
 27. **Допущение HSS явное.** Датчики 7/8 берут геометрию `SG3X_HSS` как допущение (`assumed_sensors`): в огибающей показывается плашка «геометрия генератора не подтверждена». Не выдавать допущение за подтверждённую геометрию генератора.
 28. **Единый источник версии и статуса.** Версия продукта задаётся **только** в `kubatron/__init__.py: __version__`; `main.APP_VERSION` берёт её оттуда. Статус этапов — **только** `docs/STATUS.md`. При выпуске версии обновлять README (первая строка), CHANGELOG (новый раздел `## [x.y.z]`), KODA.md (строка «**Текущая версия:** **vX.Y.Z**»), `docs/STATUS.md` и `AGENTS.md` — рассинхрон ловит `tests/test_version_consistency.py`. Версию в тестах не хардкодить: сверять с `main.APP_VERSION`.
+29. **Скрытые инструменты — Ctrl+Alt+Shift+Home.** Кнопки «Огиб.», «Кепстр», «Заключение и прогноз» скрыты по умолчанию (`_tools_visible = False`) и показываются/скрываются по Ctrl+Alt+Shift+Home (`_setup_hidden_tools`, `_toggle_hidden_tools`, `_set_tools_visible`). В TkAgg — `bind_all` на виджете окна, резерв — `mpl_connect('key_press_event')`; при активной Tk-привязке mpl-дубль игнорируется. Переключение 2D/3D и блокировка UI видимость не сбрасывают; после показа кнопки работают по своим правилам (24/26 — только 2D, заключение — в 2D и 3D).
+30. **Monitor — только БД, сканирование — в Retrospective.** Окно Monitor не имеет кнопки пути и не запускает сканер: оно читает только `Store` (автообновление раз в 2 с при изменении `Store.stats()`). Выбор сетевой папки («Путь к архивным записям»), «Проверить сейчас», статус и журнал — в окне Retrospective; скан идёт в `MonitorService` (daemon-поток), события `log`/`scan_started`/`scan_finished` передаются в UI через `queue.Queue` и `root.after`, UI не блокируется; `close()` останавливает службу. Интервал опроса (30 минут), 4 подкаталога, расширения, число ВЭУ и шкала — только в `config/monitor.json`; пороги A/B/C/D — из `config/quality_gates.json`. Путь хранится в `~/.kubatron_settings.json` (`monitor_path`) и не затирает прочие ключи. Рейтинг — по **общему вибросостоянию ВЭУ** (среднее средних по датчикам 01–08 за все записи ВЭУ в БД), сортировка по убыванию (худшая ВЭУ сверху, пустые — в конце); в нижней панели — средние значения замеров в точке (мм/с), зона ISO по среднему и доля датчика в общем вибрационном состоянии ВЭУ (%), без текстовых рекомендаций по остановке. Retrospective из Monitor открывается с `wtg_id` и родителем — главным окном приложения. Верхняя строка панели главного окна — 3 равные кнопки; чекбоксы списка архивов — `CHECKBOX_MARKER_SIZE = 42` pt².
 
 ---
 
@@ -639,13 +708,16 @@ tag     v1.6.1 → (см. `git tag -l`)
 | v1.11.1 | Единый источник версии (`kubatron.__version__`), `docs/STATUS.md` (таблица M0–M10), `AGENTS.md`, тест согласованности версий; 255 тестов |
 | v1.12.0 | Документы разработки: `KUBATRON_PARSER`, `KUBATRON_QUALITY`, `KUBATRON_GUIDE`, `KUBATRON_DATA_FINDINGS`, `KUBATRON_ANALYSIS_PROMPT`, `KUBATRON_IMPLEMENTATION_PLAN` с проектом SQLite M6; очистка рабочей папки |
 | v1.13.0 | M6: локальная БД SQLite `data/kubatron.sqlite3` (3 таблицы, дедупликация по ключу и sha256, автозапись открытых архивов, виброскорость 10–1000 Гц по 01–08), окно Retrospective (8 датчиков, кусочно-линейная шкала A/B/C/D, таблица, сводка, статистика БД), кнопка «Retrospective» вместо «Снимок», RWD-контейнеры через M0 `ArchiveReader`, цвета датчиков под чекбоксами, выбор любой ВЭУ (Tk-переменные с master), 289 тестов |
-| v1.14.0 | Окно прогресса `ParseProgressWindow` (полоса, «N из M (P%)», «Отмена», журнал `✓/RWD →/✗/SQLite`), события воркера через `queue.Queue`; Retrospective: 4 чекбокса («По порядку записей» — равномерная шкала X = 0…N−1, «Фикс. шаг + прокрутка» — окно 30 записей + скроллбар и колесо мыши, «Подсветка записи» — мигающие маркеры + вертикальная линия 400 мс, «Статистика зон» — гистограмма A/B/C/D справа от таблицы 65/35), `NOT_COMPUTED` → «—» и «н/д N», разрывы линий и серые `×`, ось Y `>7.8 (D)`, заголовок с периодом, клик по графику → строка таблицы, двойной клик — сброс, фильтр по датам, «Экспорт CSV», сохранение чекбоксов в `~/.kubatron_settings.json`, `markevery` при 500+ записях, 317 тестов — **текущая** |
+| v1.14.0 | Окно прогресса `ParseProgressWindow` (полоса, «N из M (P%)», «Отмена», журнал `✓/RWD →/✗/SQLite`), события воркера через `queue.Queue`; Retrospective: 4 чекбокса («По порядку записей» — равномерная шкала X = 0…N−1, «Фикс. шаг + прокрутка» — окно 30 записей + скроллбар и колесо мыши, «Подсветка записи» — мигающие маркеры + вертикальная линия 400 мс, «Статистика зон» — гистограмма A/B/C/D справа от таблицы 65/35), `NOT_COMPUTED` → «—» и «н/д N», разрывы линий и серые `×`, ось Y `>7.8 (D)`, заголовок с периодом, клик по графику → строка таблицы, двойной клик — сброс, фильтр по датам, «Экспорт CSV», сохранение чекбоксов в `~/.kubatron_settings.json`, `markevery` при 500+ записях, 317 тестов |
+| v1.15.0 | Окно прогресса уменьшено вдвое (340×230) и центрируется относительно главного окна при каждой загрузке; Retrospective: кнопки «Обновить»/«Экспорт CSV» сразу после датчиков, хронологическая сортировка записей по дате/времени при смешанных форматах (баг WTG7), singleton окна, чекбокс «Статистика зон» удалён (гистограмма всегда видна), легенда цветов под «Датчиками», тултип «N из M записей в БД», пунктирные границы годов 2022…2026 с подписями, полная ширина графика в режиме окна (тики и подписи годов вне xlim скрываются), скрытые инструменты «Огиб.»/«Кепстр»/«Заключение и прогноз» по Ctrl+Alt+Shift+Home, 335 тестов |
+| v1.16.0 | KUBATRON – Monitor (24/7): `config/monitor.json`, пакет `kubatron/monitor/` (сканер папки с фильтром по дате запуска и смене суток, сверка с БД по `(WTG, №, дата)` и `source_path`, импорт новых ZIP/`.rd2` с виброскоростью 10–1000 Гц по 01–08, рейтинг 57 ВЭУ по убыванию тяжести, Δ/тренд, `NEW`/`⚠ NEW`, градиентная шкала), окно `monitor_window.py` (путь к архиву, «Проверить сейчас», обратный отсчёт, шкалы с порогами A/B/C/D, нижняя панель 8 датчиков, переход в Retrospective по ВЭУ, системный журнал), три равные кнопки верхней строки («Выбрать архивы»/«Retrospective»/«Monitor») и крупные чекбоксы списка архивов, `docs/KUBATRON_MONITOR.md`, 387 тестов |
+| v1.17.0 | Monitor читает только БД (убран путь/сканер/журнал); выбор и фоновый парсинг сетевой папки перенесены в Retrospective (панель «Путь к архивным записям», «Проверить сейчас», статус с обратным отсчётом, окно журнала, `MonitorService` + `close()`); рейтинг 57 ВЭУ по общему вибросостоянию (средние замеров по датчикам 01–08 за все записи ВЭУ в БД, доли %, тренд по половинам хронологического ряда, колонка «Записей», `NEW`/`⚠` из БД); нижняя панель — среднее значение замеров в точке (мм/с), зона ISO и доля датчика в общем вибрационном состоянии ВЭУ (%); 412 теста — **текущая** |
 | Unreleased | — |
 
 Откат к стабильной версии:
 
 ```powershell
-git checkout v1.14.0
+git checkout v1.17.0
 ```
 
 ---
@@ -678,17 +750,41 @@ git checkout v1.14.0
 - хранилище M6: локальная БД SQLite `data/kubatron.sqlite3` (3 таблицы),
   автозапись при открытии архивов (`_store_archive`), окно Retrospective
   (кнопка вместо «Снимок»): 8 датчиков, кусочно-линейная шкала A/B/C/D,
-  таблица, сводка динамики, строка состояния БД; 4 чекбокса (равномерная
+  таблица, сводка динамики, строка состояния БД; 3 чекбокса (равномерная
   шкала по порядку записей, окно 30 записей + горизонтальный скроллбар,
-  подсветка выбранной строки мигающими маркерами и вертикальной линией,
-  гистограмма зон A/B/C/D справа от таблицы 65/35), `NOT_COMPUTED` → «—»
-  и «н/д N», разрывы линий и серые `×`, ось Y `>7.8 (D)`, заголовок с
-  периодом записей, клик по графику → строка таблицы, двойной клик — сброс,
-  фильтр по датам, «Экспорт CSV», сохранение чекбоксов в
-  `~/.kubatron_settings.json`, `markevery` при 500+ записях;
+  подсветка выбранной строки мигающими маркерами и вертикальной линией),
+  всегда включённая гистограмма зон A/B/C/D справа от таблицы 65/35 с
+  легендой под «Датчиками» и тултипом «N из M записей в БД»,
+  хронологическая сортировка записей (год, месяц, день, время),
+  пунктирные границы годов с подписями, кнопки «Обновить»/«Экспорт CSV»
+  сразу после датчиков, единственное окно Retrospective (singleton),
+  `NOT_COMPUTED` → «—» и «н/д N», разрывы линий и серые `×`, ось Y
+  `>7.8 (D)`, заголовок с периодом записей, клик по графику → строка
+  таблицы, двойной клик — сброс, фильтр по датам, «Экспорт CSV»,
+  сохранение чекбоксов в `~/.kubatron_settings.json`, `markevery` при
+  500+ записях; окно прогресса — 340×230 по центру главного окна;
+- KUBATRON – Monitor: окно мониторинга 57 ВЭУ (кнопка «Monitor» в верхней
+  строке панели из 3 равных кнопок) читает только БД; выбор и фоновый парсинг
+  сетевой папки — в Retrospective («Путь к архивным записям», «Проверить
+  сейчас», статус с обратным отсчётом, окно журнала, фоновая служба каждые
+  30 минут с 4 подкаталогами, датой запуска и сменой суток, сверкой с SQLite
+  по `(WTG, №, дата)` и `source_path`, импортом новых ZIP/`.rd2` с
+  виброскоростью 10–1000 Гц по датчикам 01–08); рейтинг по общему
+  вибросостоянию ВЭУ (средние замеров по датчикам 01–08 за все записи ВЭУ,
+  доли %, сортировка по убыванию) с градиентными шкалами, пунктирными
+  порогами A/B/C/D, Δ и трендом ↑/↓/=, бейджами `NEW`/`⚠ NEW`, колонкой
+  «Записей»; нижняя панель 8 датчиков — среднее значение замеров в точке
+  (мм/с), зона ISO и доля датчика в общем вибрационном состоянии ВЭУ (%),
+  переход в Retrospective по ВЭУ; путь — `monitor_path` в
+  `~/.kubatron_settings.json`; `docs/KUBATRON_MONITOR.md`;
+- список архивов: чекбоксы увеличены примерно вдвое (`CHECKBOX_MARKER_SIZE = 42`),
+  колонки строки пересчитаны без наложений;
 - версия и статус: `kubatron.__version__` (единый источник) + `docs/STATUS.md`
   (таблица M0–M10) + `tests/test_version_consistency.py`;
-- тесты: 317, все зелёные (`python -m pytest`).
+- скрытые инструменты: «Огиб.», «Кепстр», «Заключение и прогноз» скрыты
+  по умолчанию и показываются по Ctrl+Alt+Shift+Home (повторно — скрыть),
+  работают после показа как положено;
+- тесты: 412, все зелёные (`python -m pytest`).
 
 **Что осталось (приоритет):**
 

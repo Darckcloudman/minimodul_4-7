@@ -33,6 +33,7 @@ from kubatron.parsers.channel_data import (
     RecordType,
     classify_record_type,
     parse_channel_text,
+    parse_numeric_rows,
 )
 from kubatron.parsers.header_parser import HeaderParserMixin, parse_header_lines
 from parsers.rd2_parser import RD2Parser, RD2ParserFromContent
@@ -403,3 +404,192 @@ def test_real_corrupted_archive():
 
     assert result.status == ArchiveStatus.ARCHIVE_CORRUPTED
     assert any('CRC' in error or 'поврежд' in error for error in result.errors)
+
+
+def _slow_parse_rows(lines):
+    """Эталонный построчный разбор (прежняя логика parse_channel_text)."""
+    indices, timestamps, values = [], [], []
+    dropped = invalid = 0
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = [part.strip() for part in line.rstrip(',').split(',')]
+        if len(parts) < 3:
+            dropped += 1
+            continue
+        if parts[2] == '':
+            dropped += 1
+            continue
+        try:
+            index = int(float(parts[0]))
+            timestamp = float(parts[1]) if parts[1] else float('nan')
+            value = float(parts[2])
+        except (ValueError, OverflowError):
+            invalid += 1
+            continue
+        indices.append(index)
+        timestamps.append(timestamp)
+        values.append(value)
+    return (
+        np.asarray(indices, dtype=np.int64),
+        np.asarray(timestamps, dtype=float),
+        np.asarray(values, dtype=float),
+        dropped,
+        invalid,
+    )
+
+
+def test_fast_numeric_rows_match_slow_path():
+    lines = [
+        '0, 0.0000, 0.281342,',
+        '1.0, 3.90625e-05, -0.5',
+        '2, 7.8125E-05, 1e-3',
+        '3, 0.0001171875, 0',
+        '  4 ,  0.00015625 ,  0.75 , ',
+        '5, 0.0001953125, 1.25, 9.9',   # лишнее 4-е поле — берём первые 3
+        '',
+    ]
+    fast = parse_numeric_rows(lines)
+    assert fast is not None
+    expected = _slow_parse_rows(lines)
+    np.testing.assert_array_equal(fast[0], expected[0])
+    np.testing.assert_array_equal(fast[1], expected[1])
+    np.testing.assert_array_equal(fast[2], expected[2])
+
+
+@pytest.mark.parametrize(
+    'rows',
+    [
+        ['0, 0.0, 1.0', '1, 0.1, ', '2, 0.2, 3.0'],      # пустое третье поле
+        ['0, 0.0, 1.0', '1, 0.1,', '2, 0.2, 3.0'],       # третье поле пустое
+        ['0, 0.0, 1.0', 'x, y, z', '2, 0.2, 3.0'],       # нечисловая строка
+        ['0, 0.0, 1.0', '1, , 2.0', '2, 0.2, 3.0'],      # пустое время
+        ['0, 0.0, 1.0', '1, 0.1', '2, 0.2, 3.0'],        # меньше трёх полей
+        ['0, 0.0, 1.0', '   ', '2, 0.2, 3.0'],           # строка из пробелов
+        ['0, 0.0, 1.0', '1, nan, 2.0'],                  # nan во времени
+    ],
+)
+def test_fast_path_falls_back_on_nonstandard_rows(rows):
+    assert parse_numeric_rows(rows) is None
+
+    header = make_channel_text(n=3).splitlines()[:5]
+    channel = parse_channel_text(
+        '\n'.join(header + rows), source='SENSOR_01_LOW_W.rd2')
+    expected = _slow_parse_rows(rows)
+
+    np.testing.assert_array_equal(channel.idx, expected[0])
+    np.testing.assert_array_equal(channel.timestamps, expected[1])
+    np.testing.assert_array_equal(channel.values, expected[2])
+    assert channel.dropped_rows == expected[3]
+    assert channel.invalid_rows == expected[4]
+
+
+def test_fast_path_parses_clean_channel_and_counts_zero_rows():
+    values = np.sin(np.arange(500) * 0.05)
+    text = make_channel_text(n=500, values=values)
+    channel = parse_channel_text(text, source='SENSOR_04_FILTER_W.rd2')
+
+    assert channel.n == 500
+    assert channel.dropped_rows == 0
+    assert channel.invalid_rows == 0
+    np.testing.assert_array_equal(channel.idx, np.arange(500))
+    np.testing.assert_allclose(channel.values, values, rtol=0, atol=1e-12)
+
+
+def test_rd2_parser_fast_path_and_fallback():
+    header = make_channel_text(n=3).splitlines()[:5]
+    clean = RD2ParserFromContent(
+        '\n'.join(header + ['0, 0.0, 1.5', '1, 0.1, 2.5', '2, 0.2, 3.5'])
+    ).parse()
+    np.testing.assert_array_equal(clean['timestamps'], [0.0, 0.1, 0.2])
+    np.testing.assert_array_equal(clean['values'], [1.5, 2.5, 3.5])
+
+    fallback = RD2ParserFromContent(
+        '\n'.join(header + ['0, 0.0, 1.5', 'bad line', '1, 0.1, 2.5'])
+    ).parse()
+    np.testing.assert_array_equal(fallback['timestamps'], [0.0, 0.1])
+    np.testing.assert_array_equal(fallback['values'], [1.5, 2.5])
+
+
+def test_parallel_archive_reader_matches_sequential(tmp_path, monkeypatch):
+    import kubatron.parsers.archive_reader as reader_mod
+
+    archive_path = tmp_path / 'record.zip'
+    archive_path.write_bytes(make_record_zip_bytes(sensor_ids=(1, 2, 3)))
+    parallel = ArchiveReader().read(archive_path)
+
+    monkeypatch.setattr(reader_mod, 'PARALLEL_MIN_CHANNELS', 10 ** 6)
+    sequential = ArchiveReader().read(archive_path)
+
+    assert parallel.status == sequential.status == ArchiveStatus.OK
+    assert parallel.files_total == sequential.files_total == 9
+    assert parallel.files_read == sequential.files_read == 9
+    assert parallel.dropped_rows_total == sequential.dropped_rows_total
+    assert parallel.errors == sequential.errors == []
+    p_channels = parallel.records[0].channels
+    s_channels = sequential.records[0].channels
+    assert [(c.sensor_id, c.channel) for c in p_channels] == \
+        [(c.sensor_id, c.channel) for c in s_channels]
+    for a, b in zip(p_channels, s_channels):
+        assert a.n == b.n and a.fs == b.fs and a.dropped_rows == b.dropped_rows
+        np.testing.assert_array_equal(a.values, b.values)
+        np.testing.assert_array_equal(a.idx, b.idx)
+        np.testing.assert_array_equal(a.timestamps, b.timestamps)
+
+
+def test_parallel_archive_reader_preserves_error_order(tmp_path, monkeypatch):
+    import kubatron.parsers.archive_reader as reader_mod
+
+    archive_path = tmp_path / 'record.zip'
+    with zipfile.ZipFile(archive_path, 'w') as archive:
+        for sensor_id in (1, 2, 3):
+            for channel in ('HIGH_W', 'FILTER_W'):
+                archive.writestr(
+                    f'SENSOR_{sensor_id:02d}_{channel}.rd2',
+                    make_channel_text(sensor=f'Sensor_{sensor_id:02d}', n=32),
+                )
+        archive.writestr('SENSOR_04_HIGH_W.rd2', 'too short')
+
+    parallel = ArchiveReader().read(archive_path)
+    monkeypatch.setattr(reader_mod, 'PARALLEL_MIN_CHANNELS', 10 ** 6)
+    sequential = ArchiveReader().read(archive_path)
+
+    assert parallel.status == sequential.status == ArchiveStatus.PARSE_ERROR
+    assert parallel.errors == sequential.errors
+    assert len(parallel.errors) == 1
+    assert 'SENSOR_04_HIGH_W.rd2' in parallel.errors[0]
+    assert parallel.files_read == sequential.files_read == 6
+
+
+def test_parallel_multisensor_parser_matches_sequential(tmp_path, monkeypatch):
+    import parsers.rd2_parser as rd2_mod
+
+    archive_path = tmp_path / 'record.zip'
+    with zipfile.ZipFile(archive_path, 'w') as archive:
+        for sensor_id in range(1, 9):
+            for flt in ('HIGH', 'FILTER'):
+                name = (f'W1436 WTG37 SMP_20250901_38408_SENSOR_{sensor_id:02d}'
+                        f'_{flt}_W.rd2')
+                archive.writestr(name, make_channel_text(
+                    sensor=f'Sensor_{sensor_id:02d}', n=40))
+
+    parallel = rd2_mod.MultiSensorRD2Parser(str(archive_path))
+    assert parallel.parse() is True
+    monkeypatch.setattr(rd2_mod, 'PARALLEL_MIN_CHANNELS', 10 ** 6)
+    sequential = rd2_mod.MultiSensorRD2Parser(str(archive_path))
+    assert sequential.parse() is True
+
+    assert parallel.get_turbine_metrics() == sequential.get_turbine_metrics()
+    assert parallel.get_available_sensors() == \
+        sequential.get_available_sensors() == list(range(1, 9))
+    for sensor_id in range(1, 9):
+        p_data = parallel.get_sensor_data(sensor_id)
+        s_data = sequential.get_sensor_data(sensor_id)
+        for key in ('high_freq', 'acceleration', 'high_freq_fs', 'acceleration_fs'):
+            if s_data[key] is None:
+                assert p_data[key] is None
+            elif isinstance(s_data[key], np.ndarray):
+                np.testing.assert_array_equal(p_data[key], s_data[key])
+            else:
+                assert p_data[key] == s_data[key]

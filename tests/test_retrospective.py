@@ -9,7 +9,7 @@ KUBATRON, второй — окно Retrospective. Именно в таком р
 
 import json
 import tkinter as tk
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,15 +18,20 @@ import matplotlib.dates as mdates
 import numpy as np
 import pytest
 
+from kubatron.monitor import ScanResult, load_monitor_path
 from kubatron.store import SensorLevel, Store, zone_thresholds
 from retrospective_window import (
     SENSOR_COLORS,
     SENSOR_TEXT_COLORS,
+    YEAR_LINE_COLOR,
     ZONE_COLORS,
     RetrospectiveWindow,
+    close_retrospective_window,
     format_zone_tooltip,
     load_retro_settings,
     markevery_for,
+    open_retrospective_window,
+    sort_records_chronologically,
 )
 
 
@@ -62,11 +67,19 @@ def tk_roots():
     """Два Tk-корня: «главное окно» и окно Retrospective."""
     try:
         main_root = tk.Tk()
+        main_root.withdraw()
     except tk.TclError:
         pytest.skip('Tk недоступен')
-    main_root.withdraw()
-    retro_root = tk.Tk()
-    retro_root.withdraw()
+    try:
+        retro_root = tk.Tk()
+        retro_root.withdraw()
+    except tk.TclError:
+        # На Windows второй Tcl-интерпретатор иногда не находит tcl-файлы
+        try:
+            main_root.destroy()
+        except tk.TclError:
+            pass
+        pytest.skip('Tk недоступен для второго корня')
     try:
         yield main_root, retro_root
     finally:
@@ -86,8 +99,15 @@ def settings_path(db_path):
 @pytest.fixture
 def window(tk_roots, db_path, settings_path):
     _main_root, retro_root = tk_roots
-    return RetrospectiveWindow(retro_root, db_path=db_path,
-                               settings_path=settings_path)
+    win = RetrospectiveWindow(retro_root, db_path=db_path,
+                              settings_path=settings_path)
+    try:
+        yield win
+    finally:
+        try:
+            win.close()
+        except Exception:
+            pass
 
 
 class TestVariables:
@@ -199,8 +219,10 @@ class TestOptions:
         assert window._order_var.get() is False
         assert window._window_var.get() is False
         assert window._highlight_var.get() is True
-        assert window._zones_var.get() is True
         assert str(window._option_checks['window'].cget('state')) == 'disabled'
+        # Чекбокса «Статистика зон» больше нет — статистика всегда включена
+        assert set(window._option_checks) == {'order', 'window', 'highlight'}
+        assert not hasattr(window, '_zones_var')
         assert window._hist_visible is True
         assert str(window.hist_frame) in tuple(
             str(p) for p in window.paned.panes())
@@ -292,6 +314,35 @@ class TestOptions:
         assert window._window_var.get() is False
         assert window._scrollbar_visible is False
         assert window._scroll_start == 0
+
+    def test_window_mode_keeps_chart_width(self, window, tk_roots):
+        """Регрессия: «Фикс. шаг + прокрутка» не сжимает график."""
+        _main_root, retro_root = tk_roots
+        retro_root.update_idletasks()
+        width_default = window.ax.get_position().width
+        right_default = window.fig.subplotpars.right
+
+        window._order_var.set(True)
+        window._on_option_changed()
+        retro_root.update_idletasks()
+        assert window.ax.get_position().width == pytest.approx(width_default)
+
+        window._window_var.set(True)
+        window._on_option_changed()
+        retro_root.update_idletasks()
+        assert window.ax.get_position().width == pytest.approx(width_default)
+        assert window.fig.subplotpars.right == pytest.approx(right_default)
+        # Тики только внутри окна — крайняя подпись не вылезает за ось
+        x0, x1 = window.ax.get_xlim()
+        for tick in window.ax.get_xticks():
+            assert x0 < tick < x1
+        # Прокрутка не меняет ширину графика
+        window._on_x_scroll('scroll', 5, 'units')
+        retro_root.update_idletasks()
+        assert window.ax.get_position().width == pytest.approx(width_default)
+        x0, x1 = window.ax.get_xlim()
+        for tick in window.ax.get_xticks():
+            assert x0 < tick < x1
 
 
 class TestHighlight:
@@ -391,23 +442,38 @@ class TestZoneHistogram:
         labels = [t.get_text() for t in window.hist_ax.get_xticklabels()]
         assert labels == [f'{sid:02d}' for sid in range(1, 9)]
 
-    def test_zones_checkbox_hides_panel(self, window):
-        window._zones_var.set(False)
-        window._on_option_changed()
-        assert window._hist_visible is False
-        assert str(window.hist_frame) not in tuple(
+    def test_histogram_panel_always_visible(self, window):
+        """Статистика зон всегда на месте: чекбокса для её скрытия нет."""
+        assert window._hist_visible is True
+        assert str(window.hist_frame) in tuple(
             str(p) for p in window.paned.panes())
-
-        window._zones_var.set(True)
+        window._order_var.set(True)
+        window._on_option_changed()
+        window._order_var.set(False)
         window._on_option_changed()
         assert window._hist_visible is True
         assert str(window.hist_frame) in tuple(
             str(p) for p in window.paned.panes())
 
+    def test_legend_below_sensors_label(self, window):
+        """Легенда цветов — под словом «Датчики», не перекрывает шкалы."""
+        assert window.hist_ax.get_xlabel() == 'Датчики'
+        legend = window.hist_ax.get_legend()
+        assert legend is not None
+        anchor = legend.get_bbox_to_anchor().transformed(
+            window.hist_ax.transAxes.inverted())
+        assert anchor.y0 < 0.0
+        labels = [t.get_text() for t in legend.get_texts()]
+        assert labels == ['A', 'B', 'C', 'D']
+
     def test_zone_tooltip_format(self):
         assert format_zone_tooltip(6, 'B', 12, 51) == (
-            'Датчик 06 | Зона B: 12 из 51 (23.5 %)')
-        assert 'нет данных' in format_zone_tooltip(1, 'NOT_COMPUTED', 5, 51)
+            'Датчик 06 | Зона B: 12 из 51 записей в БД (23.5 %)')
+        tip = format_zone_tooltip(1, 'NOT_COMPUTED', 5, 51)
+        assert 'нет данных' in tip
+        assert '5 из 51 записей в БД' in tip
+        assert format_zone_tooltip(1, 'A', 0, 0) == (
+            'Датчик 01 | нет записей в БД')
 
     def test_histogram_hover_tooltip(self, window):
         window.hist_canvas.draw()
@@ -418,7 +484,7 @@ class TestZoneHistogram:
         event = SimpleNamespace(inaxes=window.hist_ax, x=px, y=py)
         window._on_hist_motion(event)
         assert window._hist_hover_var.get() == (
-            'Датчик 01 | Зона A: 3 из 3 (100.0 %)')
+            'Датчик 01 | Зона A: 3 из 3 записей в БД (100.0 %)')
 
 
 class TestNotComputed:
@@ -513,30 +579,350 @@ class TestFilterExportSettings:
         window._order_var.set(True)
         window._window_var.set(True)
         window._highlight_var.set(False)
-        window._zones_var.set(False)
         window._on_option_changed()
 
         data = json.loads(window.settings_path.read_text(encoding='utf-8'))
         assert data['retro_order'] is True
         assert data['retro_window'] is True
         assert data['retro_highlight'] is False
-        assert data['retro_zones'] is False
+        assert 'retro_zones' not in data
         loaded = load_retro_settings(window.settings_path)
         assert loaded == {'order': True, 'window': True,
-                          'highlight': False, 'zones': False}
+                          'highlight': False}
 
         # общий JSON: чужие ключи (last_dir) не затираются
         window.settings_path.write_text(json.dumps({
-            'last_dir': 'D:/x', 'retro_order': True, 'retro_zones': False,
+            'last_dir': 'D:/x', 'retro_order': True,
         }), encoding='utf-8')
         loaded = load_retro_settings(window.settings_path)
         assert loaded['order'] is True
         assert loaded['window'] is False
         assert loaded['highlight'] is True
-        assert loaded['zones'] is False
 
     def test_markevery_thins_large_series(self):
         assert markevery_for(100) == 1
         assert markevery_for(500) == 1
         assert markevery_for(501) == 2
         assert markevery_for(1000) == 5
+
+
+class TestChronologicalOrder:
+    def test_mixed_formats_sorted_by_datetime(self, window, tk_roots):
+        """WTG7: ноябрьские записи 2025 и 2026 не должны перемешиваться."""
+        _main_root, retro_root = tk_roots
+        store = Store(window.store.path)
+        raw = [
+            '2026-11-09 17:44:55',
+            '09.11.2025 17:44:55',
+            '2025-09-02 20:14:24',
+            '2025-12-01 10:37:25',
+            '2026-12-02 10:57:27',
+            '2025-11-09 00:48:49',
+        ]
+        for i, value in enumerate(raw):
+            store.upsert_record(
+                wtg_id='WTG7', record_number=str(41000 + i),
+                recorded_at=value, rpm=1100, power_kw=3000,
+                levels=_levels(1.0),
+            )
+        window.refresh()
+        window._wtg_var.set('WTG7 (6)')
+        retro_root.update_idletasks()
+
+        assert window._wtg == 'WTG7'
+        dates = [r.recorded_at for r in window._records]
+        assert dates == [
+            '2025-09-02 20:14:24',
+            '2025-11-09 00:48:49',
+            '09.11.2025 17:44:55',
+            '2025-12-01 10:37:25',
+            '2026-11-09 17:44:55',
+            '2026-12-02 10:57:27',
+        ]
+        # На графике X монотонно растёт
+        xs = [p['x'] for p in window._chart_points if p['record'] is window._records[0]]
+        assert len(xs) == 8
+        line = [l for l in window.ax.lines if l.get_label() == '01'][0]
+        xdata = list(line.get_xdata())
+        assert xdata == sorted(xdata)
+
+    def test_sort_records_chronologically_helper(self):
+        recs = [
+            SimpleNamespace(id=1, recorded_at='2026-12-02 10:00:00'),
+            SimpleNamespace(id=2, recorded_at='02.12.2025 10:00:00'),
+            SimpleNamespace(id=3, recorded_at='not a date'),
+            SimpleNamespace(id=4, recorded_at='2025-11-30 23:59:59'),
+        ]
+        ordered = sort_records_chronologically(recs)
+        assert [r.id for r in ordered] == [4, 2, 1, 3]
+
+    def test_date_column_sort_is_chronological(self, window):
+        window._sort_col = 'recorded_at'
+        window._sort_reverse = True
+        ordered = window._sorted_records()
+        assert [r.record_number for r in ordered] == ['102', '101', '100']
+
+
+class TestYearBoundaries:
+    def _add_multiyear(self, window, tk_roots):
+        _main_root, retro_root = tk_roots
+        store = Store(window.store.path)
+        for i, value in enumerate([
+            '2022-05-01 10:00:00', '2023-06-01 10:00:00',
+            '2024-07-01 10:00:00', '2025-08-01 10:00:00',
+            '2026-09-01 10:00:00', '2026-10-01 10:00:00',
+        ]):
+            store.upsert_record(
+                wtg_id='WTG8', record_number=str(50000 + i),
+                recorded_at=value, rpm=1100, power_kw=3000,
+                levels=_levels(1.0),
+            )
+        window.refresh()
+        window._wtg_var.set('WTG8 (6)')
+        retro_root.update_idletasks()
+
+    def test_year_lines_and_labels_date_mode(self, window, tk_roots):
+        self._add_multiyear(window, tk_roots)
+        assert [t.get_text() for t in window._year_labels] == [
+            '2022', '2023', '2024', '2025', '2026']
+        assert len(window._year_lines) == 5
+        for line in window._year_lines:
+            assert line.get_linestyle() == '--'
+            assert line.get_alpha() == pytest.approx(0.45)
+            assert line.get_color() == YEAR_LINE_COLOR
+        # 2026 стоит на 1 января 2026, 2022 — на первой дате данных
+        x_2026 = window._year_lines[4].get_xdata()[0]
+        assert x_2026 == pytest.approx(
+            mdates.date2num(datetime(2026, 1, 1)))
+        x_2022 = window._year_lines[0].get_xdata()[0]
+        assert x_2022 == pytest.approx(
+            mdates.date2num(datetime(2022, 5, 1, 10, 0)))
+
+    def test_year_lines_in_uniform_mode(self, window, tk_roots):
+        self._add_multiyear(window, tk_roots)
+        window._order_var.set(True)
+        window._on_option_changed()
+        assert [t.get_text() for t in window._year_labels] == [
+            '2022', '2023', '2024', '2025', '2026']
+        xs = [line.get_xdata()[0] for line in window._year_lines]
+        assert xs == [0.0, 1.0, 2.0, 3.0, 4.0]
+
+    def test_two_year_wtg7_has_two_lines(self, window, tk_roots):
+        """Данные 2025 и 2026 — две границы, старые/актуальные различимы."""
+        _main_root, retro_root = tk_roots
+        store = Store(window.store.path)
+        for i, value in enumerate([
+            '2025-11-09 00:48:49', '2025-12-01 10:37:25',
+            '2026-11-09 17:44:55', '2026-12-02 10:57:27',
+        ]):
+            store.upsert_record(
+                wtg_id='WTG7', record_number=str(44000 + i),
+                recorded_at=value, rpm=1100, power_kw=3000,
+                levels=_levels(1.0),
+            )
+        window.refresh()
+        window._wtg_var.set('WTG7 (4)')
+        retro_root.update_idletasks()
+        assert [t.get_text() for t in window._year_labels] == ['2025', '2026']
+
+    def test_year_labels_outside_window_hidden(self, window, tk_roots):
+        """В окне 30 записей подписи годов вне xlim скрыты (не сжимают график)."""
+        _main_root, retro_root = tk_roots
+        store = Store(window.store.path)
+        for i in range(40):
+            store.upsert_record(
+                wtg_id='WTG9', record_number=str(1000 + i),
+                recorded_at=f'2025-12-{i % 28 + 1:02d} {i % 24:02d}:00:00',
+                rpm=1100, power_kw=3000, levels=_levels(1.0),
+            )
+        for i in range(10):
+            store.upsert_record(
+                wtg_id='WTG9', record_number=str(2000 + i),
+                recorded_at=f'2026-01-{i + 1:02d} 10:00:00',
+                rpm=1100, power_kw=3000, levels=_levels(1.0),
+            )
+        window.refresh()
+        window._wtg_var.set('WTG9 (50)')
+        retro_root.update_idletasks()
+        window._order_var.set(True)
+        window._window_var.set(True)
+        window._on_option_changed()
+        retro_root.update_idletasks()
+
+        labels = dict((t.get_text(), t.get_visible())
+                      for t in window._year_labels)
+        assert labels == {'2025': True, '2026': False}
+        lines = dict((t.get_text(), l.get_visible())
+                     for t, l in zip(window._year_labels, window._year_lines))
+        assert lines == {'2025': True, '2026': False}
+
+        # Прокрутка в конец: видна только 2026
+        window._on_x_scroll('moveto', 1.0)
+        retro_root.update_idletasks()
+        labels = dict((t.get_text(), t.get_visible())
+                      for t in window._year_labels)
+        assert labels == {'2025': False, '2026': True}
+
+
+class TestScanPanel:
+    """Выбор сетевой папки и фоновая проверка перенесены в Retrospective."""
+
+    def test_scan_controls_present(self, window):
+        assert window.path_btn.cget('text') == 'Путь к архивным записям'
+        assert window.check_btn.cget('text') == 'Проверить сейчас'
+        assert window.scan_log_btn.cget('text') == 'Журнал'
+        assert window.path_label.cget('text') == 'Путь не выбран'
+        assert 'Путь к архиву не выбран' in window.scan_status_label.cget('text')
+        assert window.scan_log_window.state() == 'withdrawn'
+
+    def test_set_scan_root_saves_path_and_status(self, window, tmp_path,
+                                                  monkeypatch):
+        folder = tmp_path / 'RAW_DATA' / 'smp12c'
+        folder.mkdir(parents=True)
+        # Не запускаем реальный фоновый поток в этом тесте
+        monkeypatch.setattr(window._scan_service, 'start', lambda: None)
+        window.set_scan_root(folder)
+        assert window._scan_service.root_path == folder
+        # Длинный путь сокращается в подписи, полный — в подсказке
+        shown = window.path_label.cget('text')
+        assert str(folder).endswith(shown.lstrip('…'))
+        assert window.path_label._tooltip.text == str(folder)
+        assert load_monitor_path(window.settings_path) == str(folder)
+        assert window._scanning is True
+        assert window.scan_status_label.cget('text') == 'Проверка…'
+        log = window.scan_log_text.get('1.0', 'end')
+        assert 'Путь к архивным записям' in log
+
+    def test_status_countdown(self, window, tmp_path):
+        service = window._scan_service
+        service.root_path = tmp_path
+        service.last_check_at = datetime.now()
+        service.next_check_at = datetime.now() + timedelta(seconds=125)
+        window._scanning = False
+        window._update_scan_status()
+        status = window.scan_status_label.cget('text')
+        assert 'Последняя проверка:' in status
+        assert 'следующая через 02:0' in status
+
+    def test_check_now_without_path(self, window):
+        window._check_scan_now()
+        assert 'Сначала выберите путь' in window.scan_log_text.get(
+            '1.0', 'end')
+
+    def test_log_toggle(self, window):
+        assert window._scan_log_visible is False
+        window._toggle_scan_log()
+        assert window._scan_log_visible is True
+        assert window.scan_log_window.state() == 'normal'
+        assert window.scan_log_btn.cget('text') == 'Скрыть журнал'
+        window._toggle_scan_log()
+        assert window._scan_log_visible is False
+        assert window.scan_log_window.state() == 'withdrawn'
+        assert window.scan_log_btn.cget('text') == 'Журнал'
+
+    def test_scan_finished_refreshes_db_and_log(self, window):
+        window.store.upsert_record(
+            wtg_id='WTG3', record_number='300',
+            recorded_at='2026-12-03 10:00:00', rpm=1000, power_kw=2500,
+            levels=_levels(2.0))
+        now = datetime.now()
+        result = ScanResult(
+            root='', started_at=now, finished_at=now,
+            startup_date=date(2025, 10, 3),
+            new_records=[{
+                'record_id': 1, 'wtg_id': 'WTG3', 'record_number': '300',
+                'recorded_at': '2026-12-03 10:00:00',
+                'warning': False, 'source_path': 'x.zip',
+            }])
+        window._enqueue_scan_event('scan_started', {'root': 'x'})
+        window._enqueue_scan_event('log', '+ WTG3 #300 2026-12-03 10:00:00')
+        window._enqueue_scan_event('scan_finished', result)
+        window._drain_scan_events()
+        log = window.scan_log_text.get('1.0', 'end')
+        assert '+ WTG3 #300' in log
+        assert 'Скан' in log
+        values = window.wtg_combo['values']
+        assert any(str(v).startswith('WTG3 ') for v in values)
+        assert window._scanning is False
+
+
+class TestToolbarAndSingleton:
+    def test_initial_wtg_selected_on_open(self, tk_roots, db_path,
+                                          settings_path):
+        _main_root, retro_root = tk_roots
+        retro_root.withdraw()
+        other = RetrospectiveWindow(
+            retro_root, db_path=db_path, settings_path=settings_path,
+            initial_wtg='WTG2')
+        try:
+            assert other._wtg == 'WTG2'
+            assert other.wtg_combo.get() == 'WTG2 (2)'
+            assert len(other.tree.get_children()) == 2
+        finally:
+            try:
+                other.close()
+            except Exception:
+                pass
+
+    def test_buttons_follow_sensors_not_right_edge(self, window, tk_roots):
+        _main_root, retro_root = tk_roots
+        retro_root.update_idletasks()
+        assert window.refresh_btn is not None
+        assert window.export_btn is not None
+        assert window.refresh_btn.cget('text') == 'Обновить'
+        assert window.export_btn.cget('text') == 'Экспорт CSV'
+        info_r = window.refresh_btn.pack_info()
+        info_e = window.export_btn.pack_info()
+        assert info_r['side'] == 'left'
+        assert info_e['side'] == 'left'
+        # Кнопки идут после датчиков, а не прижаты к правому краю
+        sensors_right = max(
+            bar.winfo_x() for bar in window.sensor_color_bars.values())
+        assert window.refresh_btn.winfo_x() >= sensors_right
+
+    def test_singleton_retrospective_window(self, tk_roots, db_path, monkeypatch,
+                                            settings_path):
+        main_root, retro_root = tk_roots
+        retro_root.destroy()
+        monkeypatch.setenv('KUBATRON_SQLITE_DB', db_path)
+        try:
+            first = open_retrospective_window(
+                db_path=db_path, settings_path=settings_path,
+                master=main_root)
+            assert first is not None
+            second = open_retrospective_window(
+                db_path=db_path, settings_path=settings_path,
+                master=main_root)
+            assert second is first
+            children = [
+                w for w in main_root.winfo_children()
+                if isinstance(w, tk.Toplevel)]
+            assert len(children) == 1
+        finally:
+            close_retrospective_window()
+        assert open_retrospective_window(
+            db_path=db_path, settings_path=settings_path,
+            master=main_root) is not None
+        close_retrospective_window()
+
+    def test_singleton_switches_wtg_for_existing_window(self, tk_roots,
+                                                        db_path, monkeypatch,
+                                                        settings_path):
+        """Повторный вызов с wtg_id переключает ВЭУ в открытом окне."""
+        main_root, retro_root = tk_roots
+        retro_root.destroy()
+        monkeypatch.setenv('KUBATRON_SQLITE_DB', db_path)
+        try:
+            first = open_retrospective_window(
+                db_path=db_path, settings_path=settings_path,
+                master=main_root)
+            assert first is not None
+            assert first._wtg == 'WTG1'
+            second = open_retrospective_window(
+                db_path=db_path, settings_path=settings_path,
+                master=main_root, wtg_id='WTG2')
+            assert second is first
+            assert second._wtg == 'WTG2'
+            assert second.wtg_combo.get() == 'WTG2 (2)'
+        finally:
+            close_retrospective_window()

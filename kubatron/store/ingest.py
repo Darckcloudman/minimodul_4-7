@@ -19,6 +19,9 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Union
@@ -38,6 +41,11 @@ VELOCITY_CHANNELS = (
 )
 
 SENSOR_IDS = tuple(range(1, 9))
+
+#: Порог включения потоков FFT: меньше отсчётов — считаем последовательно.
+_PARALLEL_MIN_SAMPLES = 100_000
+#: Максимум потоков на расчёт виброскорости (np.fft отпускает GIL).
+_MAX_FFT_WORKERS = 4
 
 
 def _velocity_from_signal(values: Any, fs: Any) -> Optional[float]:
@@ -70,48 +78,86 @@ def _velocity_from_signal(values: Any, fs: Any) -> Optional[float]:
     return float(result.rms_mm_s)
 
 
+def _sensor_samples(data: Dict[str, Any]) -> int:
+    """Суммарное число отсчётов каналов датчика (для порога потоков)."""
+    total = 0
+    for _, values_key, _ in VELOCITY_CHANNELS:
+        values = data.get(values_key)
+        if values is None:
+            continue
+        try:
+            total += int(np.asarray(values).size)
+        except Exception:
+            continue
+    return total
+
+
+def _sensor_level(
+    sensor_id: int,
+    data: Dict[str, Any],
+    config: Optional[Dict[str, Any]],
+) -> SensorLevel:
+    """Виброскорость и зона одного датчика (без общих изменяемых данных)."""
+    best_value: Optional[float] = None
+    best_channel: Optional[str] = None
+    for channel_name, values_key, fs_key in VELOCITY_CHANNELS:
+        value = _velocity_from_signal(data.get(values_key), data.get(fs_key))
+        if value is None:
+            continue
+        if best_value is None or value > best_value:
+            best_value = value
+            best_channel = channel_name
+
+    if best_value is None:
+        return SensorLevel(
+            sensor_id=sensor_id,
+            zone='NOT_COMPUTED',
+            velocity_mm_s=None,
+            source_channel=None,
+            status='NOT_COMPUTED',
+        )
+    return SensorLevel(
+        sensor_id=sensor_id,
+        zone=zone_for_velocity(best_value, config=config),
+        velocity_mm_s=best_value,
+        source_channel=best_channel,
+        status='OK',
+    )
+
+
 def extract_levels(parser: Any, config: Optional[Dict[str, Any]] = None) -> List[SensorLevel]:
     """
     Извлечь виброскорость и зону по датчикам 01–08 из разобранного архива.
 
     ``parser`` — объект с ``get_sensor_data(sensor_id)`` (MultiSensorRD2Parser).
+    Для крупных записей расчёт по 8 датчикам идёт в потоках (FFT отпускает
+    GIL); порядок результатов всегда 01…08, как при последовательном расчёте.
     """
-    levels: List[SensorLevel] = []
+    datas: List[Dict[str, Any]] = []
     for sensor_id in SENSOR_IDS:
-        data = None
+        data: Dict[str, Any] = {}
         if parser is not None and hasattr(parser, 'get_sensor_data'):
             try:
                 data = parser.get_sensor_data(sensor_id) or {}
             except Exception:
                 data = {}
+        datas.append(data)
 
-        best_value: Optional[float] = None
-        best_channel: Optional[str] = None
-        for channel_name, values_key, fs_key in VELOCITY_CHANNELS:
-            value = _velocity_from_signal(data.get(values_key), data.get(fs_key))
-            if value is None:
-                continue
-            if best_value is None or value > best_value:
-                best_value = value
-                best_channel = channel_name
+    total_samples = sum(_sensor_samples(data) for data in datas)
+    workers = min(_MAX_FFT_WORKERS, len(SENSOR_IDS))
+    if (total_samples >= _PARALLEL_MIN_SAMPLES
+            and workers > 1 and (os.cpu_count() or 1) > 1):
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [
+                pool.submit(_sensor_level, sensor_id, data, config)
+                for sensor_id, data in zip(SENSOR_IDS, datas)
+            ]
+            return [future.result() for future in futures]
 
-        if best_value is None:
-            levels.append(SensorLevel(
-                sensor_id=sensor_id,
-                zone='NOT_COMPUTED',
-                velocity_mm_s=None,
-                source_channel=None,
-                status='NOT_COMPUTED',
-            ))
-        else:
-            levels.append(SensorLevel(
-                sensor_id=sensor_id,
-                zone=zone_for_velocity(best_value, config=config),
-                velocity_mm_s=best_value,
-                source_channel=best_channel,
-                status='OK',
-            ))
-    return levels
+    return [
+        _sensor_level(sensor_id, data, config)
+        for sensor_id, data in zip(SENSOR_IDS, datas)
+    ]
 
 
 def record_metadata(parser: Any, archive: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -187,8 +233,14 @@ def import_parsed_archive(
     *,
     config: Optional[Dict[str, Any]] = None,
     file_hash: Optional[str] = None,
+    conn: Optional[sqlite3.Connection] = None,
 ) -> Dict[str, Any]:
-    """Записать уже разобранный архив в БД (без повторного чтения ZIP)."""
+    """Записать уже разобранный архив в БД (без повторного чтения ZIP).
+
+    ``conn`` — готовое соединение для пакетной записи (не открывается и не
+    закрывается); ``file_hash`` — уже посчитанный sha256 файла (иначе
+    считается здесь).
+    """
     meta = record_metadata(parser, archive)
     if not meta['wtg_id'] or not meta['record_number'] or not meta['recorded_at']:
         return {
@@ -214,6 +266,7 @@ def import_parsed_archive(
             levels=levels,
             source_path=source_path,
             file_hash=file_hash,
+            conn=conn,
         )
     except Exception as exc:  # noqa: BLE001 - ошибка БД не должна ронять разбор
         return {

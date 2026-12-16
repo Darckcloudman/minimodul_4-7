@@ -188,6 +188,7 @@ class Store:
 
     def __init__(self, path: Optional[Union[str, Path]] = None):
         self.path = Path(path) if path is not None else default_db_path()
+        self._schema_ready = False
 
     @classmethod
     def open(cls, path: Optional[Union[str, Path]] = None) -> 'Store':
@@ -223,12 +224,22 @@ class Store:
             conn.executescript(SCHEMA)
             conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
             conn.commit()
+            self._schema_ready = True
+
+    def ensure_schema(self, conn: sqlite3.Connection) -> None:
+        """Применить схему один раз на экземпляр Store (повторно — no-op)."""
+        if self._schema_ready:
+            return
+        conn.executescript(SCHEMA)
+        conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
+        conn.commit()
+        self._schema_ready = True
 
     def check_connection(self) -> Dict[str, Any]:
         """Проверить подключение и целостность файла БД."""
         try:
             with self.connection() as conn:
-                conn.executescript(SCHEMA)
+                self.ensure_schema(conn)
                 integrity = conn.execute('PRAGMA quick_check').fetchone()[0]
             return {
                 'connected': integrity == 'ok',
@@ -270,6 +281,7 @@ class Store:
         levels: Sequence[SensorLevel] = (),
         source_path: Optional[str] = None,
         file_hash: Optional[str] = None,
+        conn: Optional[sqlite3.Connection] = None,
     ) -> Tuple[bool, Optional[int]]:
         """
         Вставить запись и её уровни одной транзакцией.
@@ -277,21 +289,62 @@ class Store:
         Дубликат определяется по ``(wtg_id, record_number, recorded_at)``
         или по ``file_hash``. Данные дубликата не перезаписывают существующие.
 
+        Args:
+            conn: готовое соединение для пакетной записи (тогда новое не
+                открывается и не закрывается). ``None`` — открыть своё.
+
         Returns:
             ``(inserted, record_id)``.
         """
         wtg_id = str(wtg_id or '').strip()
         record_number = str(record_number or '').strip()
         recorded_at = str(recorded_at or '').strip()
+        file_hash = str(file_hash).strip() if file_hash else None
         if not wtg_id or not record_number or not recorded_at:
             raise ValueError('wtg_id, record_number и recorded_at обязательны')
 
-        with self.connection() as conn:
-            conn.executescript(SCHEMA)
+        if conn is not None:
+            return self._upsert_record(
+                conn, wtg_id=wtg_id, record_number=record_number,
+                recorded_at=recorded_at, rpm=rpm, power_kw=power_kw,
+                levels=levels, source_path=source_path, file_hash=file_hash,
+            )
+        with self.connection() as own:
+            return self._upsert_record(
+                own, wtg_id=wtg_id, record_number=record_number,
+                recorded_at=recorded_at, rpm=rpm, power_kw=power_kw,
+                levels=levels, source_path=source_path, file_hash=file_hash,
+            )
+
+    def _upsert_record(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        wtg_id: str,
+        record_number: str,
+        recorded_at: str,
+        rpm: Optional[float],
+        power_kw: Optional[float],
+        levels: Sequence[SensorLevel],
+        source_path: Optional[str],
+        file_hash: Optional[str],
+    ) -> Tuple[bool, Optional[int]]:
+        """Записать запись в переданное соединение (без открытия своего)."""
+        self.ensure_schema(conn)
+        existing = conn.execute(
+            'SELECT id FROM records WHERE wtg_id = ? AND record_number = ? '
+            'AND recorded_at = ?',
+            (wtg_id, record_number, recorded_at),
+        ).fetchone()
+        if existing is not None:
+            record_id = int(existing['id'])
+            self._merge_missing_levels(conn, record_id, levels)
+            conn.commit()
+            return False, record_id
+
+        if file_hash:
             existing = conn.execute(
-                'SELECT id FROM records WHERE wtg_id = ? AND record_number = ? '
-                'AND recorded_at = ?',
-                (wtg_id, record_number, recorded_at),
+                'SELECT id FROM records WHERE file_hash = ?', (file_hash,)
             ).fetchone()
             if existing is not None:
                 record_id = int(existing['id'])
@@ -299,40 +352,30 @@ class Store:
                 conn.commit()
                 return False, record_id
 
-            if file_hash:
-                existing = conn.execute(
-                    'SELECT id FROM records WHERE file_hash = ?', (file_hash,)
-                ).fetchone()
-                if existing is not None:
-                    record_id = int(existing['id'])
-                    self._merge_missing_levels(conn, record_id, levels)
-                    conn.commit()
-                    return False, record_id
-
-            try:
+        try:
+            conn.execute(
+                'INSERT OR IGNORE INTO turbines (wtg_id) VALUES (?)', (wtg_id,)
+            )
+            cursor = conn.execute(
+                'INSERT INTO records (wtg_id, record_number, recorded_at, rpm, '
+                'power_kw, source_path, file_hash) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                (wtg_id, record_number, recorded_at, rpm, power_kw,
+                 source_path, file_hash),
+            )
+            record_id = int(cursor.lastrowid)
+            for level in levels:
                 conn.execute(
-                    'INSERT OR IGNORE INTO turbines (wtg_id) VALUES (?)', (wtg_id,)
+                    'INSERT OR REPLACE INTO sensor_levels '
+                    '(record_id, sensor_id, zone, velocity_mm_s, '
+                    'source_channel, status) VALUES (?, ?, ?, ?, ?, ?)',
+                    (record_id, int(level.sensor_id), level.zone,
+                     level.velocity_mm_s, level.source_channel, level.status),
                 )
-                cursor = conn.execute(
-                    'INSERT INTO records (wtg_id, record_number, recorded_at, rpm, '
-                    'power_kw, source_path, file_hash) VALUES (?, ?, ?, ?, ?, ?, ?)',
-                    (wtg_id, record_number, recorded_at, rpm, power_kw,
-                     source_path, file_hash),
-                )
-                record_id = int(cursor.lastrowid)
-                for level in levels:
-                    conn.execute(
-                        'INSERT OR REPLACE INTO sensor_levels '
-                        '(record_id, sensor_id, zone, velocity_mm_s, '
-                        'source_channel, status) VALUES (?, ?, ?, ?, ?, ?)',
-                        (record_id, int(level.sensor_id), level.zone,
-                         level.velocity_mm_s, level.source_channel, level.status),
-                    )
-                conn.commit()
-                return True, record_id
-            except sqlite3.Error:
-                conn.rollback()
-                raise
+            conn.commit()
+            return True, record_id
+        except sqlite3.Error:
+            conn.rollback()
+            raise
 
     @staticmethod
     def _merge_missing_levels(
@@ -391,7 +434,7 @@ class Store:
     def list_turbines(self) -> List[Dict[str, Any]]:
         """Список ВЭУ с количеством записей (WTG1, WTG2, …)."""
         with self.connection() as conn:
-            conn.executescript(SCHEMA)
+            self.ensure_schema(conn)
             rows = conn.execute(
                 'SELECT t.wtg_id, t.name, COUNT(r.id) AS count '
                 'FROM turbines t LEFT JOIN records r ON r.wtg_id = t.wtg_id '
@@ -421,7 +464,7 @@ class Store:
             params.append(str(date_to))
 
         with self.connection() as conn:
-            conn.executescript(SCHEMA)
+            self.ensure_schema(conn)
             rows = conn.execute(
                 'SELECT id, wtg_id, record_number, recorded_at, rpm, power_kw, '
                 'source_path, file_hash FROM records WHERE '

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-KUBATRON v1.14.0 - Cascade Spectrum Viewer
+KUBATRON v1.15.0 - Cascade Spectrum Viewer
 2D/3D визуализация спектров вибрации ветрогенераторов
 
 Стандарт: ISO 10816-21:2015 / ГОСТ 10816-21:2021
@@ -92,6 +92,13 @@ CEPSTRUM_X_MAX_MS = 50.0
 # Список архивов: сколько строк помещается в окне панели
 ARCHIVE_ROWS = 14
 
+# Чекбоксы списка архивов: крупнее (~x2 по стороне), чтобы удобно попадать
+# мышью. Площадь маркера в pt^2 (сторона 8 pt против 3 pt при шрифте 6).
+CHECKBOX_FONT_SIZE = 6.0
+CHECKBOX_MARKER_SIZE = 42.0
+CHECKBOX_FRAME_LINE_WIDTH = 1.5
+CHECKBOX_CHECK_LINE_WIDTH = 2.0
+
 # Лимит принятых архивов: 0 — без ограничения (в заголовке «Архивов: N»)
 ARCHIVE_LIMIT = 60
 
@@ -164,12 +171,18 @@ class CascadeSpectrumViewer:
         self.gauge_ax = None
         self.snapshot_btn = None
         self.retrospective_btn = None
+        self.monitor_btn = None
         self.y_btn = None
         self.db_btn = None
         self.freq_btn = None
         self.env_btn = None
         self.cep_btn = None
         self.pwm_note = None
+        # Скрытые инструменты (Огиб., Кепстр, Заключение и прогноз):
+        # по умолчанию скрыты, показываются по Ctrl+Alt+Shift+Home
+        self._tools_visible = False
+        self._hidden_tool_buttons = []
+        self._hotkey_bound = False
 
         # Каналы HIGH / FILTER / BOTH. Зона ISO всегда считается по HIGH.
         self.channel_mode = 'HIGH'
@@ -399,6 +412,7 @@ class CascadeSpectrumViewer:
         self._setup_empty_axes()
         self._add_buttons()
         self._add_right_panel()
+        self._setup_hidden_tools()
         self._buttons_created = True
         plt.show()
 
@@ -450,6 +464,7 @@ class CascadeSpectrumViewer:
             if not self._buttons_created:
                 self._add_buttons()
                 self._add_right_panel()
+                self._setup_hidden_tools()
                 self._buttons_created = True
         self._remove_empty_text()
         self.fig.suptitle(title, fontsize=14, fontweight='bold', y=0.995)
@@ -1074,17 +1089,27 @@ class CascadeSpectrumViewer:
     # ─── ПРАВАЯ ПАНЕЛЬ ───
 
     def _add_right_panel(self):
-        # Компактная панель справа
-        self.select_btn = self._make_button([0.72, 0.90, 0.19, 0.03], 'Выбрать архивы', '#2196F3', '#64B5F6', fontsize=9)
+        # Верхняя строка панели: 3 равные по ширине кнопки
+        # «Выбрать архивы» | «Retrospective» | «Monitor»
+        gap = 0.004
+        btn_w = (0.26 - 2 * gap) / 3.0
+        top_y, top_h = 0.90, 0.03
+        self.select_btn = self._make_button([0.72, top_y, btn_w, top_h], 'Выбрать архивы', '#2196F3', '#64B5F6', fontsize=8)
         self.select_btn.label.set_color('white')
         self.select_btn.label.set_weight('bold')
         self.select_btn.on_clicked(self._select_archives)
 
         # Retrospective — ретроспектива виброскорости по ВЭУ из локальной БД
-        self.retrospective_btn = self._make_button([0.915, 0.90, 0.065, 0.03], 'Retrospective', '#455A64', '#78909C', fontsize=6.5)
+        self.retrospective_btn = self._make_button([0.72 + btn_w + gap, top_y, btn_w, top_h], 'Retrospective', '#455A64', '#78909C', fontsize=7.5)
         self.retrospective_btn.label.set_color('white')
         self.retrospective_btn.label.set_weight('bold')
         self.retrospective_btn.on_clicked(self._show_retrospective)
+
+        # Monitor — оперативный мониторинг 57 ВЭУ (дежурный персонал 24/7)
+        self.monitor_btn = self._make_button([0.72 + 2 * (btn_w + gap), top_y, btn_w, top_h], 'Monitor', '#00897B', '#4DB6AC', fontsize=8)
+        self.monitor_btn.label.set_color('white')
+        self.monitor_btn.label.set_weight('bold')
+        self.monitor_btn.on_clicked(self._show_monitor)
 
         # Две кнопки режима анализа 50/50: 2D (1 запись) / 3D (4-7 записей)
         self.mode_2d_btn = self._make_button([0.72, 0.86, 0.127, 0.03],
@@ -1196,6 +1221,88 @@ class CascadeSpectrumViewer:
         # Начальные hover-цвета: серые, пока условия не выполнены
         self._update_process_btn()
         self._update_mode_btn()
+
+    # ─── СКРЫТЫЕ ИНСТРУМЕНТЫ (Ctrl+Alt+Shift+Home) ───
+
+    @staticmethod
+    def _is_hidden_tools_hotkey(key):
+        """Проверить комбинацию Ctrl+Alt+Shift+Home (порядок модификаторов любой)."""
+        text = str(key or '').strip().lower()
+        if not text:
+            return False
+        tokens = {part.strip() for part in text.replace('control', 'ctrl').split('+')}
+        if 'home' not in tokens:
+            return False
+        return {'ctrl', 'alt', 'shift'} <= tokens
+
+    def _setup_hidden_tools(self):
+        """Скрыть Огиб., Кепстр, Заключение и прогноз и повесить горячую клавишу."""
+        if self._hidden_tool_buttons:
+            return
+        buttons = [btn for btn in (self.env_btn, self.cep_btn,
+                                   self.conclusion_btn) if btn is not None]
+        self._hidden_tool_buttons = buttons
+        self._tools_visible = False
+        for btn in buttons:
+            try:
+                btn.ax.set_visible(False)
+            except Exception:
+                pass
+        self._bind_hidden_tools_hotkey()
+
+    def _bind_hidden_tools_hotkey(self):
+        """Привязать Ctrl+Alt+Shift+Home: Tk bind_all + резерв mpl key_press."""
+        if self._hotkey_bound:
+            return
+        widget = None
+        try:
+            widget = self.fig.canvas.get_tk_widget()
+        except Exception:
+            widget = None
+        if widget is not None:
+            try:
+                widget.bind_all('<Control-Alt-Shift-Home>',
+                                self._on_hidden_tools_hotkey)
+                widget.bind_all('<Control-Alt-Shift-KP_Home>',
+                                self._on_hidden_tools_hotkey)
+                self._hotkey_bound = True
+            except Exception:
+                self._hotkey_bound = False
+        try:
+            self.fig.canvas.mpl_connect('key_press_event', self._on_key_press)
+        except Exception:
+            pass
+
+    def _on_key_press(self, event):
+        """mpl-событие клавиатуры: горячая клавиша, если Tk-привязки нет."""
+        if self._hotkey_bound:
+            return
+        if self._is_hidden_tools_hotkey(getattr(event, 'key', '')):
+            self._toggle_hidden_tools()
+
+    def _on_hidden_tools_hotkey(self, event=None):
+        """Tk-обработчик Ctrl+Alt+Shift+Home: показать/скрыть инструменты."""
+        self._toggle_hidden_tools()
+        return 'break'
+
+    def _toggle_hidden_tools(self):
+        """Переключить видимость скрытых инструментов."""
+        self._set_tools_visible(not self._tools_visible)
+
+    def _set_tools_visible(self, visible):
+        """Показать/скрыть кнопки Огиб., Кепстр, Заключение и прогноз."""
+        visible = bool(visible)
+        self._tools_visible = visible
+        for btn in self._hidden_tool_buttons:
+            try:
+                btn.ax.set_visible(visible)
+            except Exception:
+                pass
+        try:
+            self.fig.canvas.draw_idle()
+        except Exception:
+            pass
+        print(f'Инструменты: {"показаны" if visible else "скрыты"}')
 
     def _rebuild_freq_checks(self):
         """Чекбоксы семейств частот текущего датчика (правая панель, 2D)."""
@@ -1485,9 +1592,11 @@ class CascadeSpectrumViewer:
         """Все кнопки главного окна (для блокировки на время разбора)."""
         buttons = list(self.buttons) + list(self.band_buttons) + list(self.peak_buttons)
         buttons += list(getattr(self, 'channel_buttons', {}).values())
-        for name in ('select_btn', 'retrospective_btn', 'mode_2d_btn', 'mode_3d_btn',
+        for name in ('select_btn', 'retrospective_btn', 'monitor_btn',
+                     'mode_2d_btn', 'mode_3d_btn',
                      'clear_btn', 'process_btn', 'conclusion_btn', 'help_btn',
-                     'y_btn', 'db_btn', 'freq_btn', 'sort_btn'):
+                     'y_btn', 'db_btn', 'freq_btn', 'sort_btn',
+                     'env_btn', 'cep_btn'):
             btn = getattr(self, name, None)
             if btn is not None:
                 buttons.append(btn)
@@ -1607,51 +1716,87 @@ class CascadeSpectrumViewer:
 
         Всё, что должно попасть в окно прогресса, кладётся в очередь
         ``_progress_queue``; главный поток забирает события в ``_poll_parsing``.
+        На весь пакет открывается один ``Store`` и одно соединение SQLite;
+        sha256 файла считается один раз (даже если из RWD-контейнера
+        получается несколько записей).
         """
         results = []
         total = len(file_paths)
-        for i, fp in enumerate(file_paths, 1):
-            if self._parse_cancel:
-                break
-            name = Path(fp).name
-            try:
-                parsers = []
-                parser = MultiSensorRD2Parser(fp)
-                if parser.parse():
-                    parsers = [parser]
-                else:
-                    # RWD-контейнеры (вложенный ZIP) и смешанные архивы
-                    parsers = self._parse_rwd_archives(fp)
-                    if parsers:
-                        self._emit_progress('log', f'RWD → {name}', 'rwd')
-                if not parsers:
-                    self._emit_progress(
-                        'log', f'✗ {name}: формат не распознан', 'error')
-                    print(f'  Error parsing {fp}: формат не распознан')
-                for parser in parsers:
-                    archive = self._build_archive(fp, parser)
-                    if archive:
-                        results.append(archive)
+        store = None
+        conn = None
+        sha256 = None
+        try:
+            from kubatron.store import Store, file_sha256
+            sha256 = file_sha256
+            store = Store.open()
+            conn = store.connect()
+        except Exception:
+            store = None
+            conn = None
+        try:
+            for i, fp in enumerate(file_paths, 1):
+                if self._parse_cancel:
+                    break
+                name = Path(fp).name
+                file_hash = None
+                hash_ready = False
+                hash_used = False
+                try:
+                    parsers = []
+                    parser = MultiSensorRD2Parser(fp)
+                    if parser.parse():
+                        parsers = [parser]
+                    else:
+                        # RWD-контейнеры (вложенный ZIP) и смешанные архивы
+                        parsers = self._parse_rwd_archives(fp)
+                        if parsers:
+                            self._emit_progress('log', f'RWD → {name}', 'rwd')
+                    if not parsers:
                         self._emit_progress(
-                            'log',
-                            f"✓ {archive['label']} ({archive['time']})",
-                            'ok',
-                        )
-                        print(f"  Parsed: {archive['label']} ({archive['time']})")
-                        if not self._parse_cancel:
-                            report = self._store_archive(archive)
-                            text = self._store_report_text(report)
-                            if text:
-                                tag = ('error' if report and report.get('error')
-                                       else 'sqlite')
-                                self._emit_progress('log', text, tag)
-            except Exception as e:
-                self._emit_progress('log', f'✗ {name}: {e}', 'error')
-                print(f'  Error parsing {fp}: {e}')
-            self._parse_done = i
-            self._emit_progress('progress', i, total)
-        self._parse_results = results
-        self._parse_finished = True
+                            'log', f'✗ {name}: формат не распознан', 'error')
+                        print(f'  Error parsing {fp}: формат не распознан')
+                    for parser in parsers:
+                        archive = self._build_archive(fp, parser)
+                        if archive:
+                            results.append(archive)
+                            self._emit_progress(
+                                'log',
+                                f"✓ {archive['label']} ({archive['time']})",
+                                'ok',
+                            )
+                            print(f"  Parsed: {archive['label']} ({archive['time']})")
+                            if not self._parse_cancel:
+                                if not hash_ready:
+                                    if sha256 is not None:
+                                        try:
+                                            file_hash = sha256(fp)
+                                        except Exception:
+                                            file_hash = None
+                                    hash_ready = True
+                                # хэш файла — только первой записи из него
+                                record_hash = '' if hash_used else file_hash
+                                hash_used = True
+                                report = self._store_archive(
+                                    archive, store=store, conn=conn,
+                                    file_hash=record_hash)
+                                text = self._store_report_text(report)
+                                if text:
+                                    tag = ('error' if report and report.get('error')
+                                           else 'sqlite')
+                                    self._emit_progress('log', text, tag)
+                except Exception as e:
+                    self._emit_progress('log', f'✗ {name}: {e}', 'error')
+                    print(f'  Error parsing {fp}: {e}')
+                self._parse_done = i
+                self._emit_progress('progress', i, total)
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            self._parse_results = results
+            self._parse_finished = True
 
     def _build_archive(self, fp, parser):
         """Собрать словарь архива из разобранного парсера."""
@@ -1871,16 +2016,16 @@ class CascadeSpectrumViewer:
         ys = [1.0 - (index + 0.5) * step for index in range(count)]
         self._row_ys = {arch['label']: y for arch, y in zip(window, ys)}
         for label, y in zip(self.check_buttons.labels, ys):
-            label.set_position((0.05, y))
+            label.set_position((0.045, y))
             label.set_ha('left')
             label.set_va('center')
-        offsets = np.column_stack([np.full(count, 0.025), ys])
+        offsets = np.column_stack([np.full(count, 0.018), ys])
         self.check_buttons._frames.set_offsets(offsets)
         self.check_buttons._checks.set_offsets(offsets)
         for arch, y in zip(window, ys):
             for sid in range(1, 9):
                 zone = self._sensor_zone(arch, sid)
-                x = 0.585 + (sid - 1) * 0.019
+                x = 0.60 + (sid - 1) * 0.022
                 self.check_axes.text(x, y, zone or '·',
                                      transform=self.check_axes.transAxes,
                                      fontsize=6.5, fontweight='bold',
@@ -1888,14 +2033,14 @@ class CascadeSpectrumViewer:
                                      ha='center', va='center', zorder=3)
             record_num = str(arch.get('record_num') or '')
             if record_num:
-                self.check_axes.text(0.735, y, f'#{record_num}',
+                self.check_axes.text(0.785, y, f'#{record_num}',
                                      transform=self.check_axes.transAxes,
-                                     fontsize=6, color='#455A64',
+                                     fontsize=6.0, color='#455A64',
                                      ha='left', va='center', zorder=3)
             level, _zone = self._iso_for(arch['label'])
             self.check_axes.text(0.998, y, f'{level:.1f} мм/с',
                                  transform=self.check_axes.transAxes,
-                                 fontsize=5.5, color='#333333',
+                                 fontsize=6.0, color='#333333',
                                  ha='right', va='center', zorder=3)
         self._refresh_row_highlights()
 
@@ -1938,7 +2083,13 @@ class CascadeSpectrumViewer:
         labels = [self._archive_row_label(a) for a in window]
         active = [a['label'] in self._selected_labels() for a in window]
         self.check_buttons = CheckButtons(
-            self.check_axes, labels, active, label_props={'fontsize': [6.0]})
+            self.check_axes, labels, active,
+            label_props={'fontsize': [CHECKBOX_FONT_SIZE]},
+            frame_props={'s': CHECKBOX_MARKER_SIZE,
+                         'linewidth': CHECKBOX_FRAME_LINE_WIDTH},
+            check_props={'s': CHECKBOX_MARKER_SIZE,
+                         'linewidth': CHECKBOX_CHECK_LINE_WIDTH},
+        )
         self.check_buttons.on_clicked(self._on_checkbox_change)
         self._layout_archive_rows(window)
         self._update_scrollbar(total, visible)
@@ -2631,6 +2782,8 @@ class CascadeSpectrumViewer:
     Заключение и прогноз — окно с методами и текстом заключения
     Обработать   — построение графика в текущем режиме
     Retrospective — ретроспектива виброскорости по ВЭУ из локальной БД SQLite
+                   и выбор сетевой папки архивных записей (опрос каждые 30 мин)
+    Monitor      — оперативный мониторинг 57 ВЭУ по данным БД (рейтинг)
     ЛКМ+drag     — вращение 3D камеры (только режим 3D)
     Колёсико     — масштабирование
 
@@ -2684,7 +2837,13 @@ class CascadeSpectrumViewer:
       БД SQLite (data/kubatron.sqlite3): ВЭУ, № записи, дата/время,
       RPM, кВт и виброскорость/зоны по датчикам 01–08.
     - Кнопка Retrospective открывает ретроспективу виброскорости
-      по ВЭУ (график 8 датчиков, таблица, сводка динамики).
+      по ВЭУ (график 8 датчиков, таблица, сводка динамики) и панель
+      сканирования сетевой папки архива: «Путь к архивным записям»,
+      фоновая проверка каждые 30 минут, «Проверить сейчас», статус и журнал.
+    - Кнопка Monitor открывает оперативный мониторинг 57 ВЭУ только по БД:
+      рейтинг по общему вибросостоянию ВЭУ (средние замеров по датчикам
+      01–08 за все записи), средние мм/с и доля % по датчикам, переход
+      в Retrospective по выбранной ВЭУ.
 
     АВТОРЫ
     ------
@@ -3178,8 +3337,12 @@ class CascadeSpectrumViewer:
 
     # ─── RETROSPECTIVE (M6) ───
 
-    def _store_archive(self, archive):
+    def _store_archive(self, archive, store=None, conn=None, file_hash=None):
         """Автоматически записать открытый архив в локальную БД SQLite.
+
+        ``store``/``conn``/``file_hash`` можно передать для пакетной записи
+        (один Store и соединение на пакет, sha256 считается один раз);
+        без них Store открывается заново, как раньше.
 
         Возвращает отчёт ``import_parsed_archive`` (или ``{'error': ...}``);
         текст для журнала формирует ``_store_report_text``.
@@ -3187,9 +3350,11 @@ class CascadeSpectrumViewer:
         try:
             from kubatron.store import Store, import_parsed_archive
 
-            store = Store.open()
+            if store is None:
+                store = Store.open()
             return import_parsed_archive(
                 store, archive.get('path'), archive.get('parsed'), archive,
+                conn=conn, file_hash=file_hash,
             )
         except Exception as e:
             print(f'  SQLite error: {e}')
@@ -3209,15 +3374,29 @@ class CascadeSpectrumViewer:
                 f'({report.get("wtg_id")})')
 
     def _show_retrospective(self, event=None):
-        """Окно Retrospective: виброскорость по ВЭУ из локальной БД SQLite."""
+        """Окно Retrospective: виброскорость по ВЭУ из локальной БД SQLite.
+
+        Окно открывается только одно: повторный вызов поднимает уже открытое.
+        """
         if self.is_loading:
             return
         try:
             from retrospective_window import open_retrospective_window
 
-            open_retrospective_window()
+            open_retrospective_window(master=self._progress_master())
         except Exception as e:
             print(f'Retrospective error: {e}')
+
+    def _show_monitor(self, event=None):
+        """Окно Monitor: оперативный мониторинг 57 ВЭУ по данным БД."""
+        if self.is_loading:
+            return
+        try:
+            from monitor_window import open_monitor_window
+
+            open_monitor_window(master=self._progress_master())
+        except Exception as e:
+            print(f'Monitor error: {e}')
 
 
 def main():

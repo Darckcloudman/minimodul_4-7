@@ -12,11 +12,36 @@
 
 import numpy as np
 from typing import Dict, Tuple, Optional, List
+import os
 import re
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from kubatron.parsers.channel_data import (
+    MAX_PARSE_WORKERS,
+    PARALLEL_MIN_CHANNELS,
+    parse_numeric_rows,
+)
 from kubatron.parsers.header_parser import HeaderParserMixin
+
+
+def _parse_data_rows(data_lines: list):
+    """Разобрать строки данных .rd2: быстрый путь numpy, иначе построчно."""
+    fast = parse_numeric_rows(data_lines)
+    if fast is not None:
+        _, timestamps, values = fast
+        return timestamps, values
+    timestamps, values = [], []
+    for line in data_lines:
+        if not line.strip(): continue
+        parts = line.strip().rstrip(',').split(', ')
+        if len(parts) >= 3:
+            try:
+                timestamps.append(float(parts[1]))
+                values.append(float(parts[2]))
+            except (ValueError, IndexError): continue
+    return np.array(timestamps), np.array(values)
 
 
 def extract_number(value: str) -> float:
@@ -52,17 +77,7 @@ class RD2Parser(HeaderParserMixin):
         return {'metadata': self.metadata, 'timestamps': self.timestamps, 'values': self.data}
 
     def _parse_data(self, data_lines: list):
-        timestamps, values = [], []
-        for line in data_lines:
-            if not line.strip(): continue
-            parts = line.strip().rstrip(',').split(', ')
-            if len(parts) >= 3:
-                try:
-                    timestamps.append(float(parts[1]))
-                    values.append(float(parts[2]))
-                except (ValueError, IndexError): continue
-        self.timestamps = np.array(timestamps)
-        self.data = np.array(values)
+        self.timestamps, self.data = _parse_data_rows(data_lines)
 
 
 class RD2ParserFromContent(HeaderParserMixin):
@@ -84,17 +99,15 @@ class RD2ParserFromContent(HeaderParserMixin):
         return {'metadata': self.metadata, 'timestamps': self.timestamps, 'values': self.data}
 
     def _parse_data(self, data_lines: list):
-        timestamps, values = [], []
-        for line in data_lines:
-            if not line.strip(): continue
-            parts = line.strip().rstrip(',').split(', ')
-            if len(parts) >= 3:
-                try:
-                    timestamps.append(float(parts[1]))
-                    values.append(float(parts[2]))
-                except (ValueError, IndexError): continue
-        self.timestamps = np.array(timestamps)
-        self.data = np.array(values)
+        self.timestamps, self.data = _parse_data_rows(data_lines)
+
+
+def _parse_zip_member(archive_path: str, rd2_file: str) -> Dict:
+    """Воркер потока: прочитать и разобрать один .rd2 из ZIP-архива."""
+    with zipfile.ZipFile(archive_path, 'r') as zf:
+        with zf.open(rd2_file) as f:
+            content = f.read().decode('utf-8', errors='ignore')
+    return RD2ParserFromContent(content).parse()
 
 
 class MultiSensorRD2Parser:
@@ -123,26 +136,49 @@ class MultiSensorRD2Parser:
     def _parse_zip(self) -> bool:
         with zipfile.ZipFile(self.archive_path, 'r') as zf:
             rd2_files = [f for f in zf.namelist() if f.endswith('.rd2')]
-            if not rd2_files:
-                raise ValueError("В архиве не найдено файлов .rd2")
-            for rd2_file in rd2_files:
-                sensor_id = self._extract_sensor_id(rd2_file)
-                filter_type = self._extract_filter_type(rd2_file)
-                if sensor_id and filter_type:
+        if not rd2_files:
+            raise ValueError("В архиве не найдено файлов .rd2")
+
+        tasks = []
+        for rd2_file in rd2_files:
+            sensor_id = self._extract_sensor_id(rd2_file)
+            filter_type = self._extract_filter_type(rd2_file)
+            if sensor_id and filter_type:
+                tasks.append((rd2_file, sensor_id, filter_type))
+
+        if len(tasks) >= PARALLEL_MIN_CHANNELS and (os.cpu_count() or 1) > 1:
+            workers = min(MAX_PARSE_WORKERS, len(tasks))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [
+                    pool.submit(_parse_zip_member, str(self.archive_path), rd2_file)
+                    for rd2_file, _, _ in tasks
+                ]
+                parsed = [future.result() for future in futures]
+            for (_, sensor_id, filter_type), data in zip(tasks, parsed):
+                self._apply_member_data(sensor_id, filter_type, data)
+        else:
+            with zipfile.ZipFile(self.archive_path, 'r') as zf:
+                for rd2_file, sensor_id, filter_type in tasks:
                     with zf.open(rd2_file) as f:
                         content = f.read().decode('utf-8', errors='ignore')
-                        parser = RD2ParserFromContent(content)
-                        data = parser.parse()
-                        if not self.turbine_metadata:
-                            self.turbine_metadata = data['metadata']
-                        if filter_type not in self.sensor_data[sensor_id]:
-                            self.sensor_data[sensor_id][filter_type] = {
-                                'timestamps': data['timestamps'],
-                                'values': data['values'],
-                                'metadata': data['metadata']
-                            }
-            self._parsed = True
-            return True
+                    data = RD2ParserFromContent(content).parse()
+                    self._apply_member_data(sensor_id, filter_type, data)
+
+        self._parsed = True
+        return True
+
+    def _apply_member_data(
+        self, sensor_id: int, filter_type: str, data: Dict
+    ) -> None:
+        """Применить разобранный канал в исходном порядке файлов архива."""
+        if not self.turbine_metadata:
+            self.turbine_metadata = data['metadata']
+        if filter_type not in self.sensor_data[sensor_id]:
+            self.sensor_data[sensor_id][filter_type] = {
+                'timestamps': data['timestamps'],
+                'values': data['values'],
+                'metadata': data['metadata']
+            }
 
     def _parse_single_rd2(self) -> bool:
         parser = RD2Parser(str(self.archive_path))
