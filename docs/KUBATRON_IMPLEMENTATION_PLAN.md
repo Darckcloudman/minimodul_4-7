@@ -1,6 +1,6 @@
 # KUBATRON — план реализации M0–M10
 
-> **Проект:** KUBATRON v1.12.0, репозиторий `D:\Coding\minimodul_4-7`.
+> **Проект:** KUBATRON v1.14.0, репозиторий `D:\Coding\minimodul_4-7`.
 > **Канон статусов:** `docs/STATUS.md`. Этот документ — **детализация**:
 > цель этапа, критерии приёмки, что осталось. При расхождении прав
 > `docs/STATUS.md`.
@@ -33,13 +33,13 @@
 | M3 — статистики и спектры | ✅ | `analysis_stat_spectrum.py` | 18 |
 | M4 — режим работы | ✅ | `operating_mode.py` + гейт | 19 |
 | M5 — огибающая, кепстр, ШИМ | ✅ | `envelope.py`, `cepstrum.py`, `pwm.py` + UI | 16 + UI |
-| M6 — хранилище и baseline | 🟡 | `kubatron/store/` (SQLite) + `retrospective_window.py`; baseline — план | 25 |
+| M6 — хранилище и baseline | 🟡 | `kubatron/store/` (SQLite) + `retrospective_window.py` + `progress_window.py`; baseline — план | 25 + 33 |
 | M7 — сигнатуры и дифдиагностика | 🟡 | старый `analysis/diagnosis.py` | 21 |
 | M8 — отчёт и CLI | 🟡 | отчёт в UI | — |
-| M9 — UI на ядре `kubatron.*` | 🟡 | `main.py` на M2/M5 | 58 |
+| M9 — UI на ядре `kubatron.*` | 🟡 | `main.py` на M2/M5, окно прогресса | 62 |
 | M10 — карта SG3.X в UI | 🟡 | `analysis/sensor_map.py` | UI |
 
-Итого: 6 готово, 5 частично, 0 не начато. Число тестов — 289.
+Итого: 6 готово, 5 частично, 0 не начато. Число тестов — 317.
 
 ---
 
@@ -145,7 +145,7 @@
 
 ---
 
-## 8. M6 — хранилище и baseline (🟡 SQLite и Retrospective реализованы в v1.13.0; baseline — следующий шаг)
+## 8. M6 — хранилище и baseline (🟡 SQLite и Retrospective реализованы в v1.13.0–v1.14.0; baseline — следующий шаг)
 
 ### 8.1 Зачем
 
@@ -397,7 +397,8 @@ PDF (без новых тяжёлых зависимостей — через ma
 ## 11. M9 — UI на ядре `kubatron.*` (🟡)
 
 **Есть:** UI использует M2 (`FrequencyModel`), M5 (`envelope`, `cepstrum`,
-`pwm`), карту датчиков; 58 UI-тестов.
+`pwm`), карту датчиков; окно прогресса разбора `ParseProgressWindow`
+(`progress_window.py`, события воркера через `queue.Queue`); 62 UI-теста.
 
 **Осталось:** заменить `parsers/rd2_parser.py` на `kubatron.parsers`
 в `_load_files`; показывать `QualityReport` (панель «Качество данных»,
@@ -406,7 +407,7 @@ PDF (без новых тяжёлых зависимостей — через ma
 `analysis_stat_spectrum` (или оставить как исторический слой с явной
 пометкой).
 
-**Критерии:** все 58 UI-тестов зелёные; эталоны v1.11 не изменились
+**Критерии:** все UI-тесты зелёные; эталоны v1.11 не изменились
 или перегенерированы с README; в UI виден хотя бы один гейт.
 
 ---
@@ -440,7 +441,9 @@ HSS); линии GMF1/GMF2 только как кандидаты с помет�
 
 | Версия | Дата | Главное |
 | --- | --- | --- |
-| **1.12.0** | 2026-12-13 | Документы разработки: PARSER, QUALITY, GUIDE, DATA_FINDINGS, ANALYSIS_PROMPT, этот план; проект SQLite для M6; очистка репозитория |
+| **1.14.0** | 2026-12-16 | Окно прогресса `ParseProgressWindow` (журнал, «Отмена», очередь событий); Retrospective: 4 чекбокса (равномерная шкала, окно 30 записей + прокрутка, подсветка, гистограмма зон), `NOT_COMPUTED` → «—»/«н/д N», клик по графику → таблица, фильтр дат, CSV, настройки в `~/.kubatron_settings.json`; 317 тестов |
+| 1.13.0 | 2026-12-15 | M6: локальная БД SQLite `data/kubatron.sqlite3`, автозапись архивов, окно Retrospective, RWD через M0; 289 тестов |
+| 1.12.0 | 2026-12-13 | Документы разработки: PARSER, QUALITY, GUIDE, DATA_FINDINGS, ANALYSIS_PROMPT, этот план; проект SQLite для M6; очистка репозитория |
 | 1.11.1 | 2026-12-13 | Единый источник версии, `docs/STATUS.md`, `AGENTS.md`, тест согласованности |
 | 1.11.0 | 2026-12-13 | Кепстр, ШИМ, `BEARING_HF`, допущение HSS, «запас до D» |
 | 1.10.0 | 2026-12-13 | Огибающая в UI, M5, M4, `SG3X_HSS` |

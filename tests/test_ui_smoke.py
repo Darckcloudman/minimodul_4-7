@@ -217,14 +217,14 @@ def test_background_parsing(viewer, sample_zip):
 
 
 def test_parsing_blocks_main_buttons(viewer, sample_zip):
-    """Пока идёт разбор, кнопки главного окна отключены, виден прогресс."""
+    """Пока идёт разбор, кнопки главного окна отключены, прогресс учитывается."""
     viewer._start_parsing([str(sample_zip)])
     assert viewer.select_btn.eventson is False
     assert viewer.buttons[0].eventson is False
     assert viewer.clear_btn.eventson is False
-    # Прогресс и «Отмена» вверху главного окна
-    assert viewer.progress_ax.get_visible() is True
-    assert viewer.cancel_btn.ax.get_visible() is True
+    assert viewer._progress_total == 1
+    # В безголовом Agg Tk-окно прогресса не создаётся
+    assert viewer._progress_window is None
 
     deadline = time.time() + 15
     while not viewer._parse_finished and time.time() < deadline:
@@ -233,21 +233,20 @@ def test_parsing_blocks_main_buttons(viewer, sample_zip):
 
     assert viewer.select_btn.eventson is True
     assert viewer.buttons[0].eventson is True
-    assert viewer.progress_ax.get_visible() is False
-    assert viewer.cancel_btn.ax.get_visible() is False
+    assert viewer._progress_done == 1
+    assert viewer._progress_window is None
 
 
 def test_progress_bar_fills(viewer, sample_zip):
-    """Заполнение полосы прогресса соответствует доле разобранных файлов."""
+    """Счётчик прогресса соответствует доле разобранных файлов."""
     viewer._start_parsing([str(sample_zip)] * 4)
     viewer._update_progress(2, 4)
-    assert abs(viewer._progress_fill.get_width() - 0.5) < 1e-9
-    assert '2 из 4' in viewer._progress_text.get_text()
-    assert 'Загрузка архивов' in viewer._progress_text.get_text()
+    assert viewer._progress_done == 2
+    assert viewer._progress_total == 4
 
     viewer._update_progress(4, 4)
-    assert abs(viewer._progress_fill.get_width() - 1.0) < 1e-9
-    assert '100%' in viewer._progress_text.get_text()
+    assert viewer._progress_done == 4
+    assert viewer._progress_total == 4
 
     deadline = time.time() + 15
     while not viewer._parse_finished and time.time() < deadline:
@@ -259,6 +258,7 @@ def test_parsing_cancel_keeps_list_empty(viewer, sample_zip):
     """Отмена разбора: список пуст, выбор архивов доступен снова."""
     viewer._start_parsing([str(sample_zip)] * 10)
     viewer._cancel_parsing()
+    assert viewer._parse_cancel is True
 
     deadline = time.time() + 15
     while not viewer._parse_finished and time.time() < deadline:
@@ -268,8 +268,93 @@ def test_parsing_cancel_keeps_list_empty(viewer, sample_zip):
     assert viewer.archives == []
     assert viewer.is_loading is False
     assert viewer.select_btn.eventson is True
-    assert viewer.progress_ax.get_visible() is False
     assert viewer.select_btn.label.get_text() == 'Выбрать архивы'
+
+
+def test_parse_progress_log_contains_result(viewer, sample_zip):
+    """Журнал прогресса: ✓ разобранный архив и строка SQLite (+1/дубль)."""
+    viewer._start_parsing([str(sample_zip)])
+
+    deadline = time.time() + 15
+    while not viewer._parse_finished and time.time() < deadline:
+        time.sleep(0.02)
+    viewer._parse_timer.callbacks[0]()
+
+    assert any(line.startswith('✓') for line in viewer._progress_log)
+    assert any(line.startswith('SQLite:') for line in viewer._progress_log)
+    assert viewer._progress_done == 1
+
+
+def test_progress_window_widgets():
+    """ParseProgressWindow: полоса, счётчик, журнал и «Отмена»."""
+    import tkinter as tk
+    from progress_window import ParseProgressWindow, detect_log_tag
+
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip('Tk недоступен')
+    root.withdraw()
+    cancelled = []
+    try:
+        win = ParseProgressWindow(root, on_cancel=lambda: cancelled.append(True))
+        win.set_total(4)
+        assert win.count_var.get() == '0 из 4 (0%)'
+        win.update_progress(2, 4)
+        assert win.count_var.get() == '2 из 4 (50%)'
+        assert abs(win.progress['value'] - 50.0) < 1e-9
+        assert '2 из 4' in win.status_var.get()
+
+        win.log('✓ WTG35 #36106', 'ok')
+        win.log('RWD → archive.zip')
+        win.log('✗ broken.zip: формат не распознан')
+        win.log('SQLite: +1 запись #36106 (WTG35)')
+        lines = win.log_lines()
+        assert len(lines) == 4
+        assert detect_log_tag('✓ ok') == 'ok'
+        assert detect_log_tag('RWD → x') == 'rwd'
+        assert detect_log_tag('✗ err') == 'error'
+        assert detect_log_tag('SQLite: дубль') == 'sqlite'
+
+        win.cancel_btn.invoke()
+        assert cancelled == [True]
+        assert win.cancelled is True
+        assert 'отмена' in win.status_var.get()
+        win.close()
+        assert win.closed is True
+    finally:
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass
+
+
+def test_save_last_dir_keeps_retro_settings(viewer, tmp_path, monkeypatch):
+    """main._save_last_dir не затирает ключи retro_* в общем JSON настроек."""
+    import json
+    import main
+
+    settings = tmp_path / '.kubatron_settings.json'
+    settings.write_text(json.dumps({'retro_order': True, 'retro_zones': False}),
+                        encoding='utf-8')
+    monkeypatch.setattr(main, 'SETTINGS_PATH', settings)
+    viewer._save_last_dir('D:/archives')
+
+    data = json.loads(settings.read_text(encoding='utf-8'))
+    assert data['last_dir'] == 'D:/archives'
+    assert data['retro_order'] is True
+    assert data['retro_zones'] is False
+
+
+def test_store_report_text(viewer):
+    """Строки журнала SQLite: +1 запись, дубль, ошибка."""
+    assert viewer._store_report_text({
+        'inserted': True, 'record_number': '36106', 'wtg_id': 'WTG35',
+    }) == 'SQLite: +1 запись #36106 (WTG35)'
+    assert viewer._store_report_text({
+        'inserted': False, 'record_number': '36106', 'wtg_id': 'WTG35',
+    }) == 'SQLite: дубль #36106 (WTG35)'
+    assert viewer._store_report_text({'error': 'disk full'}) == '✗ SQLite: disk full'
 
 
 def test_build_archive_label(viewer, sample_zip):

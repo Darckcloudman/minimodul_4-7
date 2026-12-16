@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-KUBATRON v1.13.0 - Cascade Spectrum Viewer
+KUBATRON v1.14.0 - Cascade Spectrum Viewer
 2D/3D визуализация спектров вибрации ветрогенераторов
 
 Стандарт: ISO 10816-21:2015 / ГОСТ 10816-21:2021
@@ -13,6 +13,7 @@ KUBATRON v1.13.0 - Cascade Spectrum Viewer
 import matplotlib; matplotlib.use('TkAgg')
 import sys
 import json
+import queue
 import threading
 from pathlib import Path
 from datetime import datetime
@@ -26,6 +27,7 @@ import tkinter as tk
 from tkinter import filedialog, scrolledtext
 
 sys.path.insert(0, str(Path(__file__).parent))
+from progress_window import ParseProgressWindow
 from parsers.rd2_parser import RD2Parser, VibrationAnalyzer, MultiSensorRD2Parser
 from analysis import (
     envelope_spectrum,
@@ -215,10 +217,10 @@ class CascadeSpectrumViewer:
         self._parse_finished = False
         self._parse_cancel = False
         self._progress_total = 0
-        self.progress_ax = None
-        self._progress_fill = None
-        self._progress_text = None
-        self.cancel_btn = None
+        self._progress_done = 0
+        self._progress_log = []
+        self._progress_queue = queue.Queue()
+        self._progress_window = None
         # Полосы зон под кнопками датчиков (только режим 2D)
         self.sensor_zone_strips = {}
         # Список архивов: геометрия строк, подсветка выбора и наведения
@@ -397,7 +399,6 @@ class CascadeSpectrumViewer:
         self._setup_empty_axes()
         self._add_buttons()
         self._add_right_panel()
-        self._add_progress_bar()
         self._buttons_created = True
         plt.show()
 
@@ -1268,35 +1269,6 @@ class CascadeSpectrumViewer:
         if self.freq_checks_title is not None:
             self.freq_checks_title.set_visible(visible)
 
-    def _add_progress_bar(self):
-        """Полоса «Загрузка архивов» вверху главного окна + «Отмена»."""
-        self.progress_ax = plt.axes([0.01, 0.951, 0.60, 0.030])
-        self.progress_ax.set_zorder(20)
-        self.progress_ax.set_xticks([])
-        self.progress_ax.set_yticks([])
-        self.progress_ax.set_xlim(0, 1)
-        self.progress_ax.set_ylim(0, 1)
-        self.progress_ax.set_facecolor('#ECEFF1')
-        for spine in self.progress_ax.spines.values():
-            spine.set_color('#90A4AE')
-        self._progress_fill = Rectangle((0.0, 0.0), 0.0, 1.0,
-                                        transform=self.progress_ax.transAxes,
-                                        facecolor='#2196F3', edgecolor='none', zorder=2)
-        self.progress_ax.add_patch(self._progress_fill)
-        self._progress_text = self.progress_ax.text(
-            0.5, 0.5, 'Загрузка архивов', transform=self.progress_ax.transAxes,
-            ha='center', va='center', fontsize=8, fontweight='bold',
-            color='#212121', zorder=3)
-        self.progress_ax.set_visible(False)
-
-        self.cancel_btn = self._make_button([0.617, 0.951, 0.075, 0.030], 'Отмена',
-                                            '#F44336', '#EF9A9A', fontsize=8)
-        self.cancel_btn.label.set_color('white')
-        self.cancel_btn.label.set_weight('bold')
-        self.cancel_btn.on_clicked(self._cancel_parsing)
-        self.cancel_btn.ax.set_zorder(21)
-        self.cancel_btn.ax.set_visible(False)
-
     def _update_channel_buttons(self):
         """Подсветить активный канал."""
         for mode, btn in self.channel_buttons.items():
@@ -1440,10 +1412,19 @@ class CascadeSpectrumViewer:
         return str(Path.home())
 
     def _save_last_dir(self, directory):
-        """Запомнить папку выбора архивов между запусками."""
+        """Запомнить папку выбора архивов между запусками (не затирая прочие ключи)."""
         try:
+            data = {}
+            if SETTINGS_PATH.exists():
+                try:
+                    loaded = json.loads(SETTINGS_PATH.read_text(encoding='utf-8'))
+                    if isinstance(loaded, dict):
+                        data = loaded
+                except Exception:
+                    data = {}
+            data['last_dir'] = str(directory)
             SETTINGS_PATH.write_text(
-                json.dumps({'last_dir': str(directory)}, ensure_ascii=False),
+                json.dumps(data, ensure_ascii=False, indent=2),
                 encoding='utf-8'
             )
         except Exception:
@@ -1488,6 +1469,9 @@ class CascadeSpectrumViewer:
         self._parse_results = []
         self._parse_finished = False
         self._parse_cancel = False
+        self._progress_queue = queue.Queue()
+        self._progress_log = []
+        self._progress_done = 0
         self._set_ui_blocked(True)
         self._show_progress(len(file_paths))
         self._update_checkboxes()
@@ -1519,37 +1503,93 @@ class CascadeSpectrumViewer:
             except Exception:
                 pass
 
+    def _progress_master(self):
+        """Tk-окно главного приложения (None в безголовом режиме Agg)."""
+        try:
+            widget = self.fig.canvas.get_tk_widget()
+            return widget.winfo_toplevel()
+        except Exception:
+            return None
+
     def _show_progress(self, total):
-        """Показать полосу «Загрузка архивов» вверху главного окна."""
-        self._progress_total = max(1, int(total))
-        self._progress_fill.set_width(0.0)
-        self._progress_text.set_text(f'Загрузка архивов: 0 из {total}')
-        self.progress_ax.set_visible(True)
-        self.cancel_btn.ax.set_visible(True)
-        self.cancel_btn.eventson = True
+        """Открыть окно прогресса разбора архивов."""
+        total = max(1, int(total))
+        self._progress_total = total
+        self._progress_done = 0
+        self._progress_log = []
+        if self._progress_window is not None:
+            try:
+                self._progress_window.close()
+            except Exception:
+                pass
+            self._progress_window = None
+        master = self._progress_master()
+        if master is None:
+            return
+        try:
+            self._progress_window = ParseProgressWindow(
+                master, on_cancel=self._cancel_parsing,
+            )
+            self._progress_window.set_total(total)
+        except Exception as e:
+            print(f'Progress window error: {e}')
+            self._progress_window = None
 
     def _hide_progress(self):
-        """Скрыть полосу «Загрузка архивов»."""
-        self.progress_ax.set_visible(False)
-        self.cancel_btn.ax.set_visible(False)
+        """Закрыть окно прогресса разбора архивов."""
+        if self._progress_window is not None:
+            try:
+                self._progress_window.close()
+            except Exception:
+                pass
+            self._progress_window = None
 
     def _update_progress(self, done, total):
-        """Обновить заполнение полосы и счётчик «N из M»."""
+        """Обновить полосу и счётчик «N из M (P%)» в окне прогресса."""
         total = max(1, int(total))
-        fraction = min(1.0, max(0.0, done / total))
-        self._progress_fill.set_width(fraction)
-        if not self._parse_cancel:
-            self._progress_text.set_text(
-                f'Загрузка архивов: {done} из {total} ({int(fraction * 100)}%)')
+        done = max(0, min(int(done), total))
+        self._progress_total = total
+        self._progress_done = done
+        if self._progress_window is not None:
+            try:
+                self._progress_window.update_progress(done, total)
+            except Exception:
+                pass
+
+    def _emit_progress(self, kind, *payload):
+        """Положить событие прогресса в очередь (вызывается из воркера)."""
+        self._progress_queue.put((kind,) + payload)
+
+    def _drain_progress_events(self):
+        """Забрать события воркера в главном потоке и обновить окно/журнал."""
+        while True:
+            try:
+                event = self._progress_queue.get_nowait()
+            except queue.Empty:
+                break
+            kind = event[0]
+            if kind == 'log':
+                text = event[1]
+                tag = event[2] if len(event) > 2 else None
+                self._progress_log.append(text)
+                if self._progress_window is not None:
+                    try:
+                        self._progress_window.log(text, tag)
+                    except Exception:
+                        pass
+            elif kind == 'progress' and len(event) >= 2:
+                self._progress_done = int(event[1])
 
     def _cancel_parsing(self, event=None):
         """Отмена разбора: список остаётся пустым, выбор архивов доступен заново."""
         if self._parse_finished:
             return
         self._parse_cancel = True
-        self._progress_text.set_text('Загрузка архивов: отмена...')
-        self.fig.canvas.draw_idle()
-        self.fig.canvas.flush_events()
+        if self._progress_window is not None:
+            try:
+                self._progress_window.mark_cancelled()
+            except Exception:
+                pass
 
     @staticmethod
     def _parse_rwd_archives(fp):
@@ -1563,11 +1603,17 @@ class CascadeSpectrumViewer:
         return adapt_archive_result(result)
 
     def _parse_worker(self, file_paths):
-        """Фоновый разбор ZIP-архивов (без обращения к UI)."""
+        """Фоновый разбор ZIP-архивов (без обращения к UI).
+
+        Всё, что должно попасть в окно прогресса, кладётся в очередь
+        ``_progress_queue``; главный поток забирает события в ``_poll_parsing``.
+        """
         results = []
+        total = len(file_paths)
         for i, fp in enumerate(file_paths, 1):
             if self._parse_cancel:
                 break
+            name = Path(fp).name
             try:
                 parsers = []
                 parser = MultiSensorRD2Parser(fp)
@@ -1576,18 +1622,34 @@ class CascadeSpectrumViewer:
                 else:
                     # RWD-контейнеры (вложенный ZIP) и смешанные архивы
                     parsers = self._parse_rwd_archives(fp)
+                    if parsers:
+                        self._emit_progress('log', f'RWD → {name}', 'rwd')
                 if not parsers:
+                    self._emit_progress(
+                        'log', f'✗ {name}: формат не распознан', 'error')
                     print(f'  Error parsing {fp}: формат не распознан')
                 for parser in parsers:
                     archive = self._build_archive(fp, parser)
                     if archive:
                         results.append(archive)
+                        self._emit_progress(
+                            'log',
+                            f"✓ {archive['label']} ({archive['time']})",
+                            'ok',
+                        )
                         print(f"  Parsed: {archive['label']} ({archive['time']})")
                         if not self._parse_cancel:
-                            self._store_archive(archive)
+                            report = self._store_archive(archive)
+                            text = self._store_report_text(report)
+                            if text:
+                                tag = ('error' if report and report.get('error')
+                                       else 'sqlite')
+                                self._emit_progress('log', text, tag)
             except Exception as e:
+                self._emit_progress('log', f'✗ {name}: {e}', 'error')
                 print(f'  Error parsing {fp}: {e}')
             self._parse_done = i
+            self._emit_progress('progress', i, total)
         self._parse_results = results
         self._parse_finished = True
 
@@ -1633,13 +1695,13 @@ class CascadeSpectrumViewer:
     def _poll_parsing(self):
         """Опрос прогресса фонового парсинга (главный поток)."""
         def poll():
+            self._drain_progress_events()
             total = self._parse_total or 1
             done = min(self._parse_done, total)
             self._update_progress(done, total)
             if not self._parse_finished:
-                self.fig.canvas.draw_idle()
-                self.fig.canvas.flush_events()
                 return True
+            self._drain_progress_events()
             # Финализация в главном потоке: чек-боксы и разблокировка UI
             canceled = self._parse_cancel
             self.archives = [] if canceled else self._parse_results
@@ -3117,24 +3179,34 @@ class CascadeSpectrumViewer:
     # ─── RETROSPECTIVE (M6) ───
 
     def _store_archive(self, archive):
-        """Автоматически записать открытый архив в локальную БД SQLite."""
+        """Автоматически записать открытый архив в локальную БД SQLite.
+
+        Возвращает отчёт ``import_parsed_archive`` (или ``{'error': ...}``);
+        текст для журнала формирует ``_store_report_text``.
+        """
         try:
             from kubatron.store import Store, import_parsed_archive
 
             store = Store.open()
-            report = import_parsed_archive(
+            return import_parsed_archive(
                 store, archive.get('path'), archive.get('parsed'), archive,
             )
-            if report.get('error'):
-                print(f'  SQLite: {report["error"]}')
-            elif report.get('inserted'):
-                print(f'  SQLite: +1 запись #{report.get("record_number")} '
-                      f'({report.get("wtg_id")})')
-            else:
-                print(f'  SQLite: дубль #{report.get("record_number")} '
-                      f'({report.get("wtg_id")})')
         except Exception as e:
             print(f'  SQLite error: {e}')
+            return {'error': str(e)}
+
+    @staticmethod
+    def _store_report_text(report):
+        """Строка журнала по отчёту записи архива в SQLite."""
+        if not report:
+            return None
+        if report.get('error'):
+            return f'✗ SQLite: {report["error"]}'
+        if report.get('inserted'):
+            return (f'SQLite: +1 запись #{report.get("record_number")} '
+                    f'({report.get("wtg_id")})')
+        return (f'SQLite: дубль #{report.get("record_number")} '
+                f'({report.get("wtg_id")})')
 
     def _show_retrospective(self, event=None):
         """Окно Retrospective: виброскорость по ВЭУ из локальной БД SQLite."""

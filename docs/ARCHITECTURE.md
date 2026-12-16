@@ -9,15 +9,18 @@
 ```
 minimodul_4-7/
 ├── main.py                          # Главный модуль (CascadeSpectrumViewer)
+├── progress_window.py               # Окно прогресса разбора (ParseProgressWindow)
+├── retrospective_window.py          # M6: окно Retrospective (Tk + matplotlib)
 ├── CascadeSpectrumTest.bat          # BAT-файл запуска
 ├── requirements.txt                 # Зависимости
 ├── README.md                        # Главное описание
 ├── CHANGELOG.md                     # История версий
 ├── KODA.md                          # Инструкционный контекст проекта
-├── kubatron/                        # Ядро анализа M0–M5 (без UI, numpy)
+├── kubatron/                        # Ядро анализа M0–M6 (без UI, numpy)
 │   ├── parsers/                     # M0: ArchiveReader, ChannelData, HeaderParser
 │   ├── quality/                     # M1, M4: проверки, гейты, зоны, режим работы
-│   └── analysis/                    # M2–M5: FrequencyModel, resolvability, спектр, огибающая/кепстр/ШИМ
+│   ├── analysis/                    # M2–M5: FrequencyModel, resolvability, спектр, огибающая/кепстр/ШИМ
+│   └── store/                       # M6: SQLite-хранилище (store.py, scales.py, ingest.py)
 ├── config/                          # kubatron_frequencies.json, quality_gates.json
 ├── analysis/                        # Диагностика (v1.11.0), только numpy
 │   ├── __init__.py                  # Реэкспорт публичных функций
@@ -31,7 +34,7 @@ minimodul_4-7/
 ├── utils/
 │   ├── __init__.py
 │   └── conversions.py              # Преобразование единиц
-├── tests/                           # pytest: 255 тестов, backend Agg
+├── tests/                           # pytest: 317 тестов, backend Agg
 │   ├── conftest.py                  # Фикстуры: синтетические .rd2/ZIP, viewer
 │   ├── test_parser.py
 │   ├── test_analyzer.py
@@ -43,8 +46,10 @@ minimodul_4-7/
 │   ├── test_stat_spectrum.py        # M3
 │   ├── test_operating_mode.py       # M4: режимы записи
 │   ├── test_m5_methods.py           # M5: огибающая, кепстр, ШИМ
+│   ├── test_store.py                # M6: SQLite-хранилище, шкала зон, импорт архивов
+│   ├── test_retrospective.py        # M6: окно Retrospective (чекбоксы, подсветка, гистограмма зон)
 │   ├── test_version_consistency.py  # версия и статус совпадают во всех документах
-│   └── test_ui_smoke.py             # UI: каналы, панель, заключение, огибающая, кепстр, ШИМ
+│   └── test_ui_smoke.py             # UI: каналы, панель, прогресс-окно, заключение, огибающая, кепстр, ШИМ
 ├── docs/
 │   ├── ISO_10816.md                 # Стандарт ISO 10816
 │   ├── ALGORITHMS.md                # Алгоритмы (FFT, RMS, пики, огибающая, прогноз)
@@ -93,7 +98,8 @@ minimodul_4-7/
 | `_setup_axes()` | Настройка осей и легенды |
 | `_add_buttons()` | Создание кнопок датчиков, Bands, Peaks, Y/dB/Hz/Огиб. |
 | `_add_right_panel()` | Каналы, список архивов, индикатор ISO, заключение |
-| `_add_progress_bar()` | Полоса «Загрузка архивов» вверху окна + «Отмена» |
+| `_show_progress(total)` / `_hide_progress()` | Окно прогресса `ParseProgressWindow` (`progress_window.py`): полоса, счётчик, «Отмена», журнал |
+| `_emit_progress()` / `_drain_progress_events()` | События воркера через `queue.Queue` → журнал/счётчик в главном потоке |
 | `_set_mode(target)` | Переключение 2D ⇄ 3D (2D требует ровно 1 запись) |
 | `_update_mode_btn()` | Подсветка активной из двух кнопок режима |
 | `_update_checkboxes()` | Список архивов: окно 14 строк, 8 зон, номер, мм/с |

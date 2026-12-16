@@ -6,23 +6,35 @@ KUBATRON — окно Retrospective (M6).
 - выбор ВЭУ (WTG1 … WTG57) и датчиков 01–08;
 - график виброскорости (мм/с) по датам записей с кусочно-линейной
   шкалой зон ISO 10816-21 (A/B/C/D равной высоты 0…4);
+- равномерная шкала «По порядку записей» (X = 0…N−1) и окно 30 записей
+  с горизонтальной прокруткой;
+- подсветка выбранной строки таблицы (мигающие маркеры + вертикальная
+  линия), обратная связь «клик по графику → строка таблицы»;
 - таблица записей (№, дата/время, RPM, кВт, зоны и мм/с по 01–08);
-- строка состояния БД: подключение, путь, вес, всего записей, ВЭУ;
-- сводка динамики по датчикам (последнее, мин/макс, Δ, наклон).
+- гистограмма зон A/B/C/D по датчикам 01–08 справа от таблицы
+  (NOT_COMPUTED — серой подписью «н/д N» под группой);
+- фильтр по датам, экспорт текущей таблицы и статистики зон в CSV;
+- строка состояния БД, сводка динамики по датчикам;
+- настройки чекбоксов сохраняются в ``~/.kubatron_settings.json``.
 
 Окно открывается кнопкой «Retrospective» на главной панели KUBATRON.
 """
 
 from __future__ import annotations
 
+import csv
+import json
 import tkinter as tk
-from datetime import datetime
-from tkinter import ttk
+from datetime import date, datetime
+from pathlib import Path
+from tkinter import filedialog, ttk
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import matplotlib.dates as mdates
+import numpy as np
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
+from matplotlib.ticker import FuncFormatter, MultipleLocator
 
 from kubatron.store import (
     ZONE_ORDER,
@@ -64,6 +76,36 @@ BG = '#2B2B2B'
 FG = '#E0E0E0'
 PANEL_BG = '#1E1E1E'
 
+# Файл настроек пользователя (общий с main.py: last_dir + ключи retro_*)
+SETTINGS_PATH = Path.home() / '.kubatron_settings.json'
+
+# Чекбоксы: ключ -> (ключ в JSON, значение по умолчанию)
+SETTINGS_KEYS = {
+    'order': 'retro_order',
+    'window': 'retro_window',
+    'highlight': 'retro_highlight',
+    'zones': 'retro_zones',
+}
+DEFAULT_OPTIONS = {
+    'order': False,
+    'window': False,
+    'highlight': True,
+    'zones': True,
+}
+
+# Окно прокрутки в равномерном режиме, записей
+WINDOW_SIZE = 30
+# Период мигания маркеров выбранной записи, мс
+BLINK_MS = 400
+
+# Подсказки к чекбоксам
+OPTION_TOOLTIPS = {
+    'order': 'X = 0…N−1 вместо дат, без временных провалов',
+    'window': 'Окно 30 записей + горизонтальный скроллбар',
+    'highlight': 'Мигающие маркеры выбранной строки таблицы',
+    'zones': 'Гистограмма A/B/C/D по датчикам 01–08 справа от таблицы',
+}
+
 
 def parse_recorded_at(value: Any) -> Optional[datetime]:
     """Разобрать дату/время записи из БД (ISO или ДД.ММ.ГГГГ)."""
@@ -77,6 +119,19 @@ def parse_recorded_at(value: Any) -> Optional[datetime]:
         except ValueError:
             continue
     return None
+
+
+def _parse_filter_date(text: Any) -> Tuple[bool, Optional[date]]:
+    """Разобрать дату фильтра (ДД.ММ.ГГГГ / ГГГГ-ММ-ДД); пусто — (True, None)."""
+    value = str(text or '').strip()
+    if not value:
+        return True, None
+    for fmt in ('%d.%m.%Y', '%Y-%m-%d', '%d.%m.%y'):
+        try:
+            return True, datetime.strptime(value, fmt).date()
+        except ValueError:
+            continue
+    return False, None
 
 
 def slope_per_week(points: Sequence[Tuple[datetime, float]]) -> Optional[float]:
@@ -96,20 +151,156 @@ def slope_per_week(points: Sequence[Tuple[datetime, float]]) -> Optional[float]:
     return sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys)) / denom
 
 
+def markevery_for(count: int) -> int:
+    """Прореживание маркеров: при 500+ точках рисуем не каждую."""
+    count = int(count)
+    if count <= 500:
+        return 1
+    return max(1, count // 200)
+
+
+def format_zone_tooltip(sensor_id: int, zone: str, count: int,
+                        total: int) -> str:
+    """Текст подсказки гистограммы: «Датчик 06 | Зона B: 12 из 51 (23.5 %)»."""
+    sid = int(sensor_id)
+    if total <= 0:
+        return f'Датчик {sid:02d} | нет данных'
+    if zone == 'NOT_COMPUTED':
+        return f'Датчик {sid:02d} | нет данных: {count} из {total}'
+    pct = count / total * 100.0
+    return f'Датчик {sid:02d} | Зона {zone}: {count} из {total} ({pct:.1f} %)'
+
+
+def load_retro_settings(path: Optional[Any] = None) -> Dict[str, bool]:
+    """Прочитать настройки чекбоксов Retrospective из JSON (с умолчаниями)."""
+    target = Path(path) if path is not None else SETTINGS_PATH
+    result = dict(DEFAULT_OPTIONS)
+    try:
+        data = json.loads(target.read_text(encoding='utf-8'))
+    except Exception:
+        return result
+    if not isinstance(data, dict):
+        return result
+    for key, storage_key in SETTINGS_KEYS.items():
+        if storage_key in data:
+            result[key] = bool(data[storage_key])
+    if not result['order']:
+        result['window'] = False
+    return result
+
+
+def save_retro_settings(options: Dict[str, bool],
+                        path: Optional[Any] = None) -> bool:
+    """Сохранить настройки Retrospective в общий JSON, не затирая прочие ключи."""
+    target = Path(path) if path is not None else SETTINGS_PATH
+    try:
+        data: Dict[str, Any] = {}
+        if target.exists():
+            try:
+                loaded = json.loads(target.read_text(encoding='utf-8'))
+                if isinstance(loaded, dict):
+                    data = loaded
+            except Exception:
+                data = {}
+        for key, storage_key in SETTINGS_KEYS.items():
+            data[storage_key] = bool(options.get(key, DEFAULT_OPTIONS[key]))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(data, ensure_ascii=False, indent=2),
+                          encoding='utf-8')
+        return True
+    except Exception:
+        return False
+
+
+class _Tooltip:
+    """Простая всплывающая подсказка для Tk-виджета."""
+
+    def __init__(self, widget: tk.Misc, text: str):
+        self.widget = widget
+        self.text = text
+        self.tip: Optional[tk.Toplevel] = None
+        widget.bind('<Enter>', self._show, add='+')
+        widget.bind('<Leave>', self._hide, add='+')
+        widget.bind('<ButtonPress>', self._hide, add='+')
+
+    def _show(self, event=None) -> None:
+        if self.tip is not None:
+            return
+        try:
+            x = self.widget.winfo_rootx() + 16
+            y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+            self.tip = tk.Toplevel(self.widget)
+            self.tip.wm_overrideredirect(True)
+            self.tip.wm_geometry(f'+{x}+{y}')
+            tk.Label(
+                self.tip, text=self.text, bg='#37474F', fg=FG,
+                font=('Segoe UI', 8), padx=6, pady=3,
+                wraplength=320, justify='left',
+            ).pack()
+        except tk.TclError:
+            self.tip = None
+
+    def _hide(self, event=None) -> None:
+        if self.tip is not None:
+            try:
+                self.tip.destroy()
+            except tk.TclError:
+                pass
+            self.tip = None
+
+
+def attach_tooltip(widget: tk.Misc, text: str) -> tk.Misc:
+    """Прикрепить подсказку к виджету и вернуть сам виджет."""
+    widget._tooltip = _Tooltip(widget, text)  # type: ignore[attr-defined]
+    return widget
+
+
 class RetrospectiveWindow:
     """Окно ретроспективы виброскорости по ВЭУ из локальной БД."""
 
-    def __init__(self, root: tk.Tk, db_path: Optional[str] = None):
+    def __init__(self, root: tk.Tk, db_path: Optional[str] = None,
+                 settings_path: Optional[Any] = None):
         self.root = root
         self.store = Store(db_path)
+        self.settings_path = (Path(settings_path) if settings_path is not None
+                              else SETTINGS_PATH)
+        self._options_state = load_retro_settings(self.settings_path)
+
+        self._all_records: List[Any] = []
         self._records: List[Any] = []
+        self._record_by_id: Dict[int, Any] = {}
+        self._x_by_id: Dict[int, float] = {}
         self._wtg: Optional[str] = None
         self._sort_col: Optional[str] = None
         self._sort_reverse = False
         self._chart_points: List[Dict[str, Any]] = []
+        self._gap_points: List[float] = []
         self._sensor_vars: Dict[int, tk.BooleanVar] = {}
         self._sensor_checks: Dict[int, tk.Checkbutton] = {}
         self.sensor_color_bars: Dict[int, tk.Frame] = {}
+        self._option_checks: Dict[str, tk.Checkbutton] = {}
+
+        # Фильтр по датам
+        self._filter_from: Optional[date] = None
+        self._filter_to: Optional[date] = None
+
+        # Подсветка выбранной записи
+        self._selected_record_id: Optional[int] = None
+        self._blink_job: Optional[str] = None
+        self._blink_state = True
+        self._highlight = None
+        self._vline = None
+
+        # Прокрутка равномерной шкалы
+        self._scroll_start = 0
+        self._scrollbar_visible = False
+
+        # Гистограмма зон
+        self._zone_stats: Dict[int, Dict[str, int]] = {}
+        self._zone_total = 0
+        self._hist_bars: Dict[Tuple[int, str], Any] = {}
+        self._hist_visible = False
+
         # master=root обязателен: в главном окне KUBATRON уже есть свой Tk-корень
         # (TkAgg), и переменная без master привязалась бы к чужому интерпретатору.
         self._wtg_var = tk.StringVar(master=root)
@@ -117,6 +308,12 @@ class RetrospectiveWindow:
             master=root,
             value='Наведите курсор на точку графика — появится подпись записи.',
         )
+        self._hist_hover_var = tk.StringVar(
+            master=root,
+            value='Наведите курсор на столбец — состав зон датчика.',
+        )
+        self._date_from_var = tk.StringVar(master=root, value='')
+        self._date_to_var = tk.StringVar(master=root, value='')
         self._last_stats_key: Optional[Tuple[Any, ...]] = None
         self._build_ui()
         self.refresh()
@@ -125,9 +322,24 @@ class RetrospectiveWindow:
     # ------------------------------------------------------------------
     # Интерфейс
     # ------------------------------------------------------------------
+    def _option_check(self, parent: tk.Misc, key: str, text: str,
+                      variable: tk.BooleanVar) -> tk.Checkbutton:
+        check = tk.Checkbutton(
+            parent, text=text, variable=variable,
+            command=self._on_option_changed,
+            bg=BG, fg=FG, selectcolor='#78909C',
+            activebackground=BG, activeforeground=FG,
+            disabledforeground='#777777',
+            font=('Segoe UI', 9), highlightthickness=0, bd=0,
+            padx=2, pady=0,
+        )
+        attach_tooltip(check, OPTION_TOOLTIPS[key])
+        self._option_checks[key] = check
+        return check
+
     def _build_ui(self) -> None:
         self.root.title('KUBATRON — Retrospective')
-        self.root.geometry('1300x900')
+        self.root.geometry('1360x960')
         self.root.configure(bg=BG)
 
         self.db_label = tk.Label(
@@ -196,20 +408,89 @@ class RetrospectiveWindow:
             activebackground='#1976D2', activeforeground='white',
             font=('Segoe UI', 9, 'bold'), relief=tk.FLAT, padx=12,
         ).pack(side=tk.RIGHT)
+        tk.Button(
+            top, text='Экспорт CSV', command=self._export_csv_dialog,
+            bg='#455A64', fg='white', activebackground='#607D8B',
+            activeforeground='white', font=('Segoe UI', 9, 'bold'),
+            relief=tk.FLAT, padx=10,
+        ).pack(side=tk.RIGHT, padx=(0, 6))
 
-        self.fig = Figure(figsize=(12, 4.6), dpi=100, facecolor='white')
+        # Полоса режимов: 4 чекбокса + фильтр по датам + сброс
+        options = tk.Frame(self.root, bg=BG)
+        options.pack(fill=tk.X, padx=10, pady=(0, 2))
+
+        self._order_var = tk.BooleanVar(
+            master=self.root, value=bool(self._options_state['order']))
+        self._window_var = tk.BooleanVar(
+            master=self.root, value=bool(self._options_state['window']))
+        self._highlight_var = tk.BooleanVar(
+            master=self.root, value=bool(self._options_state['highlight']))
+        self._zones_var = tk.BooleanVar(
+            master=self.root, value=bool(self._options_state['zones']))
+
+        self._option_check(options, 'order', 'По порядку записей',
+                           self._order_var).pack(side=tk.LEFT, padx=(0, 6))
+        window_check = self._option_check(
+            options, 'window', 'Фикс. шаг + прокрутка', self._window_var)
+        window_check.pack(side=tk.LEFT, padx=(0, 6))
+        self._option_check(options, 'highlight', 'Подсветка записи',
+                           self._highlight_var).pack(side=tk.LEFT, padx=(0, 6))
+        self._option_check(options, 'zones', 'Статистика зон',
+                           self._zones_var).pack(side=tk.LEFT, padx=(0, 12))
+
+        tk.Label(options, text='Даты с', bg=BG, fg='#B0BEC5',
+                 font=('Segoe UI', 8)).pack(side=tk.LEFT)
+        tk.Entry(
+            options, textvariable=self._date_from_var, width=11,
+            bg=PANEL_BG, fg=FG, insertbackground=FG, relief=tk.FLAT,
+            font=('Consolas', 9),
+        ).pack(side=tk.LEFT, padx=(4, 4))
+        tk.Label(options, text='по', bg=BG, fg='#B0BEC5',
+                 font=('Segoe UI', 8)).pack(side=tk.LEFT)
+        tk.Entry(
+            options, textvariable=self._date_to_var, width=11,
+            bg=PANEL_BG, fg=FG, insertbackground=FG, relief=tk.FLAT,
+            font=('Consolas', 9),
+        ).pack(side=tk.LEFT, padx=(4, 4))
+        tk.Button(
+            options, text='Применить', command=self._apply_date_filter,
+            bg='#455A64', fg='white', activebackground='#607D8B',
+            activeforeground='white', font=('Segoe UI', 8),
+            relief=tk.FLAT, padx=8, pady=0,
+        ).pack(side=tk.LEFT, padx=(2, 6))
+        tk.Button(
+            options, text='Сброс', command=self._reset_view,
+            bg='#455A64', fg='white', activebackground='#607D8B',
+            activeforeground='white', font=('Segoe UI', 8),
+            relief=tk.FLAT, padx=8, pady=0,
+        ).pack(side=tk.LEFT)
+
+        self.chart_frame = tk.Frame(self.root, bg=BG)
+        self.chart_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=4)
+        self.fig = Figure(figsize=(12, 4.0), dpi=100, facecolor='white')
         self.ax = self.fig.add_subplot(111)
-        self.canvas = FigureCanvasTkAgg(self.fig, master=self.root)
-        self.canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True, padx=10, pady=4)
+        self.canvas = FigureCanvasTkAgg(self.fig, master=self.chart_frame)
+        self.canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+        self._x_scrollbar = ttk.Scrollbar(
+            self.chart_frame, orient=tk.HORIZONTAL, command=self._on_x_scroll)
         self.canvas.mpl_connect('motion_notify_event', self._on_mouse_move)
+        self.canvas.mpl_connect('button_press_event', self._on_chart_click)
+        self.canvas.mpl_connect('scroll_event', self._on_scroll)
 
         tk.Label(
             self.root, textvariable=self._hover_var, bg=BG, fg='#90CAF9',
             font=('Consolas', 9), anchor='w',
         ).pack(fill=tk.X, padx=10)
 
-        table_frame = tk.Frame(self.root, bg=BG)
-        table_frame.pack(fill=tk.BOTH, expand=False, padx=10, pady=4)
+        # Нижняя часть: таблица 65 % / гистограмма зон 35 %
+        self.paned = tk.PanedWindow(
+            self.root, orient=tk.HORIZONTAL, bg=BG,
+            sashwidth=4, bd=0, sashrelief=tk.FLAT, showhandle=False,
+        )
+        self.paned.pack(fill=tk.BOTH, expand=False, padx=10, pady=4)
+        self.table_frame = tk.Frame(self.paned, bg=BG)
+        self.hist_frame = tk.Frame(self.paned, bg=BG)
+
         style.configure('Retro.Treeview', background=PANEL_BG,
                         fieldbackground=PANEL_BG, foreground=FG,
                         rowheight=22, font=('Consolas', 9))
@@ -233,7 +514,7 @@ class RetrospectiveWindow:
             'zones': 150, 'velocities': 440,
         }
         self.tree = ttk.Treeview(
-            table_frame, columns=columns, show='headings', height=8,
+            self.table_frame, columns=columns, show='headings', height=8,
             style='Retro.Treeview',
         )
         for col in columns:
@@ -242,7 +523,7 @@ class RetrospectiveWindow:
             anchor = 'w' if col in ('recorded_at', 'zones', 'velocities') else 'center'
             self.tree.column(col, width=widths[col], anchor=anchor)
 
-        scrollbar = ttk.Scrollbar(table_frame, orient='vertical',
+        scrollbar = ttk.Scrollbar(self.table_frame, orient=tk.VERTICAL,
                                   command=self.tree.yview)
         self.tree.configure(yscrollcommand=scrollbar.set)
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -250,12 +531,85 @@ class RetrospectiveWindow:
         self.tree.tag_configure('zone_B', background='#3A3520')
         self.tree.tag_configure('zone_C', background='#4A2B12')
         self.tree.tag_configure('zone_D', background='#4A1818')
+        self.tree.tag_configure('nodata', foreground='#9E9E9E')
+        self.tree.bind('<<TreeviewSelect>>', self._on_tree_select)
+
+        self.hist_fig = Figure(figsize=(4.4, 2.4), dpi=100, facecolor='white')
+        self.hist_ax = self.hist_fig.add_subplot(111)
+        self.hist_canvas = FigureCanvasTkAgg(self.hist_fig, master=self.hist_frame)
+        self.hist_canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+        self.hist_canvas.mpl_connect('motion_notify_event', self._on_hist_motion)
+        tk.Label(
+            self.hist_frame, textvariable=self._hist_hover_var, bg=BG,
+            fg='#90CAF9', font=('Consolas', 8), anchor='w', justify='left',
+            wraplength=420,
+        ).pack(fill=tk.X)
 
         self.summary_label = tk.Label(
             self.root, text='Сводка динамики: нет данных', bg=BG, fg='#B0BEC5',
             font=('Consolas', 9), anchor='w', justify='left',
         )
         self.summary_label.pack(fill=tk.X, padx=10, pady=(2, 8))
+
+        # Начальное состояние чекбоксов/панелей
+        window_check.configure(
+            state=tk.NORMAL if self._order_var.get() else tk.DISABLED)
+        self.paned.add(self.table_frame, stretch='always', minsize=420)
+        self._set_zones_visible(bool(self._zones_var.get()))
+
+    def _apply_pane_layout(self) -> None:
+        """Выставить перегородку таблица/гистограмма в пропорции 65/35."""
+        if not self._hist_visible:
+            return
+        try:
+            self.root.update_idletasks()
+            width = self.paned.winfo_width()
+            if width > 20:
+                self.paned.sash_place(0, int(width * 0.65), 1)
+        except tk.TclError:
+            pass
+
+    def _set_zones_visible(self, visible: bool) -> None:
+        """Показать/скрыть правую панель статистики зон."""
+        self._hist_visible = bool(visible)
+        panes = tuple(str(p) for p in self.paned.panes())
+        hist_name = str(self.hist_frame)
+        if visible:
+            if hist_name not in panes:
+                self.paned.add(self.hist_frame, stretch='never', minsize=240)
+            try:
+                self.root.after_idle(self._apply_pane_layout)
+            except tk.TclError:
+                pass
+        elif hist_name in panes:
+            self.paned.forget(self.hist_frame)
+
+    def _options(self) -> Dict[str, bool]:
+        """Текущее состояние 4 чекбоксов."""
+        return {
+            'order': bool(self._order_var.get()),
+            'window': bool(self._window_var.get()),
+            'highlight': bool(self._highlight_var.get()),
+            'zones': bool(self._zones_var.get()),
+        }
+
+    def _on_option_changed(self) -> None:
+        """Обработчик 4 чекбоксов: шкала, прокрутка, подсветка, гистограмма."""
+        order = bool(self._order_var.get())
+        if not order:
+            self._window_var.set(False)
+            self._scroll_start = 0
+        self._option_checks['window'].configure(
+            state=tk.NORMAL if order else tk.DISABLED)
+        if not self._highlight_var.get():
+            self._stop_blink()
+            if self._highlight is not None:
+                self._highlight.set_visible(False)
+            if self._vline is not None:
+                self._vline.set_visible(False)
+        self._set_zones_visible(bool(self._zones_var.get()))
+        save_retro_settings(self._options(), self.settings_path)
+        self._redraw_chart()
 
     # ------------------------------------------------------------------
     # Данные
@@ -319,10 +673,8 @@ class RetrospectiveWindow:
         else:
             self._wtg_var.set('')
             self._wtg = None
-            self._records = []
-            self._fill_table()
-            self._redraw_chart()
-            self._update_summary()
+            self._all_records = []
+            self._refresh_records()
 
     def _on_wtg_changed(self, event=None) -> None:
         wtg = self._current_wtg()
@@ -339,10 +691,45 @@ class RetrospectiveWindow:
         if wtg_id == self._wtg:
             return
         self._wtg = wtg_id
-        self._records = self.store.records_for_wtg(wtg_id)
+        self._all_records = self.store.records_for_wtg(wtg_id)
+        self._scroll_start = 0
+        self._refresh_records()
+
+    def _refresh_records(self) -> None:
+        """Применить фильтр по датам и перестроить таблицу/график/сводку."""
+        records = list(self._all_records)
+        if self._filter_from is not None or self._filter_to is not None:
+            filtered = []
+            for rec in records:
+                dt = parse_recorded_at(rec.recorded_at)
+                if dt is None:
+                    continue
+                day = dt.date()
+                if self._filter_from is not None and day < self._filter_from:
+                    continue
+                if self._filter_to is not None and day > self._filter_to:
+                    continue
+                filtered.append(rec)
+            records = filtered
+        self._records = records
+        self._clear_highlight()
         self._fill_table()
         self._redraw_chart()
         self._update_summary()
+        self._update_zone_stats()
+
+    def _apply_date_filter(self) -> None:
+        """Применить фильтр записей по датам «с / по» (ДД.ММ.ГГГГ)."""
+        ok_from, d_from = _parse_filter_date(self._date_from_var.get())
+        ok_to, d_to = _parse_filter_date(self._date_to_var.get())
+        if not ok_from or not ok_to:
+            self._hover_var.set(
+                'Фильтр дат: неверный формат — используйте ДД.ММ.ГГГГ')
+            return
+        self._filter_from = d_from
+        self._filter_to = d_to
+        self._scroll_start = 0
+        self._refresh_records()
 
     # ------------------------------------------------------------------
     # График
@@ -350,6 +737,9 @@ class RetrospectiveWindow:
     def _redraw_chart(self) -> None:
         ax = self.ax
         ax.clear()
+        self._highlight = None
+        self._vline = None
+        self._gap_points = []
         a, b, c = zone_thresholds()
         thresholds = (a, b, c)
 
@@ -363,11 +753,11 @@ class RetrospectiveWindow:
         ax.set_ylim(0, 4)
         ax.set_yticks([0, 1, 2, 3, 4])
         ax.set_yticklabels(
-            ['0', f'{a:g} (A/B)', f'{b:g} (B/C)', f'{c:g} (C/D)', 'D'],
+            ['0', f'{a:g} (A/B)', f'{b:g} (B/C)', f'{c:g} (C/D)',
+             f'>{c:g} (D)'],
             fontsize=8,
         )
         ax.set_ylabel('Виброскорость, мм/с (шкала зон A/B/C/D)', fontsize=9)
-        ax.set_xlabel('Дата и время записи', fontsize=9)
         ax.grid(True, axis='x', alpha=0.25)
         ax.tick_params(axis='x', labelsize=8)
 
@@ -379,29 +769,52 @@ class RetrospectiveWindow:
                 color='#777777', fontsize=10,
             )
             ax.set_xticks([])
+            ax.set_xlabel('Дата и время записи', fontsize=9)
+            ax.set_title(
+                f'Виброскорость 10–1000 Гц — {self._wtg or "—"} '
+                f'(записей: 0)',
+                fontsize=10, fontweight='bold',
+            )
             self._chart_points = []
+            self._record_by_id = {}
+            self._x_by_id = {}
+            self._sync_scrollbar()
             self.fig.tight_layout()
             self.canvas.draw_idle()
             return
 
+        uniform = bool(self._order_var.get())
         dates = [parse_recorded_at(rec.recorded_at) for rec in self._records]
         self._chart_points = []
+        self._record_by_id = {int(rec.id): rec for rec in self._records}
+        self._x_by_id = {}
+        markevery = markevery_for(len(self._records))
         plotted = False
+
         for sid in range(1, 9):
             if not self._sensor_vars[sid].get():
                 continue
             xs: List[float] = []
             ys: List[float] = []
-            for rec, dt in zip(self._records, dates):
-                if dt is None:
-                    continue
+            gap_xs: List[float] = []
+            for idx, (rec, dt) in enumerate(zip(self._records, dates)):
+                if uniform:
+                    x = float(idx)
+                else:
+                    if dt is None:
+                        continue
+                    x = mdates.date2num(dt)
+                self._x_by_id[int(rec.id)] = x
                 level = rec.level(sid)
-                if level is None or level.velocity_mm_s is None:
-                    continue
-                y = velocity_to_level(level.velocity_mm_s, thresholds=thresholds)
+                y = None
+                if level is not None and level.velocity_mm_s is not None:
+                    y = velocity_to_level(level.velocity_mm_s, thresholds=thresholds)
                 if y is None:
+                    # Разрыв линии: NOT_COMPUTED → nan + серый маркер × на 0
+                    xs.append(x)
+                    ys.append(np.nan)
+                    gap_xs.append(x)
                     continue
-                x = mdates.date2num(dt)
                 xs.append(x)
                 ys.append(y)
                 self._chart_points.append({
@@ -413,22 +826,305 @@ class RetrospectiveWindow:
                 ax.plot(
                     xs, ys, marker='o', ms=4, lw=1.6,
                     color=SENSOR_COLORS[sid], label=f'{sid:02d}', zorder=3,
+                    markevery=markevery,
                 )
+                if gap_xs:
+                    ax.plot(
+                        gap_xs, [0.0] * len(gap_xs), linestyle='none',
+                        marker='x', ms=5, mew=1.2, color='#9E9E9E', zorder=2,
+                        markevery=markevery,
+                    )
+                    self._gap_points.extend(gap_xs)
                 plotted = True
 
-        ax.xaxis.set_major_locator(mdates.AutoDateLocator(maxticks=8))
-        ax.xaxis.set_major_formatter(mdates.DateFormatter('%d.%m.%Y\n%H:%M'))
+        if uniform:
+            step = max(1, len(self._records) // 8)
+            ax.xaxis.set_major_locator(MultipleLocator(step))
+            records = self._records
+
+            def _uniform_formatter(value, _pos):
+                idx = int(round(value))
+                if idx < 0 or idx >= len(records):
+                    return ''
+                rec = records[idx]
+                dt = parse_recorded_at(rec.recorded_at)
+                date_part = (f'{dt:%d.%m %H:%M}' if dt is not None
+                             else str(rec.recorded_at))
+                return f'№{rec.record_number}\n{date_part}'
+
+            ax.xaxis.set_major_formatter(FuncFormatter(_uniform_formatter))
+            ax.set_xlabel('Порядок записей (№ записи / дата)', fontsize=9)
+        else:
+            ax.xaxis.set_major_locator(mdates.AutoDateLocator(maxticks=8))
+            ax.xaxis.set_major_formatter(mdates.DateFormatter('%d.%m.%Y\n%H:%M'))
+            ax.set_xlabel('Дата и время записи', fontsize=9)
+
+        valid_dates = [dt for dt in dates if dt is not None]
+        period = ''
+        if valid_dates:
+            period = (f', период {min(valid_dates):%d.%m.%Y} – '
+                      f'{max(valid_dates):%d.%m.%Y}')
         ax.set_title(
             f'Виброскорость 10–1000 Гц — {self._wtg} '
-            f'(записей: {len(self._records)})',
+            f'(записей: {len(self._records)}){period}',
             fontsize=10, fontweight='bold',
         )
+
+        self._apply_xlim()
+        self._create_highlight_artists()
+        self._sync_scrollbar()
         self.fig.tight_layout()
         self.canvas.draw_idle()
 
-    def _on_mouse_move(self, event) -> None:
-        if event.inaxes is not self.ax or not self._chart_points:
+    def _apply_xlim(self) -> None:
+        """Границы оси X: окно 30 записей или весь диапазон."""
+        if not self._records:
             return
+        uniform = bool(self._order_var.get())
+        if not uniform:
+            # Пересчитать dataLim: после ax.clear() и axvline/axhspan в нём
+            # остаётся точка 0 (matplotlib epoch 1970-01-01) и шкала дат
+            # растягивается до 1970 года.
+            self.ax.relim(visible_only=True)
+            self.ax.autoscale_view(scalex=True, scaley=False)
+            return
+        if self._window_var.get():
+            n = len(self._records)
+            max_start = max(0, n - WINDOW_SIZE)
+            self._scroll_start = max(0, min(self._scroll_start, max_start))
+            self.ax.set_xlim(self._scroll_start,
+                             self._scroll_start + WINDOW_SIZE)
+        else:
+            self.ax.set_xlim(-0.5, max(0.5, len(self._records) - 0.5))
+
+    # ------------------------------------------------------------------
+    # Горизонтальная прокрутка
+    # ------------------------------------------------------------------
+    def _sync_scrollbar(self) -> None:
+        """Показать/скрыть горизонтальный скроллбар под графиком."""
+        visible = (bool(self._order_var.get())
+                   and bool(self._window_var.get())
+                   and bool(self._records))
+        if visible:
+            if not self._scrollbar_visible:
+                self._x_scrollbar.pack(fill=tk.X)
+                self._scrollbar_visible = True
+            self._update_scrollbar_range()
+        elif self._scrollbar_visible:
+            self._x_scrollbar.pack_forget()
+            self._scrollbar_visible = False
+
+    def _update_scrollbar_range(self) -> None:
+        """Ползунок скроллбара пропорционально окну 30 записей."""
+        n = len(self._records)
+        if n <= 0:
+            try:
+                self._x_scrollbar.set(0.0, 1.0)
+            except tk.TclError:
+                pass
+            return
+        start = max(0, min(self._scroll_start, max(0, n - WINDOW_SIZE)))
+        first = start / n
+        last = min(1.0, (start + WINDOW_SIZE) / n)
+        try:
+            self._x_scrollbar.set(first, last)
+        except tk.TclError:
+            pass
+
+    def _on_x_scroll(self, *args) -> None:
+        """Команда ttk.Scrollbar: moveto/scroll → set_xlim + draw_idle."""
+        if not (self._order_var.get() and self._window_var.get()):
+            return
+        n = len(self._records)
+        if n <= 0:
+            return
+        max_start = max(0, n - WINDOW_SIZE)
+        if args and args[0] == 'moveto':
+            try:
+                fraction = float(args[1])
+            except (IndexError, ValueError):
+                return
+            self._scroll_start = int(round(fraction * max_start))
+        elif args and args[0] == 'scroll':
+            try:
+                step = int(args[1])
+            except (IndexError, ValueError):
+                return
+            if len(args) > 2 and args[2] == 'pages':
+                step *= WINDOW_SIZE
+            self._scroll_start += step
+        self._scroll_start = max(0, min(self._scroll_start, max_start))
+        self._apply_xlim()
+        self._update_scrollbar_range()
+        self.canvas.draw_idle()
+
+    def _on_scroll(self, event) -> None:
+        """Колесо мыши по X в равномерном режиме с прокруткой."""
+        if event.inaxes is not self.ax:
+            return
+        if not (self._order_var.get() and self._window_var.get()):
+            return
+        n = len(self._records)
+        if n <= 0:
+            return
+        max_start = max(0, n - WINDOW_SIZE)
+        step = -3 if getattr(event, 'button', None) == 'up' else 3
+        self._scroll_start = max(0, min(self._scroll_start + step, max_start))
+        self._apply_xlim()
+        self._update_scrollbar_range()
+        self.canvas.draw_idle()
+
+    # ------------------------------------------------------------------
+    # Подсветка выбранной записи
+    # ------------------------------------------------------------------
+    def _create_highlight_artists(self) -> None:
+        """Создать маркеры подсветки и вертикальную линию после ax.clear()."""
+        if not self._records:
+            self._highlight = None
+            self._vline = None
+            return
+        self._highlight, = self.ax.plot(
+            [], [], 'o', ms=9, mec='white', mew=1.5, zorder=10, ls='none')
+        # x0 внутри диапазона данных: невидимая линия не должна растягивать
+        # автошкалу дат до 1970 года
+        x0 = next(iter(self._x_by_id.values()), 0.0)
+        self._vline = self.ax.axvline(
+            x0, color='#1565C0', lw=1.2, ls='--', alpha=0.85, zorder=9,
+            visible=False)
+        self._highlight.set_visible(False)
+        if self._selected_record_id is not None and self._highlight_var.get():
+            self._update_highlight_data()
+            self._highlight.set_visible(self._blink_state)
+            if self._vline is not None:
+                self._vline.set_visible(True)
+            if self._blink_job is None:
+                try:
+                    self._blink_job = self.root.after(BLINK_MS, self._blink_tick)
+                except tk.TclError:
+                    self._blink_job = None
+
+    def _update_highlight_data(self) -> None:
+        """Собрать (x, y) включённых датчиков выбранной записи."""
+        if self._highlight is None:
+            return
+        rec = self._record_by_id.get(self._selected_record_id)
+        x = self._x_by_id.get(self._selected_record_id)
+        if rec is None or x is None:
+            self._highlight.set_data([], [])
+            if self._vline is not None:
+                self._vline.set_visible(False)
+            return
+        thresholds = zone_thresholds()
+        xs: List[float] = []
+        ys: List[float] = []
+        for sid in range(1, 9):
+            if not self._sensor_vars[sid].get():
+                continue
+            level = rec.level(sid)
+            if level is None or level.velocity_mm_s is None:
+                continue
+            y = velocity_to_level(level.velocity_mm_s, thresholds=thresholds)
+            if y is None:
+                continue
+            xs.append(x)
+            ys.append(y)
+        self._highlight.set_data(xs, ys)
+        if self._vline is not None:
+            self._vline.set_xdata([x, x])
+            self._vline.set_visible(bool(self._highlight_var.get()))
+
+    def _on_tree_select(self, event=None) -> None:
+        """Выбор строки таблицы → подсветка записи на графике."""
+        selection = self.tree.selection()
+        if not selection:
+            self._selected_record_id = None
+            self._clear_highlight()
+            return
+        try:
+            rec_id = int(selection[0])
+        except (TypeError, ValueError):
+            return
+        if rec_id not in self._record_by_id:
+            return
+        self._selected_record_id = rec_id
+        self._start_highlight()
+
+    def _start_highlight(self) -> None:
+        """Показать маркеры/линию выбранной записи и запустить мигание."""
+        self._stop_blink()
+        if not self._highlight_var.get():
+            if self._highlight is not None:
+                self._highlight.set_visible(False)
+            if self._vline is not None:
+                self._vline.set_visible(False)
+            return
+        self._update_highlight_data()
+        if self._highlight is not None:
+            self._blink_state = True
+            self._highlight.set_visible(True)
+            if self._vline is not None:
+                self._vline.set_visible(True)
+            self.canvas.draw_idle()
+            try:
+                self._blink_job = self.root.after(BLINK_MS, self._blink_tick)
+            except tk.TclError:
+                self._blink_job = None
+
+    def _blink_tick(self) -> None:
+        """Переключить видимость маркеров (таймер 400 мс)."""
+        self._blink_job = None
+        if self._selected_record_id is None or not self._highlight_var.get():
+            if self._highlight is not None:
+                self._highlight.set_visible(False)
+            return
+        self._blink_state = not self._blink_state
+        if self._highlight is not None:
+            self._highlight.set_visible(self._blink_state)
+        self.canvas.draw_idle()
+        try:
+            self._blink_job = self.root.after(BLINK_MS, self._blink_tick)
+        except tk.TclError:
+            self._blink_job = None
+
+    def _stop_blink(self) -> None:
+        """Остановить таймер мигания."""
+        if self._blink_job is not None:
+            try:
+                self.root.after_cancel(self._blink_job)
+            except Exception:
+                pass
+            self._blink_job = None
+
+    def _clear_highlight(self, reset_selection: bool = False) -> None:
+        """Снять подсветку и остановить мигание."""
+        self._stop_blink()
+        self._selected_record_id = None
+        self._blink_state = True
+        if self._highlight is not None:
+            self._highlight.set_visible(False)
+        if self._vline is not None:
+            self._vline.set_visible(False)
+        if reset_selection:
+            try:
+                selection = self.tree.selection()
+                if selection:
+                    self.tree.selection_remove(*selection)
+            except tk.TclError:
+                pass
+
+    def _reset_view(self) -> None:
+        """Сброс выделения и масштаба (кнопка «Сброс» / двойной клик)."""
+        self._clear_highlight(reset_selection=True)
+        self._scroll_start = 0
+        self._redraw_chart()
+
+    # ------------------------------------------------------------------
+    # Мышь на графике
+    # ------------------------------------------------------------------
+    def _nearest_point(self, event, max_d2: float = 900.0):
+        """Ближайшая точка графика к курсору (в пикселях)."""
+        if event.inaxes is not self.ax or not self._chart_points:
+            return None
         best = None
         best_d2 = None
         for point in self._chart_points:
@@ -437,7 +1133,13 @@ class RetrospectiveWindow:
             if best_d2 is None or d2 < best_d2:
                 best_d2 = d2
                 best = point
-        if best is None or best_d2 is None or best_d2 > 900:
+        if best is None or best_d2 is None or best_d2 > max_d2:
+            return None
+        return best
+
+    def _on_mouse_move(self, event) -> None:
+        best = self._nearest_point(event)
+        if best is None:
             return
         rec = best['record']
         level = best['level']
@@ -452,6 +1154,29 @@ class RetrospectiveWindow:
             f'канал {level.source_channel or "—"}'
         )
 
+    def _select_record_in_table(self, rec: Any) -> None:
+        """Выделить запись в таблице и прокрутить к ней (график → таблица)."""
+        iid = str(rec.id)
+        if not self.tree.exists(iid):
+            return
+        self.tree.selection_set(iid)
+        self.tree.focus(iid)
+        self.tree.see(iid)
+        self._selected_record_id = int(rec.id)
+        self._start_highlight()
+
+    def _on_chart_click(self, event) -> None:
+        """Клик по точке графика → строка таблицы; двойной клик → сброс."""
+        if event.inaxes is not self.ax:
+            return
+        if getattr(event, 'dblclick', False):
+            self._reset_view()
+            return
+        best = self._nearest_point(event)
+        if best is None:
+            return
+        self._select_record_in_table(best['record'])
+
     # ------------------------------------------------------------------
     # Таблица
     # ------------------------------------------------------------------
@@ -461,6 +1186,7 @@ class RetrospectiveWindow:
         else:
             self._sort_col = col
             self._sort_reverse = False
+        self._clear_highlight()
         self._fill_table()
 
     def _sort_key(self, rec: Any):
@@ -484,31 +1210,204 @@ class RetrospectiveWindow:
             )
         return 0, rec.id
 
-    def _fill_table(self) -> None:
-        for item in self.tree.get_children():
-            self.tree.delete(item)
+    def _sorted_records(self) -> List[Any]:
         records = list(self._records)
         if self._sort_col:
             records.sort(key=self._sort_key, reverse=self._sort_reverse)
+        return records
 
-        for rec in records:
+    @staticmethod
+    def _zones_text(rec: Any) -> str:
+        """Зоны 01–08: NOT_COMPUTED → «—» (коротко и без шума)."""
+        return ' '.join('—' if z == 'NOT_COMPUTED' else z for z in rec.zones())
+
+    @staticmethod
+    def _velocity_text(rec: Any) -> str:
+        return '; '.join(
+            '—' if v is None else f'{v:.2f}' for v in rec.velocities())
+
+    def _fill_table(self) -> None:
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+        self._record_by_id = {int(rec.id): rec for rec in self._records}
+        for rec in self._sorted_records():
             zones = rec.zones()
-            velocities = rec.velocities()
             known = [z for z in zones if z in ZONE_ORDER]
             worst = max(known, key=lambda z: ZONE_ORDER.index(z)) if known else None
-            tag = f'zone_{worst}' if worst in ('B', 'C', 'D') else ''
-            zones_text = ' '.join(zones)
-            velocity_text = '; '.join(
-                '—' if v is None else f'{v:.2f}' for v in velocities
-            )
+            if worst in ('B', 'C', 'D'):
+                tag = f'zone_{worst}'
+            elif not known:
+                tag = 'nodata'
+            else:
+                tag = ''
             rpm = f'{rec.rpm:.0f}' if rec.rpm is not None else '—'
             power = f'{rec.power_kw:.0f}' if rec.power_kw is not None else '—'
             self.tree.insert(
-                '', tk.END,
+                '', tk.END, iid=str(rec.id),
                 values=(rec.record_number, rec.recorded_at, rpm, power,
-                        zones_text, velocity_text),
+                        self._zones_text(rec), self._velocity_text(rec)),
                 tags=(tag,) if tag else (),
             )
+
+    # ------------------------------------------------------------------
+    # Статистика зон (гистограмма справа от таблицы)
+    # ------------------------------------------------------------------
+    def _compute_zone_stats(self) -> Dict[int, Dict[str, int]]:
+        """Счётчики зон A/B/C/D/NOT_COMPUTED по каждому датчику 01–08."""
+        stats: Dict[int, Dict[str, int]] = {}
+        for sid in range(1, 9):
+            counts = {zone: 0 for zone in ZONE_ORDER}
+            counts['NOT_COMPUTED'] = 0
+            stats[sid] = counts
+        for rec in self._records:
+            zones = rec.zones()
+            for sid in range(1, 9):
+                zone = zones[sid - 1] if sid - 1 < len(zones) else 'NOT_COMPUTED'
+                if zone in ZONE_ORDER:
+                    stats[sid][zone] += 1
+                else:
+                    stats[sid]['NOT_COMPUTED'] += 1
+        return stats
+
+    def _update_zone_stats(self) -> None:
+        """Пересчитать статистику зон и перерисовать гистограмму."""
+        self._zone_stats = self._compute_zone_stats()
+        self._zone_total = len(self._records)
+        self._draw_zone_histogram()
+
+    def _draw_zone_histogram(self) -> None:
+        """Гистограмма: 8 групп × 4 столбца (доля записей, %) + «н/д N»."""
+        ax = self.hist_ax
+        ax.clear()
+        self._hist_bars = {}
+        total = self._zone_total
+        if total <= 0:
+            ax.text(0.5, 0.5, 'Нет записей для статистики зон',
+                    transform=ax.transAxes, ha='center', va='center',
+                    color='#777777', fontsize=9)
+            ax.set_xticks([])
+            ax.set_yticks([])
+            ax.set_title('Статистика зон A/B/C/D', fontsize=9,
+                         fontweight='bold')
+            self.hist_fig.subplots_adjust(left=0.08, right=0.98,
+                                          top=0.9, bottom=0.12)
+            self.hist_canvas.draw_idle()
+            return
+
+        width = 0.2
+        xs = list(range(1, 9))
+        for zi, zone in enumerate(ZONE_ORDER):
+            counts = [self._zone_stats[sid][zone] for sid in xs]
+            values = [count / total * 100.0 for count in counts]
+            offsets = [x + (zi - 1.5) * width for x in xs]
+            bars = ax.bar(offsets, values, width=width, color=ZONE_COLORS[zone],
+                          label=zone, edgecolor='none', zorder=2)
+            ax.bar_label(
+                bars,
+                fmt=lambda v: (str(int(round(v * total / 100.0)))
+                               if v > 0 else ''),
+                fontsize=7, padding=2, color='#212121',
+            )
+            for rect, sid in zip(bars, xs):
+                self._hist_bars[(sid, zone)] = rect
+
+        ax.set_xticks(xs)
+        ax.set_xticklabels([f'{sid:02d}' for sid in xs], fontsize=8)
+        ax.set_ylabel('Доля записей, %', fontsize=8)
+        ax.set_xlabel('Датчик', fontsize=8)
+        ax.set_ylim(0, 110)
+        ax.set_title(f'Статистика зон A/B/C/D (записей: {total})',
+                     fontsize=9, fontweight='bold', pad=14)
+        ax.grid(True, axis='y', alpha=0.25)
+        ax.tick_params(axis='y', labelsize=7)
+        for sid in xs:
+            not_computed = self._zone_stats[sid].get('NOT_COMPUTED', 0)
+            if not_computed > 0:
+                ax.annotate(
+                    f'н/д {not_computed}', xy=(sid, 0), xytext=(0, -14),
+                    textcoords='offset points', ha='center', va='top',
+                    fontsize=7, color='#9E9E9E', annotation_clip=False,
+                )
+        ax.legend(ncol=4, fontsize=7, loc='upper center', frameon=False,
+                  handlelength=1.0, columnspacing=0.8,
+                  bbox_to_anchor=(0.5, 1.0))
+        self.hist_fig.tight_layout(rect=(0, 0, 1, 0.97))
+        self.hist_canvas.draw_idle()
+
+    def _on_hist_motion(self, event) -> None:
+        """Подсказка при наведении на столбец гистограммы."""
+        if event.inaxes is not self.hist_ax:
+            return
+        for (sid, zone), rect in self._hist_bars.items():
+            try:
+                inside = rect.contains(event)[0]
+            except Exception:
+                inside = False
+            if inside:
+                count = self._zone_stats.get(sid, {}).get(zone, 0)
+                self._hist_hover_var.set(
+                    format_zone_tooltip(sid, zone, count, self._zone_total))
+                return
+
+    # ------------------------------------------------------------------
+    # Экспорт CSV
+    # ------------------------------------------------------------------
+    def _export_csv_dialog(self) -> None:
+        """Кнопка «Экспорт CSV»: диалог выбора файла → _export_csv."""
+        self._export_csv(None)
+
+    def _export_csv(self, path: Optional[str] = None) -> Optional[str]:
+        """Сохранить текущую таблицу и статистику зон в CSV (; utf-8-sig)."""
+        if path is None:
+            try:
+                wtg = self._wtg or 'WTG'
+                path = filedialog.asksaveasfilename(
+                    parent=self.root, title='Экспорт CSV',
+                    defaultextension='.csv',
+                    initialfile=f'kubatron_{wtg}.csv',
+                    filetypes=[('CSV', '*.csv'), ('Все файлы', '*.*')],
+                )
+            except tk.TclError:
+                path = None
+        if not path:
+            return None
+        out_path = Path(path)
+        total = len(self._records)
+        try:
+            with out_path.open('w', encoding='utf-8-sig', newline='') as fh:
+                writer = csv.writer(fh, delimiter=';')
+                writer.writerow([f'ВЭУ: {self._wtg}', f'Записей: {total}'])
+                writer.writerow([])
+                writer.writerow(['№ записи', 'Дата и время', 'RPM', 'кВт',
+                                 'Зоны 01–08', 'Виброскорость 01–08, мм/с'])
+                for rec in self._sorted_records():
+                    rpm = f'{rec.rpm:.0f}' if rec.rpm is not None else '—'
+                    power = (f'{rec.power_kw:.0f}'
+                             if rec.power_kw is not None else '—')
+                    writer.writerow([
+                        rec.record_number, rec.recorded_at, rpm, power,
+                        self._zones_text(rec), self._velocity_text(rec),
+                    ])
+                writer.writerow([])
+                writer.writerow(['Статистика зон', f'записей: {total}'])
+                writer.writerow(['Датчик', 'Зона A', 'Зона B', 'Зона C',
+                                 'Зона D', 'Нет данных'])
+                for sid in range(1, 9):
+                    stats = self._zone_stats.get(sid, {})
+                    row = [f'{sid:02d}']
+                    for zone in ZONE_ORDER:
+                        count = stats.get(zone, 0)
+                        row.append(f'{count} ({count / total * 100:.1f} %)'
+                                   if total > 0 else 'нет данных')
+                    not_computed = stats.get('NOT_COMPUTED', 0)
+                    row.append(str(not_computed) if total > 0
+                               else 'нет данных')
+                    writer.writerow(row)
+        except OSError as exc:
+            self._hover_var.set(f'CSV: ошибка записи — {exc}')
+            return None
+        self._hover_var.set(f'CSV сохранён: {out_path}')
+        return str(out_path)
 
     # ------------------------------------------------------------------
     # Сводка динамики
@@ -542,10 +1441,11 @@ class RetrospectiveWindow:
         self.summary_label.config(text='\n'.join(lines))
 
 
-def open_retrospective_window(db_path: Optional[str] = None) -> None:
+def open_retrospective_window(db_path: Optional[str] = None,
+                              settings_path: Optional[Any] = None) -> None:
     """Открыть окно Retrospective в отдельном Tk-цикле."""
     root = tk.Tk()
-    RetrospectiveWindow(root, db_path=db_path)
+    RetrospectiveWindow(root, db_path=db_path, settings_path=settings_path)
     try:
         root.mainloop()
     finally:
@@ -559,8 +1459,17 @@ __all__ = [
     'SENSOR_COLORS',
     'SENSOR_TEXT_COLORS',
     'ZONE_COLORS',
+    'SETTINGS_PATH',
+    'DEFAULT_OPTIONS',
+    'WINDOW_SIZE',
+    'BLINK_MS',
+    'OPTION_TOOLTIPS',
     'parse_recorded_at',
     'slope_per_week',
+    'markevery_for',
+    'format_zone_tooltip',
+    'load_retro_settings',
+    'save_retro_settings',
     'RetrospectiveWindow',
     'open_retrospective_window',
 ]

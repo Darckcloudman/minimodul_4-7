@@ -72,10 +72,12 @@ def partial_zip(tmp_path_factory) -> Path:
 
 
 @pytest.fixture
-def viewer(monkeypatch):
+def viewer(monkeypatch, tmp_path):
     """Экземпляр приложения с пустым окном и фейковым таймером."""
     import main
 
+    # Изолированная БД: фоновый разбор пишет записи в tmp, а не в data/
+    monkeypatch.setenv('KUBATRON_SQLITE_DB', str(tmp_path / 'ui_smoke.sqlite3'))
     monkeypatch.setattr(main.plt, 'savefig', lambda *a, **k: None)
     v = main.CascadeSpectrumViewer()
     v.plot_empty()
