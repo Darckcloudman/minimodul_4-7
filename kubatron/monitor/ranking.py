@@ -276,8 +276,8 @@ def build_ranking(
     now_utc = (now.replace(tzinfo=None) if now is not None
                else datetime.now(timezone.utc).replace(tzinfo=None))
 
-    store.migrate()
     with store.connection() as conn:
+        store.ensure_schema(conn)
         rows = conn.execute(
             'SELECT id, wtg_id, record_number, recorded_at, rpm, power_kw, '
             'source_path, created_at FROM records'
@@ -384,6 +384,48 @@ def build_ranking(
     return ranks
 
 
+ZONE_ORDER = ('A', 'B', 'C', 'D')
+
+
+@dataclass
+class ZoneStatistics:
+    """Статистика зон A/B/C/D по датчикам 01–08 за все записи БД."""
+
+    total_records: int = 0
+    by_sensor: Dict[int, Dict[str, int]] = field(default_factory=dict)
+
+
+def build_zone_statistics(store: Store) -> ZoneStatistics:
+    """Счётчики зон A/B/C/D/н-д по каждому датчику 01–08 за все записи БД.
+
+    ``NOT_COMPUTED`` считается как «всего записей минус записи с посчитанной
+    зоной A/B/C/D», поэтому отсутствующие строки уровней тоже попадают в
+    «нет данных».
+    """
+    by_sensor: Dict[int, Dict[str, int]] = {
+        sid: {'A': 0, 'B': 0, 'C': 0, 'D': 0, 'NOT_COMPUTED': 0}
+        for sid in range(1, 9)
+    }
+    with store.connection() as conn:
+        store.ensure_schema(conn)
+        total = int(
+            conn.execute('SELECT COUNT(*) FROM records').fetchone()[0]
+        )
+        rows = conn.execute(
+            'SELECT sensor_id, zone, COUNT(*) AS count '
+            'FROM sensor_levels GROUP BY sensor_id, zone'
+        ).fetchall()
+    for row in rows:
+        sid = int(row['sensor_id'])
+        zone = str(row['zone'])
+        if sid in by_sensor and zone in ZONE_ORDER:
+            by_sensor[sid][zone] += int(row['count'])
+    for sid in range(1, 9):
+        computed = sum(by_sensor[sid][zone] for zone in ZONE_ORDER)
+        by_sensor[sid]['NOT_COMPUTED'] = max(0, total - computed)
+    return ZoneStatistics(total_records=total, by_sensor=by_sensor)
+
+
 def gradient_color(fraction: float) -> str:
     """Цвет многоцветной шкалы (0…1) → ``#rrggbb``."""
     try:
@@ -451,12 +493,15 @@ def format_velocity(value: Optional[float]) -> str:
 
 __all__ = [
     'GRADIENT_STOPS',
+    'ZONE_ORDER',
+    'ZoneStatistics',
     'TurbineRank',
     'parse_recorded_at',
     'wtg_number',
     'wtg_label',
     'normalize_wtg_id',
     'build_ranking',
+    'build_zone_statistics',
     'gradient_color',
     'scale_fraction',
     'format_trend',

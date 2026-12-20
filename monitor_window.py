@@ -29,12 +29,15 @@ KUBATRON — окно Monitor (KUBATRON – Monitor).
 from __future__ import annotations
 
 import tkinter as tk
+from tkinter import font as tkfont
 from tkinter import ttk
 from typing import Any, Dict, List, Optional, Tuple
 
 from kubatron.monitor import (
     TurbineRank,
+    ZoneStatistics,
     build_ranking,
+    build_zone_statistics,
     format_trend,
     format_velocity,
     gradient_color,
@@ -76,15 +79,41 @@ ROW_HEIGHT = 34
 HEADER_HEIGHT = 28
 GRADIENT_SEGMENTS = 48
 
-# Геометрия колонок (пиксели от левого/правого края canvas)
+# Геометрия колонок (пиксели от левого края canvas): столбцы перенесены
+# в левую часть, шкала общего вибросостояния растягивается вправо.
 WTG_X = 12
 BADGE_X = 78
 BADGE_WIDTH = 58
-BAR_X = 142
-VALUE_WIDTH = 319
-COUNT_WIDTH = 136
-TREND_WIDTH = 82
+VALUE_X = 146          # «Среднее, мм/с · датчик»
+COUNT_X = 350          # «Записей»
+TREND_X = 425          # «Тренд»
+BAR_X = 520            # шкала общего вибросостояния
 DEFAULT_CANVAS_WIDTH = 1320
+HEADER_FONT = ('Segoe UI', 8, 'bold')
+SORT_MARK_COLOR = '#FFD54F'
+
+# Нижняя правая панель: статистика зон A/B/C/D по датчикам 01–08
+ZONE_PANEL_WIDTH = 560
+ZONE_PANEL_HEIGHT = 236
+ZONE_ROW_HEIGHT = 20
+ZONE_FIRST_ROW_Y = 48
+ZONE_BAR_X0 = 78
+ZONE_BAR_X1 = ZONE_PANEL_WIDTH - 130
+ZONE_ORDER = ('A', 'B', 'C', 'D', 'NOT_COMPUTED')
+ZONE_BAR_COLORS = {
+    'A': '#4CAF50',
+    'B': '#FDD835',
+    'C': '#FB8C00',
+    'D': '#E53935',
+    'NOT_COMPUTED': '#616161',
+}
+ZONE_BAR_LABELS = {
+    'A': 'Зона A (норма)',
+    'B': 'Зона B (допустимо)',
+    'C': 'Зона C (предупреждение)',
+    'D': 'Зона D (опасно)',
+    'NOT_COMPUTED': 'Нет данных (н/д)',
+}
 
 
 class MonitorWindow:
@@ -106,10 +135,17 @@ class MonitorWindow:
         self._selected_wtg: Optional[int] = None
         self._closed = False
         self._auto_job: Optional[str] = None
-        self._last_stats_key: Optional[Tuple[Any, ...]] = None
+        self._last_change_token: Optional[Tuple[int, int]] = None
         self._detail_cells: Dict[int, Dict[str, tk.Label]] = {}
         self.refresh_btn: Optional[tk.Button] = None
         self.detail_hint: Optional[tk.Label] = None
+        # Сортировка по клику на заголовок столбца (None — по умолчанию:
+        # по убыванию общего вибросостояния)
+        self._sort_key: Optional[str] = None
+        self._sort_reverse: bool = False
+        self._header_hits: List[Tuple[float, float, str]] = []
+        self._fonts: Dict[Tuple[Any, ...], tkfont.Font] = {}
+        self._zone_stats: Optional[ZoneStatistics] = None
 
         self._build_ui()
         self.refresh_ranking()
@@ -167,6 +203,8 @@ class MonitorWindow:
             highlightthickness=0, bd=0,
         )
         self.header_canvas.pack(fill=tk.X, padx=10, pady=(0, 0))
+        self.header_canvas.configure(cursor='hand2')
+        self.header_canvas.bind('<Button-1>', self._on_header_click)
 
         body = tk.Frame(self.root, bg=BG)
         body.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 4))
@@ -185,11 +223,25 @@ class MonitorWindow:
         self.canvas.bind('<Button-4>', lambda event: self._scroll_lines(1))
         self.canvas.bind('<Button-5>', lambda event: self._scroll_lines(-1))
 
-        # Нижняя панель: средние значения по 8 датчикам за все записи ВЭУ
+        # Нижняя панель: слева — средние значения по 8 датчикам выбранной
+        # ВЭУ, справа (нижний правый угол) — статистика зон A/B/C/D по
+        # всем записям БД (как на гистограмме окна Retrospective).
         self.detail_frame = tk.Frame(self.root, bg=PANEL_BG)
         self.detail_frame.pack(fill=tk.X, padx=10, pady=(0, 8))
-        detail_top = tk.Frame(self.detail_frame, bg=PANEL_BG)
-        detail_top.pack(fill=tk.X, padx=8, pady=(6, 2))
+        detail_body = tk.Frame(self.detail_frame, bg=PANEL_BG)
+        detail_body.pack(fill=tk.X, padx=8, pady=(6, 6))
+
+        self.zone_canvas = tk.Canvas(
+            detail_body, width=ZONE_PANEL_WIDTH, height=ZONE_PANEL_HEIGHT,
+            bg=PANEL_BG, highlightthickness=0, bd=0,
+        )
+        self.zone_canvas.pack(side=tk.RIGHT, fill=tk.Y, padx=(8, 0))
+
+        detail_left = tk.Frame(detail_body, bg=PANEL_BG)
+        detail_left.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        detail_top = tk.Frame(detail_left, bg=PANEL_BG)
+        detail_top.pack(fill=tk.X, pady=(0, 2))
         self.detail_title = tk.Label(
             detail_top, text='Выберите ВЭУ в списке — появится разбивка по датчикам 01–08.',
             bg=PANEL_BG, fg=FG, font=('Consolas', 9, 'bold'), anchor='w',
@@ -205,16 +257,16 @@ class MonitorWindow:
         self.retro_btn.pack(side=tk.RIGHT)
 
         self.detail_hint = tk.Label(
-            self.detail_frame,
+            detail_left,
             text=('Среднее значение замеров в точке (мм/с) и зона ISO по среднему · '
                   '% — доля датчика в общем вибрационном состоянии ВЭУ '
                   '(по всем замерам ВЭУ в БД)'),
             bg=PANEL_BG, fg='#90A4AE', font=('Segoe UI', 8), anchor='w',
         )
-        self.detail_hint.pack(fill=tk.X, padx=8, pady=(0, 2))
+        self.detail_hint.pack(fill=tk.X, pady=(0, 2))
 
-        cells = tk.Frame(self.detail_frame, bg=PANEL_BG)
-        cells.pack(fill=tk.X, padx=8, pady=(0, 6))
+        cells = tk.Frame(detail_left, bg=PANEL_BG)
+        cells.pack(fill=tk.X, pady=(0, 0))
         for sid in range(1, 9):
             column = tk.Frame(cells, bg=PANEL_BG)
             column.pack(side=tk.LEFT, expand=True, fill=tk.X)
@@ -246,14 +298,6 @@ class MonitorWindow:
     # ------------------------------------------------------------------
     # Рейтинг и автообновление (только чтение БД)
     # ------------------------------------------------------------------
-    def _stats_key(self, stats: Dict[str, Any]) -> Tuple[Any, ...]:
-        return (
-            bool(stats.get('connected')),
-            int(stats.get('records_total', 0)),
-            int(stats.get('turbines_total', 0)),
-            int(stats.get('size_bytes', 0)),
-        )
-
     def _schedule_auto_refresh(self) -> None:
         if self._closed:
             return
@@ -267,8 +311,8 @@ class MonitorWindow:
         if self._closed:
             return
         try:
-            stats = self.store.stats()
-            if self._stats_key(stats) != self._last_stats_key:
+            token = self.store.change_token()
+            if token != self._last_change_token:
                 self.refresh_ranking()
         except Exception:
             pass
@@ -278,10 +322,10 @@ class MonitorWindow:
     def refresh_ranking(self) -> None:
         """Перечитать БД и перестроить рейтинг 57 ВЭУ по общему состоянию."""
         try:
-            stats = self.store.stats()
-            self._last_stats_key = self._stats_key(stats)
+            token = self.store.change_token()
         except Exception:
-            pass
+            token = None
+        self._last_change_token = token
         try:
             self._ranking = build_ranking(
                 self.store,
@@ -290,8 +334,13 @@ class MonitorWindow:
             )
         except Exception:  # noqa: BLE001 - ошибка БД не должна ронять окно
             self._ranking = []
+        try:
+            self._zone_stats = build_zone_statistics(self.store)
+        except Exception:  # noqa: BLE001 - ошибка БД не должна ронять окно
+            self._zone_stats = None
         self._draw_rows()
         self._update_detail()
+        self._draw_zone_statistics()
 
     def _canvas_width(self) -> int:
         try:
@@ -300,28 +349,86 @@ class MonitorWindow:
             width = 0
         return width if width > 1 else DEFAULT_CANVAS_WIDTH
 
+    def _text_width(self, font_spec: Tuple[Any, ...], text: str) -> int:
+        """Ширина текста в пикселях (для стрелок сортировки и подписей)."""
+        try:
+            font = self._fonts.get(font_spec)
+            if font is None:
+                family = font_spec[0]
+                size = font_spec[1]
+                weight = font_spec[2] if len(font_spec) > 2 else 'normal'
+                font = tkfont.Font(family=family, size=size, weight=weight)
+                self._fonts[font_spec] = font
+            return int(font.measure(text))
+        except tk.TclError:
+            return len(text) * 7
+
     def _draw_header(self, width: int) -> None:
         header = self.header_canvas
         header.delete('all')
+        self._header_hits = []
         try:
             header.configure(width=width)
         except tk.TclError:
             pass
         mid = HEADER_HEIGHT // 2
-        font = ('Segoe UI', 8, 'bold')
-        header.create_text(WTG_X, mid, text='ВЭУ', anchor='w',
-                           fill='white', font=font)
-        header.create_text(
-            BAR_X, mid,
-            text='Общее вибросостояние ВЭУ, мм/с (среднее замеров по датчикам 01–08)',
-            anchor='w', fill='white', font=font)
-        header.create_text(width - VALUE_WIDTH, mid,
-                           text='Среднее, мм/с · датчик', anchor='w',
-                           fill='white', font=font)
-        header.create_text(width - COUNT_WIDTH, mid, text='Записей',
-                           anchor='w', fill='white', font=font)
-        header.create_text(width - TREND_WIDTH, mid, text='Тренд',
-                           anchor='w', fill='white', font=font)
+        font = HEADER_FONT
+        columns = (
+            ('wtg', WTG_X, 'ВЭУ', BADGE_X - 4),
+            ('value', VALUE_X, 'Среднее, мм/с · датчик', COUNT_X - 4),
+            ('count', COUNT_X, 'Записей', TREND_X - 4),
+            ('trend', TREND_X, 'Тренд', BAR_X - 4),
+            ('overall', BAR_X,
+             'Общее вибросостояние ВЭУ, мм/с (среднее замеров по датчикам 01–08)',
+             width),
+        )
+        for key, x, text, limit in columns:
+            header.create_text(x, mid, text=text, anchor='w',
+                               fill='white', font=font)
+            if self._sort_key == key:
+                mark = '▼' if self._sort_reverse else '▲'
+                header.create_text(x + self._text_width(font, text) + 6, mid,
+                                   text=mark, anchor='w',
+                                   fill=SORT_MARK_COLOR, font=font)
+            self._header_hits.append((float(x - 4), float(limit), key))
+
+    def _sorted_ranking(self) -> List[TurbineRank]:
+        """Порядок строк: по умолчанию — по убыванию общего состояния."""
+        key = self._sort_key
+        if key is None:
+            return list(self._ranking)
+        reverse = bool(self._sort_reverse)
+        base = sorted(self._ranking, key=lambda rank: rank.wtg_number)
+        if key == 'wtg':
+            return sorted(base, key=lambda rank: rank.wtg_number,
+                          reverse=reverse)
+        if key == 'count':
+            base.sort(key=lambda rank: rank.record_count, reverse=reverse)
+            return base
+        if key == 'trend':
+            value_of = lambda rank: rank.delta
+        else:  # 'value' | 'overall' — общее вибросостояние ВЭУ
+            value_of = lambda rank: rank.overall_velocity
+        known = [rank for rank in base if value_of(rank) is not None]
+        unknown = [rank for rank in base if value_of(rank) is None]
+        known.sort(key=value_of, reverse=reverse)
+        return known + unknown
+
+    def _on_header_click(self, event: Any) -> None:
+        """Клик по заголовку: сортировка по возрастанию, повторный — обратно."""
+        try:
+            x = float(event.x)
+        except (AttributeError, TypeError, ValueError):
+            return
+        for x0, x1, key in self._header_hits:
+            if x0 <= x <= x1:
+                if self._sort_key == key:
+                    self._sort_reverse = not self._sort_reverse
+                else:
+                    self._sort_key = key
+                    self._sort_reverse = False
+                self._draw_rows()
+                return
 
     def _draw_rows(self) -> None:
         canvas = self.canvas
@@ -337,12 +444,13 @@ class MonitorWindow:
                                fill='#9E9E9E', font=('Segoe UI', 10))
             canvas.configure(scrollregion=(0, 0, width, 120))
             return
-        for index, rank in enumerate(self._ranking):
+        ordered = self._sorted_ranking()
+        for index, rank in enumerate(ordered):
             y0 = index * ROW_HEIGHT
             y1 = y0 + ROW_HEIGHT
             self._row_hits.append((float(y0), float(y1), rank.wtg_number))
             self._draw_row(index, rank, y0, y1, width)
-        canvas.configure(scrollregion=(0, 0, width, len(self._ranking) * ROW_HEIGHT))
+        canvas.configure(scrollregion=(0, 0, width, len(ordered) * ROW_HEIGHT))
 
     def _draw_row(self, index: int, rank: TurbineRank, y0: float, y1: float,
                   width: int) -> None:
@@ -374,7 +482,7 @@ class MonitorWindow:
 
         # Шкала виброскорости
         bar_x0 = float(BAR_X)
-        bar_x1 = float(max(BAR_X + 60, width - VALUE_WIDTH - 10))
+        bar_x1 = float(max(BAR_X + 60, width - 10))
         bar_w = bar_x1 - bar_x0
         bar_y0 = y0 + 8
         bar_y1 = y1 - 8
@@ -412,19 +520,19 @@ class MonitorWindow:
         else:
             value_text = '—'
         canvas.create_text(
-            width - VALUE_WIDTH, mid, text=value_text, anchor='w',
+            VALUE_X, mid, text=value_text, anchor='w',
             fill=ZONE_TEXT_COLORS.get(rank.worst_zone, FG),
             font=('Consolas', 9, 'bold'))
 
         # Количество записей ВЭУ в БД
         canvas.create_text(
-            width - COUNT_WIDTH, mid,
+            COUNT_X, mid,
             text=(str(rank.record_count) if rank.record_count else '—'),
             anchor='w', fill='#B0BEC5', font=('Consolas', 9))
 
         # Тренд общего состояния: ↑ ухудшение / ↓ улучшение / = / —
         canvas.create_text(
-            width - TREND_WIDTH, mid,
+            TREND_X, mid,
             text=format_trend(rank.trend, rank.delta), anchor='w',
             fill=TREND_COLORS.get(rank.trend, '#757575'),
             font=('Consolas', 10, 'bold'))
@@ -520,6 +628,96 @@ class MonitorWindow:
                 text=(f'{share:.0f} %' if share is not None else '—'),
                 fg=('#CFD8DC' if share is not None else '#757575'))
 
+    # ------------------------------------------------------------------
+    # Статистика зон A/B/C/D по датчикам (нижний правый угол)
+    # ------------------------------------------------------------------
+    def _draw_zone_statistics(self) -> None:
+        """Накопительные полосы A/B/C/D/н-д по датчикам 01–08 за все записи."""
+        canvas = self.zone_canvas
+        try:
+            canvas.delete('all')
+        except tk.TclError:
+            return
+        stats = self._zone_stats
+        total = int(stats.total_records) if stats is not None else 0
+        canvas.create_text(
+            8, 12,
+            text=(f'Статистика зон вибрации A / B / C / D по датчикам '
+                  f'(всего записей: {total})'),
+            anchor='w', fill=FG, font=('Segoe UI', 8, 'bold'))
+        if stats is None or total <= 0:
+            canvas.create_text(
+                ZONE_PANEL_WIDTH // 2, ZONE_PANEL_HEIGHT // 2,
+                text='Нет записей для статистики зон',
+                fill='#9E9E9E', font=('Segoe UI', 9))
+            return
+
+        # Легенда зон
+        legend_font = ('Segoe UI', 7)
+        x = 8.0
+        for zone in ZONE_ORDER:
+            label = ZONE_BAR_LABELS[zone]
+            canvas.create_rectangle(x, 24, x + 9, 33,
+                                    fill=ZONE_BAR_COLORS[zone], outline='')
+            canvas.create_text(x + 12, 28.5, text=label, anchor='w',
+                               fill='#B0BEC5', font=legend_font)
+            x += 12 + self._text_width(legend_font, label) + 10
+
+        bar_x0 = float(ZONE_BAR_X0)
+        bar_x1 = float(ZONE_BAR_X1)
+        bar_w = bar_x1 - bar_x0
+        label_font = ('Segoe UI', 8)
+        inner_font = ('Segoe UI', 7, 'bold')
+        summary_font = ('Segoe UI', 7)
+        for sid in range(1, 9):
+            y0 = ZONE_FIRST_ROW_Y + (sid - 1) * ZONE_ROW_HEIGHT
+            mid = y0 + ZONE_ROW_HEIGHT / 2.0
+            top = y0 + 3
+            bottom = y0 + ZONE_ROW_HEIGHT - 3
+            counts = stats.by_sensor.get(sid, {})
+            canvas.create_text(8, mid, text=f'Датчик {sid:02d}', anchor='w',
+                               fill=FG, font=label_font)
+            canvas.create_rectangle(bar_x0, top, bar_x1, bottom,
+                                    fill=BAR_BG, outline='')
+            cursor = bar_x0
+            for zone in ZONE_ORDER:
+                count = int(counts.get(zone, 0))
+                if count <= 0:
+                    continue
+                seg_w = bar_w * count / total
+                x0, x1 = cursor, cursor + seg_w
+                canvas.create_rectangle(x0, top, x1, bottom,
+                                        fill=ZONE_BAR_COLORS[zone], outline='')
+                inner = f'{count} ({count / total * 100.0:.1f}%)'
+                if seg_w >= self._text_width(inner_font, inner) + 6:
+                    canvas.create_text(
+                        (x0 + x1) / 2.0, mid, text=inner,
+                        fill=('#102027' if zone in ('A', 'B', 'C')
+                              else '#FFFFFF'),
+                        font=inner_font)
+                cursor = x1
+            parts: List[str] = []
+            for zone in ('A', 'B', 'C', 'D'):
+                count = int(counts.get(zone, 0))
+                if count > 0:
+                    parts.append(f'{zone}: {count}')
+            not_computed = int(counts.get('NOT_COMPUTED', 0))
+            if not_computed > 0:
+                parts.append(f'н/д: {not_computed}')
+            canvas.create_text(
+                ZONE_PANEL_WIDTH - 6, mid,
+                text=' | '.join(parts) if parts else '—',
+                anchor='e', fill='#CFD8DC', font=summary_font)
+
+        # Ось 0…100 %
+        axis_y = ZONE_FIRST_ROW_Y + 8 * ZONE_ROW_HEIGHT + 4
+        for pct in (0, 20, 40, 60, 80, 100):
+            tx = bar_x0 + bar_w * pct / 100.0
+            canvas.create_line(tx, axis_y - 2, tx, axis_y + 2,
+                               fill='#546E7A')
+            canvas.create_text(tx, axis_y + 10, text=f'{pct}%',
+                               fill='#90A4AE', font=summary_font)
+
     def _open_retrospective(self) -> None:
         rank = self._selected_rank()
         if rank is None or not rank.wtg_id:
@@ -545,6 +743,10 @@ class MonitorWindow:
             except Exception:
                 pass
         self._auto_job = None
+        try:
+            self.store.close()
+        except Exception:
+            pass
 
 
 # Единственное окно Monitor (singleton): повторный вызов поднимает его

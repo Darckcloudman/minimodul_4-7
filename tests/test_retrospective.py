@@ -846,6 +846,22 @@ class TestScanPanel:
         assert window._scanning is False
 
 
+class TestAutoRefreshByToken:
+    def test_auto_refresh_uses_change_token(self, window, monkeypatch):
+        calls = []
+        monkeypatch.setattr(window.store, 'stats',
+                            lambda: calls.append('stats') or {'connected': True})
+        monkeypatch.setattr(window, 'refresh',
+                            lambda: calls.append('refresh'))
+        window._auto_refresh()                  # БД не менялась — ничего
+        assert calls == []
+        window.store.upsert_record(
+            wtg_id='WTG3', record_number='300',
+            recorded_at='2026-12-03 10:00:00', levels=_levels(1.0))
+        window._auto_refresh()                  # появилась запись
+        assert calls == ['refresh']
+
+
 class TestToolbarAndSingleton:
     def test_initial_wtg_selected_on_open(self, tk_roots, db_path,
                                           settings_path):

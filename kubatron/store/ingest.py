@@ -225,6 +225,51 @@ def file_sha256(path: Optional[Union[str, Path]]) -> Optional[str]:
     return digest.hexdigest()
 
 
+def _find_complete_duplicate(
+    store: Store,
+    conn: Optional[sqlite3.Connection],
+    meta: Dict[str, Any],
+    file_hash: Optional[str],
+) -> Optional[int]:
+    """``record_id`` полного дубля (все 8 датчиков посчитаны) или ``None``.
+
+    Полный дубль не нужно пересчитывать (FFT по 8 датчикам): запись уже
+    есть в БД с теми же ключом/хэшем и заполненными уровнями. Частичный
+    дубль возвращает ``None`` — он пойдёт обычным путём и дозаполнит
+    недостающие датчики через ``_merge_missing_levels``.
+    """
+    own = conn is None
+    if own:
+        conn = store.connect()
+    try:
+        store.ensure_schema(conn)
+        row = None
+        if meta.get('wtg_id') and meta.get('record_number') and meta.get('recorded_at'):
+            row = conn.execute(
+                'SELECT id FROM records WHERE wtg_id = ? AND record_number = ? '
+                'AND recorded_at = ?',
+                (meta['wtg_id'], meta['record_number'], meta['recorded_at']),
+            ).fetchone()
+        if row is None and file_hash:
+            row = conn.execute(
+                'SELECT id FROM records WHERE file_hash = ?', (file_hash,)
+            ).fetchone()
+        if row is None:
+            return None
+        record_id = int(row['id'])
+        computed = int(conn.execute(
+            "SELECT COUNT(*) FROM sensor_levels WHERE record_id = ? "
+            "AND zone != 'NOT_COMPUTED' AND velocity_mm_s IS NOT NULL",
+            (record_id,),
+        ).fetchone()[0])
+        return record_id if computed >= 8 else None
+    except sqlite3.Error:
+        return None
+    finally:
+        if own:
+            conn.close()
+
+
 def import_parsed_archive(
     store: Store,
     path: Optional[Union[str, Path]],
@@ -234,12 +279,14 @@ def import_parsed_archive(
     config: Optional[Dict[str, Any]] = None,
     file_hash: Optional[str] = None,
     conn: Optional[sqlite3.Connection] = None,
+    commit: bool = True,
 ) -> Dict[str, Any]:
     """Записать уже разобранный архив в БД (без повторного чтения ZIP).
 
     ``conn`` — готовое соединение для пакетной записи (не открывается и не
-    закрывается); ``file_hash`` — уже посчитанный sha256 файла (иначе
-    считается здесь).
+    закрывается); ``commit=False`` — не коммитить сразу (пакетный коммит
+    вызывает вызывающий код); ``file_hash`` — уже посчитанный sha256 файла
+    (иначе считается здесь).
     """
     meta = record_metadata(parser, archive)
     if not meta['wtg_id'] or not meta['record_number'] or not meta['recorded_at']:
@@ -251,10 +298,21 @@ def import_parsed_archive(
             'error': 'Не хватает ключевых полей записи (WTG, № записи или дата/время)',
         }
 
-    levels = extract_levels(parser, config=config)
     source_path = str(path) if path else None
     if file_hash is None:
         file_hash = file_sha256(source_path)
+
+    duplicate_id = _find_complete_duplicate(store, conn, meta, file_hash)
+    if duplicate_id is not None:
+        return {
+            'inserted': False,
+            'record_id': duplicate_id,
+            **meta,
+            'levels': [],
+            'error': None,
+        }
+
+    levels = extract_levels(parser, config=config)
 
     try:
         inserted, record_id = store.upsert_record(
@@ -267,6 +325,7 @@ def import_parsed_archive(
             source_path=source_path,
             file_hash=file_hash,
             conn=conn,
+            commit=commit,
         )
     except Exception as exc:  # noqa: BLE001 - ошибка БД не должна ронять разбор
         return {

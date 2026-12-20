@@ -17,6 +17,7 @@ from kubatron.monitor import (
     MonitorService,
     ScanResult,
     build_ranking,
+    build_zone_statistics,
     collect_candidates,
     extract_metadata,
     find_monitor_config_path,
@@ -448,10 +449,47 @@ class TestScanAndImport:
         assert result.added_count == 2
         # RWD-контейнер с двумя записями: sha256 считается один раз
         assert len(hash_calls) == 1
-        # 2 соединения в existing_record_keys (migrate + чтение ключей)
+        # 1 соединение в existing_record_keys (схема + чтение ключей)
         # и 1 общее соединение на весь импорт записей
-        assert len(connect_calls) == 3
+        assert len(connect_calls) == 2
         assert store.stats()['records_total'] == 2
+
+    def test_scan_commits_import_in_one_batch(self, tmp_path, monkeypatch):
+        root = tmp_path / 'smp12c'
+        folder = root / 'PERIODIC RAWDATA' / '202510' / '03'
+        folder.mkdir(parents=True)
+        for number in ('36106', '36199', '36200'):
+            build_zip(folder / f'W1436 WTG35 SMP_20251003_{number}_W.zip',
+                      sensors=(1,), filters=('HIGH',), record=number)
+        store = Store.open(tmp_path / 'monitor.sqlite3')
+        connections = []
+        real_connect = store.connect
+
+        class CountingConn:
+            def __init__(self, inner):
+                self._inner = inner
+                self.commits = 0
+
+            def commit(self):
+                self.commits += 1
+                return self._inner.commit()
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+        def counting_connect():
+            conn = CountingConn(real_connect())
+            connections.append(conn)
+            return conn
+
+        monkeypatch.setattr(store, 'connect', counting_connect)
+        result = scan_and_import(
+            root, store, start_date=date(2025, 10, 3),
+            today=date(2025, 10, 3))
+        assert result.errors == []
+        assert result.added_count == 3
+        assert len(connections) == 2          # ключи + импорт
+        assert connections[-1].commits == 1   # один батч-коммит
 
 
 # ----------------------------------------------------------------------
@@ -627,6 +665,48 @@ class TestRanking:
         assert format_velocity(5.424) == '5.42'
         assert format_velocity(None) == '—'
 
+    def test_zone_statistics_counts_by_sensor(self, tmp_path):
+        store, _ids = _ranking_store(tmp_path)
+        stats = build_zone_statistics(store)
+        assert stats.total_records == 6
+        for sid in range(1, 9):
+            assert stats.by_sensor[sid]['A'] == 6
+            assert stats.by_sensor[sid]['B'] == 0
+            assert stats.by_sensor[sid]['C'] == 0
+            assert stats.by_sensor[sid]['D'] == 0
+            assert stats.by_sensor[sid]['NOT_COMPUTED'] == 0
+
+        # Датчик 1 — зона B, датчик 2 — NOT_COMPUTED в новой записи
+        levels = _levels(3.0)
+        levels[0] = SensorLevel(
+            sensor_id=1, zone='B', velocity_mm_s=3.0,
+            source_channel='HIGH', status='OK')
+        levels[1] = SensorLevel(
+            sensor_id=2, zone='NOT_COMPUTED', velocity_mm_s=None,
+            source_channel='HIGH', status='NOT_COMPUTED')
+        store.upsert_record(
+            wtg_id='WTG40', record_number='4000',
+            recorded_at='2025-10-03 12:00:00', levels=levels)
+
+        stats = build_zone_statistics(store)
+        assert stats.total_records == 7
+        assert stats.by_sensor[1]['A'] == 6
+        assert stats.by_sensor[1]['B'] == 1
+        assert stats.by_sensor[1]['NOT_COMPUTED'] == 0
+        assert stats.by_sensor[2]['A'] == 6
+        assert stats.by_sensor[2]['NOT_COMPUTED'] == 1
+        for sid in range(3, 9):
+            assert stats.by_sensor[sid]['A'] == 7
+            assert stats.by_sensor[sid]['NOT_COMPUTED'] == 0
+
+    def test_zone_statistics_empty_db(self, tmp_path):
+        store = Store.open(tmp_path / 'empty.sqlite3')
+        stats = build_zone_statistics(store)
+        assert stats.total_records == 0
+        for sid in range(1, 9):
+            assert stats.by_sensor[sid] == {
+                'A': 0, 'B': 0, 'C': 0, 'D': 0, 'NOT_COMPUTED': 0}
+
     def test_id_helpers(self):
         assert wtg_number('WTG37') == 37
         assert wtg_number('WTG01') == 1
@@ -795,6 +875,18 @@ def _canvas_texts(window):
             for item in canvas.find_all() if canvas.type(item) == 'text']
 
 
+def _header_texts(window):
+    header = window.header_canvas
+    return [header.itemcget(item, 'text')
+            for item in header.find_all() if header.type(item) == 'text']
+
+
+def _zone_texts(window):
+    canvas = window.zone_canvas
+    return [canvas.itemcget(item, 'text')
+            for item in canvas.find_all() if canvas.type(item) == 'text']
+
+
 class TestMonitorWindow:
     def test_rows_sorted_and_all_57(self, monitor_window):
         window = monitor_window
@@ -890,6 +982,21 @@ class TestMonitorWindow:
         finally:
             window.close()
 
+    def test_auto_refresh_uses_change_token(self, monitor_window, monkeypatch):
+        window = monitor_window
+        calls = []
+        monkeypatch.setattr(window.store, 'stats',
+                            lambda: calls.append('stats'))
+        monkeypatch.setattr(window, 'refresh_ranking',
+                            lambda: calls.append('refresh'))
+        window._auto_refresh()                  # БД не менялась — ничего
+        assert calls == []
+        window.store.upsert_record(
+            wtg_id='WTG1', record_number='1',
+            recorded_at='2025-10-04 10:00:00', levels=_levels(9.0))
+        window._auto_refresh()                  # появилась запись
+        assert calls == ['refresh']
+
     def test_select_wtg_shows_sensor_details(self, monitor_window):
         window = monitor_window
         window._select_wtg(5)
@@ -934,6 +1041,99 @@ class TestMonitorWindow:
         window._on_canvas_click(SimpleNamespace(y=10))
         assert window._selected_wtg == 20
         assert 'WTG20' in window.detail_title.cget('text')
+
+    def test_columns_moved_left_and_bar_on_right(self, monitor_window):
+        from monitor_window import (
+            BAR_X, COUNT_X, TREND_X, VALUE_X, WTG_X,
+        )
+
+        assert WTG_X < VALUE_X < COUNT_X < TREND_X < BAR_X
+        texts = _canvas_texts(monitor_window)
+        assert any(t.startswith('2.50 мм/с') and 'Д01' in t for t in texts)
+
+    def test_header_click_sorts_wtg_ascending_then_descending(
+            self, monitor_window):
+        window = monitor_window
+        window._on_header_click(SimpleNamespace(x=20))
+        numbers = [row[2] for row in window._row_hits]
+        assert numbers == list(range(1, 58))
+        assert '▲' in _header_texts(window)
+
+        window._on_header_click(SimpleNamespace(x=20))
+        numbers = [row[2] for row in window._row_hits]
+        assert numbers == list(range(57, 0, -1))
+        assert '▼' in _header_texts(window)
+
+    def test_header_click_sorts_by_value_empty_last(self, monitor_window):
+        window = monitor_window
+        window._on_header_click(SimpleNamespace(x=200))
+        numbers = [row[2] for row in window._row_hits]
+        assert numbers[:4] == [5, 10, 30, 20]
+        assert window._row_hits[-1][2] == 57
+        assert '▲' in _header_texts(window)
+
+        window._on_header_click(SimpleNamespace(x=200))
+        numbers = [row[2] for row in window._row_hits]
+        assert numbers[:4] == [20, 30, 10, 5]
+        assert window._row_hits[-1][2] == 57
+        assert '▼' in _header_texts(window)
+
+    def test_header_click_sorts_by_count(self, monitor_window):
+        window = monitor_window
+        window._on_header_click(SimpleNamespace(x=380))
+        numbers = [row[2] for row in window._row_hits]
+        assert numbers[:4] == [1, 2, 3, 4]
+        assert numbers[-4:] == [10, 30, 5, 20]
+
+        window._on_header_click(SimpleNamespace(x=380))
+        numbers = [row[2] for row in window._row_hits]
+        assert numbers[:4] == [5, 20, 10, 30]
+
+    def test_header_click_sorts_by_trend(self, monitor_window):
+        window = monitor_window
+        window._on_header_click(SimpleNamespace(x=460))
+        numbers = [row[2] for row in window._row_hits]
+        assert numbers[:2] == [20, 5]
+        assert numbers[2] == 1
+
+        window._on_header_click(SimpleNamespace(x=460))
+        numbers = [row[2] for row in window._row_hits]
+        assert numbers[:2] == [5, 20]
+
+    def test_header_click_on_bar_sorts_by_overall(self, monitor_window):
+        window = monitor_window
+        window._on_header_click(SimpleNamespace(x=700))
+        numbers = [row[2] for row in window._row_hits]
+        assert numbers[:4] == [5, 10, 30, 20]
+        assert window._row_hits[-1][2] == 57
+
+    def test_zone_statistics_in_lower_right_panel(self, monitor_window):
+        window = monitor_window
+        assert window._zone_stats is not None
+        assert window._zone_stats.total_records == 6
+        texts = _zone_texts(window)
+        assert any('Статистика зон вибрации A / B / C / D по датчикам' in t
+                   and 'всего записей: 6' in t for t in texts)
+        for sid in range(1, 9):
+            assert f'Датчик {sid:02d}' in texts
+        assert 'A: 6' in texts
+        assert '6 (100.0%)' in texts
+        assert '0%' in texts and '100%' in texts
+        for label in ('Зона A (норма)', 'Зона B (допустимо)',
+                      'Зона C (предупреждение)', 'Зона D (опасно)',
+                      'Нет данных (н/д)'):
+            assert label in texts
+
+    def test_zone_statistics_update_after_refresh(self, monitor_window):
+        window = monitor_window
+        window.store.upsert_record(
+            wtg_id='WTG1', record_number='1',
+            recorded_at='2025-10-04 10:00:00', levels=_levels(9.0))
+        window.refresh_ranking()
+        assert window._zone_stats.total_records == 7
+        texts = _zone_texts(window)
+        assert any('всего записей: 7' in t for t in texts)
+        assert 'A: 7' in texts
 
     def test_open_retrospective_passes_wtg_id(self, monitor_window,
                                               monkeypatch):

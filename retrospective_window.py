@@ -358,7 +358,7 @@ class RetrospectiveWindow:
         )
         self._date_from_var = tk.StringVar(master=root, value='')
         self._date_to_var = tk.StringVar(master=root, value='')
-        self._last_stats_key: Optional[Tuple[Any, ...]] = None
+        self._last_change_token: Optional[Tuple[int, int]] = None
 
         # Сканирование сетевой папки архивных записей (перенесено из Monitor)
         self._scan_events: 'queue.Queue[Tuple[str, Any]]' = queue.Queue()
@@ -748,15 +748,6 @@ class RetrospectiveWindow:
             return None
         return text.split(' (', 1)[0].strip() or None
 
-    def _stats_key(self, stats: Dict[str, Any]) -> Tuple[Any, ...]:
-        """Сигнатура состояния БД для автообновления окна."""
-        return (
-            bool(stats.get('connected')),
-            int(stats.get('records_total', 0)),
-            int(stats.get('turbines_total', 0)),
-            int(stats.get('size_bytes', 0)),
-        )
-
     def _schedule_auto_refresh(self) -> None:
         """Раз в 2 секунды проверять, не появились ли новые записи в БД."""
         try:
@@ -769,8 +760,8 @@ class RetrospectiveWindow:
         if self._closed:
             return
         try:
-            stats = self.store.stats()
-            if self._stats_key(stats) != self._last_stats_key:
+            token = self.store.change_token()
+            if token != self._last_change_token:
                 self.refresh()
         except Exception:
             pass
@@ -984,11 +975,16 @@ class RetrospectiveWindow:
         self._scan_events_job = None
         self._scan_tick_job = None
         self._blink_job = None
+        try:
+            self.store.close()
+        except Exception:
+            pass
 
     def refresh(self) -> None:
         """Перечитать статистику БД, список ВЭУ и выбранную ВЭУ."""
+        token = self.store.change_token()
         stats = self.store.stats()
-        self._last_stats_key = self._stats_key(stats)
+        self._last_change_token = token
         self.db_label.config(
             text=format_db_stats(stats),
             fg='#A5D6A7' if stats.get('connected') else '#EF9A9A',

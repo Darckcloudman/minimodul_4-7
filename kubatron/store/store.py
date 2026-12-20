@@ -30,6 +30,7 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
+import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -189,6 +190,9 @@ class Store:
     def __init__(self, path: Optional[Union[str, Path]] = None):
         self.path = Path(path) if path is not None else default_db_path()
         self._schema_ready = False
+        # Постоянное соединение для change_token (PRAGMA data_version)
+        self._token_conn: Optional[sqlite3.Connection] = None
+        self._token_thread: Optional[int] = None
 
     @classmethod
     def open(cls, path: Optional[Union[str, Path]] = None) -> 'Store':
@@ -201,11 +205,15 @@ class Store:
     # Подключение
     # ------------------------------------------------------------------
     def connect(self) -> sqlite3.Connection:
-        """Новое соединение (потокобезопасно: соединение на вызов)."""
+        """Новое соединение (потокобезопасно: соединение на вызов).
+
+        ``journal_mode = WAL`` — свойство файла БД, поэтому выставляется
+        один раз при применении схемы (``_apply_schema``), а не на каждом
+        соединении.
+        """
         self.path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.path), timeout=30.0)
         conn.row_factory = sqlite3.Row
-        conn.execute('PRAGMA journal_mode = WAL')
         conn.execute('PRAGMA foreign_keys = ON')
         conn.execute('PRAGMA synchronous = NORMAL')
         return conn
@@ -221,18 +229,29 @@ class Store:
     def migrate(self) -> None:
         """Создать таблицы и индексы (идемпотентно), выставить user_version."""
         with self.connection() as conn:
-            conn.executescript(SCHEMA)
-            conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
-            conn.commit()
-            self._schema_ready = True
+            self._apply_schema(conn)
 
     def ensure_schema(self, conn: sqlite3.Connection) -> None:
         """Применить схему один раз на экземпляр Store (повторно — no-op)."""
         if self._schema_ready:
             return
-        conn.executescript(SCHEMA)
-        conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
-        conn.commit()
+        self._apply_schema(conn)
+
+    def _apply_schema(self, conn: sqlite3.Connection) -> None:
+        """WAL + схема, если версия схемы устарела или таблиц ещё нет.
+
+        На уже инициализированной БД DDL не выполняется: только проверка
+        ``user_version`` и наличия таблицы ``records``.
+        """
+        conn.execute('PRAGMA journal_mode = WAL').fetchone()
+        version = conn.execute('PRAGMA user_version').fetchone()[0]
+        has_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'records'"
+        ).fetchone()
+        if int(version) != SCHEMA_VERSION or has_table is None:
+            conn.executescript(SCHEMA)
+            conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
+            conn.commit()
         self._schema_ready = True
 
     def check_connection(self) -> Dict[str, Any]:
@@ -268,6 +287,57 @@ class Store:
         return total
 
     # ------------------------------------------------------------------
+    # Признак изменений БД (для автообновления окон)
+    # ------------------------------------------------------------------
+    def close(self) -> None:
+        """Закрыть служебное соединение отслеживания изменений БД."""
+        self._close_token_connection()
+
+    def _close_token_connection(self) -> None:
+        conn, self._token_conn = self._token_conn, None
+        self._token_thread = None
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+
+    def _token_connection(self) -> sqlite3.Connection:
+        """Постоянное соединение текущего потока для ``PRAGMA data_version``.
+
+        ``data_version`` имеет смысл только на постоянном соединении: новое
+        соединение всегда возвращает 1 и не сообщает об изменениях.
+        """
+        thread = threading.get_ident()
+        if self._token_conn is not None and self._token_thread == thread:
+            return self._token_conn
+        self._close_token_connection()
+        conn = self.connect()
+        self._token_conn = conn
+        self._token_thread = thread
+        return conn
+
+    def change_token(self) -> Optional[Tuple[int, int]]:
+        """Дешёвый признак изменения БД для автообновления окон.
+
+        Возвращает ``(data_version, max_record_id)`` или ``None``, если БД
+        недоступна. ``data_version`` меняется при любом коммите другого
+        соединения (WAL), ``max_record_id`` страхует пересоздание соединения.
+        В отличие от :meth:`stats`, таблицы целиком не читаются.
+        """
+        try:
+            conn = self._token_connection()
+            self.ensure_schema(conn)
+            data_version = int(
+                conn.execute('PRAGMA data_version').fetchone()[0])
+            max_id = int(conn.execute(
+                'SELECT COALESCE(MAX(id), 0) FROM records').fetchone()[0])
+            return data_version, max_id
+        except (sqlite3.Error, OSError):
+            self._close_token_connection()
+            return None
+
+    # ------------------------------------------------------------------
     # Запись
     # ------------------------------------------------------------------
     def upsert_record(
@@ -282,6 +352,7 @@ class Store:
         source_path: Optional[str] = None,
         file_hash: Optional[str] = None,
         conn: Optional[sqlite3.Connection] = None,
+        commit: bool = True,
     ) -> Tuple[bool, Optional[int]]:
         """
         Вставить запись и её уровни одной транзакцией.
@@ -292,6 +363,9 @@ class Store:
         Args:
             conn: готовое соединение для пакетной записи (тогда новое не
                 открывается и не закрывается). ``None`` — открыть своё.
+            commit: ``True`` — закоммитить сразу; ``False`` — оставить
+                транзакцию открытой для пакетного коммита (ошибка одной
+                записи откатывается до savepoint и не рушит пакет).
 
         Returns:
             ``(inserted, record_id)``.
@@ -308,12 +382,14 @@ class Store:
                 conn, wtg_id=wtg_id, record_number=record_number,
                 recorded_at=recorded_at, rpm=rpm, power_kw=power_kw,
                 levels=levels, source_path=source_path, file_hash=file_hash,
+                commit=commit,
             )
         with self.connection() as own:
             return self._upsert_record(
                 own, wtg_id=wtg_id, record_number=record_number,
                 recorded_at=recorded_at, rpm=rpm, power_kw=power_kw,
                 levels=levels, source_path=source_path, file_hash=file_hash,
+                commit=commit,
             )
 
     def _upsert_record(
@@ -328,31 +404,39 @@ class Store:
         levels: Sequence[SensorLevel],
         source_path: Optional[str],
         file_hash: Optional[str],
+        commit: bool = True,
     ) -> Tuple[bool, Optional[int]]:
         """Записать запись в переданное соединение (без открытия своего)."""
         self.ensure_schema(conn)
-        existing = conn.execute(
-            'SELECT id FROM records WHERE wtg_id = ? AND record_number = ? '
-            'AND recorded_at = ?',
-            (wtg_id, record_number, recorded_at),
-        ).fetchone()
-        if existing is not None:
-            record_id = int(existing['id'])
-            self._merge_missing_levels(conn, record_id, levels)
-            conn.commit()
-            return False, record_id
-
-        if file_hash:
+        savepoint = None if commit else 'kubatron_upsert'
+        if savepoint:
+            # RELEASE самого внешнего SAVEPOINT коммитит транзакцию, поэтому
+            # сначала открываем транзакцию явно — её закроет батч-коммит.
+            if not conn.in_transaction:
+                conn.execute('BEGIN')
+            conn.execute(f'SAVEPOINT {savepoint}')
+        try:
             existing = conn.execute(
-                'SELECT id FROM records WHERE file_hash = ?', (file_hash,)
+                'SELECT id FROM records WHERE wtg_id = ? AND record_number = ? '
+                'AND recorded_at = ?',
+                (wtg_id, record_number, recorded_at),
             ).fetchone()
             if existing is not None:
                 record_id = int(existing['id'])
                 self._merge_missing_levels(conn, record_id, levels)
-                conn.commit()
+                self._finish_write(conn, commit, savepoint)
                 return False, record_id
 
-        try:
+            if file_hash:
+                existing = conn.execute(
+                    'SELECT id FROM records WHERE file_hash = ?', (file_hash,)
+                ).fetchone()
+                if existing is not None:
+                    record_id = int(existing['id'])
+                    self._merge_missing_levels(conn, record_id, levels)
+                    self._finish_write(conn, commit, savepoint)
+                    return False, record_id
+
             conn.execute(
                 'INSERT OR IGNORE INTO turbines (wtg_id) VALUES (?)', (wtg_id,)
             )
@@ -375,11 +459,31 @@ class Store:
                     'source_channel, status) VALUES (?, ?, ?, ?, ?, ?)',
                     rows,
                 )
-            conn.commit()
+            self._finish_write(conn, commit, savepoint)
             return True, record_id
         except sqlite3.Error:
-            conn.rollback()
+            self._abort_write(conn, commit, savepoint)
             raise
+
+    @staticmethod
+    def _finish_write(conn: sqlite3.Connection, commit: bool,
+                      savepoint: Optional[str]) -> None:
+        if commit:
+            conn.commit()
+        elif savepoint:
+            conn.execute(f'RELEASE SAVEPOINT {savepoint}')
+
+    @staticmethod
+    def _abort_write(conn: sqlite3.Connection, commit: bool,
+                     savepoint: Optional[str]) -> None:
+        try:
+            if commit:
+                conn.rollback()
+            elif savepoint:
+                conn.execute(f'ROLLBACK TO SAVEPOINT {savepoint}')
+                conn.execute(f'RELEASE SAVEPOINT {savepoint}')
+        except sqlite3.Error:
+            pass
 
     @staticmethod
     def _merge_missing_levels(
@@ -510,22 +614,26 @@ class Store:
     # Статистика
     # ------------------------------------------------------------------
     def stats(self) -> Dict[str, Any]:
-        """Сводка: подключение, путь, вес, всего записей, по каждой ВЭУ."""
-        check = self.check_connection()
+        """Сводка: подключение, путь, вес, всего записей, по каждой ВЭУ.
+
+        Проверка подключения лёгкая (``SELECT 1``), без ``PRAGMA quick_check``:
+        он читает все страницы БД, а ``stats()`` вызывается окнами часто.
+        Полная проверка целостности — :meth:`check_connection`.
+        """
         result: Dict[str, Any] = {
-            'connected': check['connected'],
+            'connected': False,
             'db_path': str(self.path),
             'size_bytes': self.db_size_bytes(),
             'records_total': 0,
             'turbines_total': 0,
             'by_wtg': [],
-            'error': check['error'],
+            'error': None,
         }
-        if not check['connected']:
-            return result
-
         try:
             with self.connection() as conn:
+                self.ensure_schema(conn)
+                conn.execute('SELECT 1').fetchone()
+                result['connected'] = True
                 result['records_total'] = int(
                     conn.execute('SELECT COUNT(*) FROM records').fetchone()[0]
                 )

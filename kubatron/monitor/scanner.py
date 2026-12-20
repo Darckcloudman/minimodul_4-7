@@ -57,6 +57,9 @@ _DAY_RE = re.compile(r'^(\d{1,2})$')
 _ISO_DATE_RE = re.compile(r'(\d{4})-(\d{2})-(\d{2})')
 _DMY_DATE_RE = re.compile(r'(\d{2})[.\-](\d{2})[.\-](\d{4})')
 
+# Пакетный коммит импорта: одна транзакция на N новых записей
+_COMMIT_BATCH = 20
+
 
 @dataclass
 class ArchiveCandidate:
@@ -379,14 +382,29 @@ def _candidate_key(candidate: ArchiveCandidate) -> Optional[Tuple[str, str, str]
     return wtg, str(candidate.record_number).lstrip('#'), candidate.record_date.isoformat()
 
 
-def existing_record_keys(store: Store) -> Tuple[Set[Tuple[str, str, str]], Set[str]]:
-    """Загрузить ключи ``(WTG, №, дата)`` и ``source_path`` всех записей БД."""
-    store.migrate()
+def existing_record_keys(
+    store: Store,
+    conn: Optional[sqlite3.Connection] = None,
+) -> Tuple[Set[Tuple[str, str, str]], Set[str]]:
+    """Загрузить ключи ``(WTG, №, дата)`` и ``source_path`` всех записей БД.
+
+    ``conn`` — готовое соединение (тогда своё не открывается и не
+    закрывается); ``None`` — открыть своё.
+    """
     keys: Set[Tuple[str, str, str]] = set()
     paths: Set[str] = set()
-    with store.connection() as conn:
+    if conn is None:
+        with store.connection() as own:
+            store.ensure_schema(own)
+            rows = own.execute(
+                'SELECT wtg_id, record_number, recorded_at, source_path '
+                'FROM records'
+            ).fetchall()
+    else:
+        store.ensure_schema(conn)
         rows = conn.execute(
-            'SELECT wtg_id, record_number, recorded_at, source_path FROM records'
+            'SELECT wtg_id, record_number, recorded_at, source_path '
+            'FROM records'
         ).fetchall()
     for row in rows:
         wtg = normalize_wtg_id(row['wtg_id'])
@@ -513,9 +531,10 @@ def _import_parser(
 
     try:
         # config=None: пороги зон берутся из config/quality_gates.json
+        # commit=False при общем соединении: коммит — пакетом в scan_and_import
         report = import_parsed_archive(
             store, source_path, parser, archive=None, config=None,
-            file_hash=file_hash, conn=conn)
+            file_hash=file_hash, conn=conn, commit=conn is None)
     except Exception as exc:  # noqa: BLE001 - ошибка одной записи не роняет скан
         message = f'✗ {candidate.name}: {exc}'
         result.errors.append(message)
@@ -615,6 +634,7 @@ def scan_and_import(
     hash_cache: Dict[str, Optional[str]] = {}
     hash_used: Set[str] = set()
     conn = store.connect()
+    pending = 0
     try:
         for candidate in candidates:
             if candidate.kind == 'rd2':
@@ -641,6 +661,10 @@ def scan_and_import(
                         result=result, log=log,
                         conn=conn, hash_cache=hash_cache, hash_used=hash_used):
                     added_any = True
+                    pending += 1
+                    if pending >= _COMMIT_BATCH:
+                        conn.commit()
+                        pending = 0
             if added_any:
                 result.new_files += 1
 
@@ -662,9 +686,21 @@ def scan_and_import(
                         result=result, log=log,
                         conn=conn, hash_cache=hash_cache, hash_used=hash_used):
                     added_any = True
+                    pending += 1
+                    if pending >= _COMMIT_BATCH:
+                        conn.commit()
+                        pending = 0
             if added_any:
                 result.new_files += 1
     finally:
+        try:
+            if pending:
+                conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
         try:
             conn.close()
         except Exception:

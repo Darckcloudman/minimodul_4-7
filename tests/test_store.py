@@ -109,6 +109,114 @@ class TestStore:
         assert stats['turbines_total'] == 0
         assert stats['by_wtg'] == []
 
+    def test_stats_does_not_run_quick_check(self, tmp_path):
+        store = Store.open(tmp_path / 'stats.sqlite3')
+        store.upsert_record(
+            wtg_id='WTG1', record_number='1',
+            recorded_at='2026-12-01 00:00:00', levels=_levels())
+        trace = []
+        real_connect = store.connect
+
+        def traced():
+            conn = real_connect()
+            conn.set_trace_callback(trace.append)
+            return conn
+
+        store.connect = traced
+        stats = store.stats()
+        sql = ' '.join(trace).upper()
+        assert stats['connected'] is True
+        assert stats['records_total'] == 1
+        assert 'QUICK_CHECK' not in sql
+
+    def test_check_connection_runs_quick_check(self, tmp_path):
+        store = Store.open(tmp_path / 'check.sqlite3')
+        trace = []
+        real_connect = store.connect
+
+        def traced():
+            conn = real_connect()
+            conn.set_trace_callback(trace.append)
+            return conn
+
+        store.connect = traced
+        check = store.check_connection()
+        assert check['integrity'] == 'ok'
+        assert any('QUICK_CHECK' in item.upper() for item in trace)
+
+    def test_change_token_detects_db_changes(self, tmp_path):
+        store = Store.open(tmp_path / 'token.sqlite3')
+        first = store.change_token()
+        assert first is not None
+        assert store.change_token() == first      # без изменений — тот же
+        store.upsert_record(
+            wtg_id='WTG1', record_number='1',
+            recorded_at='2026-12-01 00:00:00', levels=_levels())
+        second = store.change_token()
+        assert second is not None
+        assert second != first
+        assert store.change_token() == second
+        store.close()
+
+    def test_change_token_returns_none_when_db_unavailable(self, tmp_path):
+        blocker = tmp_path / 'blocker'
+        blocker.write_text('x', encoding='utf-8')
+        store = Store(blocker / 'kubatron.sqlite3')
+        assert store.change_token() is None
+
+    def test_migrate_skips_ddl_for_current_schema(self, tmp_path):
+        path = tmp_path / 'schema_reopen.sqlite3'
+        Store.open(path)
+        store = Store(path)
+        trace = []
+        real_connect = store.connect
+
+        def traced():
+            conn = real_connect()
+            conn.set_trace_callback(trace.append)
+            return conn
+
+        store.connect = traced
+        store.migrate()
+        sql = ' '.join(trace).upper()
+        assert 'CREATE TABLE' not in sql
+        assert 'USER_VERSION' in sql
+
+    def test_upsert_commit_false_waits_for_batch_commit(self, tmp_path):
+        store = Store.open(tmp_path / 'batch.sqlite3')
+        conn = store.connect()
+        try:
+            inserted, _ = store.upsert_record(
+                wtg_id='WTG1', record_number='1',
+                recorded_at='2026-12-01 00:00:00', levels=_levels(),
+                conn=conn, commit=False)
+            assert inserted is True
+            assert store.stats()['records_total'] == 0   # другое соединение
+            conn.commit()
+            assert store.stats()['records_total'] == 1
+        finally:
+            conn.close()
+
+    def test_failed_upsert_in_batch_keeps_previous_records(self, tmp_path):
+        store = Store.open(tmp_path / 'savepoint.sqlite3')
+        conn = store.connect()
+        try:
+            store.upsert_record(
+                wtg_id='WTG1', record_number='1',
+                recorded_at='2026-12-01 00:00:00', levels=_levels(),
+                conn=conn, commit=False)
+            bad = [SensorLevel(sensor_id=1, zone='X', velocity_mm_s=1.0,
+                               source_channel='HIGH', status='OK')]
+            with pytest.raises(sqlite3.Error):
+                store.upsert_record(
+                    wtg_id='WTG2', record_number='2',
+                    recorded_at='2026-12-01 00:00:00', levels=bad,
+                    conn=conn, commit=False)
+            conn.commit()
+            assert store.stats()['records_total'] == 1
+        finally:
+            conn.close()
+
     def test_schema_is_applied_once_per_store(self, tmp_path):
         store = Store.open(tmp_path / 'schema.sqlite3')
         assert store._schema_ready is True
@@ -402,6 +510,44 @@ class TestImportArchive:
         assert summary['errors'] == 1
         assert len(summary['sources']) == 2
 
+    def test_import_skips_levels_for_complete_duplicate(
+            self, tmp_path, sample_zip, monkeypatch):
+        import kubatron.store.ingest as ingest_mod
+        from parsers.rd2_parser import MultiSensorRD2Parser
+        from kubatron.store import import_parsed_archive
+
+        parser = MultiSensorRD2Parser(str(sample_zip))
+        assert parser.parse() is True
+        store = Store.open(tmp_path / 'dup.sqlite3')
+        first = import_parsed_archive(store, sample_zip, parser)
+        calls = []
+        real = ingest_mod.extract_levels
+        monkeypatch.setattr(ingest_mod, 'extract_levels',
+                            lambda *a, **k: calls.append(1) or real(*a, **k))
+        second = import_parsed_archive(store, sample_zip, parser)
+        assert second['inserted'] is False
+        assert second['record_id'] == first['record_id']
+        assert second['levels'] == []
+        assert calls == []
+
+    def test_import_partial_duplicate_still_merges_sensors(self, tmp_path):
+        from kubatron.store import import_parsed_archive
+
+        class FullParser(_FakeParser):
+            def get_sensor_data(self, sensor_id):
+                fs, n = 2560.0, 512
+                t = np.arange(n) / fs
+                return {'high_freq': np.sin(2 * np.pi * 50.0 * t),
+                        'high_freq_fs': fs}
+
+        store = Store.open(tmp_path / 'merge.sqlite3')
+        first = import_parsed_archive(store, 'x.zip', _FakeParser())
+        assert first['levels'][3]['zone'] == 'NOT_COMPUTED'
+        second = import_parsed_archive(store, 'x.zip', FullParser())
+        assert second['inserted'] is False
+        zones = store.records_for_wtg('WTG1')[0].zones()
+        assert all(zone != 'NOT_COMPUTED' for zone in zones)
+
 
 # ─── Виброскорость: потоки FFT ───
 
@@ -542,6 +688,90 @@ class TestRwdAdapter:
         assert hash_calls[0] == str(rwd)
         store = Store.open(db_path)
         assert store.stats()['records_total'] == 2
+
+    def test_parse_worker_skips_hash_for_known_key(
+            self, tmp_path, monkeypatch, sample_zip):
+        import main
+        import kubatron.store as store_mod
+
+        db_path = tmp_path / 'worker_dup.sqlite3'
+        monkeypatch.setenv('KUBATRON_SQLITE_DB', str(db_path))
+        Store.open(db_path).upsert_record(
+            wtg_id='WTG35', record_number='36106',
+            recorded_at='2025-10-03 00:43:39', levels=_levels())
+
+        hash_calls = []
+        real_sha = store_mod.file_sha256
+
+        def counting_sha(path):
+            hash_calls.append(str(path))
+            return real_sha(path)
+
+        monkeypatch.setattr(store_mod, 'file_sha256', counting_sha)
+
+        viewer = main.CascadeSpectrumViewer()
+        viewer._parse_cancel = False
+        viewer._parse_done = 0
+        viewer._parse_total = 1
+        viewer._parse_results = []
+        viewer._progress_queue = queue.Queue()
+        viewer._parse_worker([str(sample_zip)])
+
+        assert viewer._parse_finished is True
+        assert len(viewer._parse_results) == 1     # архив виден в UI
+        assert hash_calls == []                    # sha256 не считался
+        assert Store.open(db_path).stats()['records_total'] == 1
+        events = []
+        while not viewer._progress_queue.empty():
+            events.append(viewer._progress_queue.get_nowait())
+        assert any('дубль' in str(item) for item in events)
+
+    def test_parse_worker_commits_batch(self, tmp_path, monkeypatch):
+        import main
+        from conftest import build_zip
+
+        db_path = tmp_path / 'worker_batch.sqlite3'
+        monkeypatch.setenv('KUBATRON_SQLITE_DB', str(db_path))
+        monkeypatch.setattr(main, '_PARSE_COMMIT_BATCH', 2)
+        zips = [build_zip(tmp_path / f'b{i}.zip', sensors=(1,),
+                          filters=('HIGH',), record=str(36200 + i))
+                for i in range(3)]
+
+        connections = []
+        real_connect = Store.connect
+
+        class CountingConn:
+            def __init__(self, inner):
+                self._inner = inner
+                self.commits = 0
+
+            def commit(self):
+                self.commits += 1
+                return self._inner.commit()
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+        def counting_connect(self):
+            conn = CountingConn(real_connect(self))
+            connections.append(conn)
+            return conn
+
+        monkeypatch.setattr(Store, 'connect', counting_connect)
+
+        viewer = main.CascadeSpectrumViewer()
+        viewer._parse_cancel = False
+        viewer._parse_done = 0
+        viewer._parse_total = len(zips)
+        viewer._parse_results = []
+        viewer._progress_queue = queue.Queue()
+        viewer._parse_worker([str(p) for p in zips])
+
+        assert viewer._parse_finished is True
+        assert len(viewer._parse_results) == 3
+        # connections[0] — migrate в Store.open, connections[1] — импорт
+        assert connections[1].commits == 2
+        assert Store.open(db_path).stats()['records_total'] == 3
 
     def test_main_build_archive_without_filename_date(self, tmp_path, sample_zip):
         import zipfile

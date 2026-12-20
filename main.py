@@ -102,6 +102,9 @@ CHECKBOX_CHECK_LINE_WIDTH = 2.0
 # Лимит принятых архивов: 0 — без ограничения (в заголовке «Архивов: N»)
 ARCHIVE_LIMIT = 60
 
+# Пакетный коммит при разборе архивов: одна транзакция на N записей
+_PARSE_COMMIT_BATCH = 20
+
 # Цвета зон ISO для бейджа в списке архивов
 ZONE_COLORS = {'A': '#2E7D32', 'B': '#F9A825', 'C': '#EF6C00', 'D': '#C62828'}
 
@@ -1711,25 +1714,53 @@ class CascadeSpectrumViewer:
             return []
         return adapt_archive_result(result)
 
+    @staticmethod
+    def _archive_db_key(archive, parser):
+        """Ключ сверки с БД ``(WTG, № записи, дата ISO)`` или ``None``."""
+        try:
+            from kubatron.monitor import normalize_wtg_id, parse_recorded_at
+            from kubatron.store import record_metadata
+
+            meta = record_metadata(parser, archive)
+            if (not meta.get('wtg_id') or not meta.get('record_number')
+                    or not meta.get('recorded_at')):
+                return None
+            wtg = normalize_wtg_id(meta['wtg_id'])
+            dt = parse_recorded_at(meta['recorded_at'])
+            if not wtg or dt is None:
+                return None
+            return wtg, str(meta['record_number']).lstrip('#'), dt.date().isoformat()
+        except Exception:
+            return None
+
     def _parse_worker(self, file_paths):
         """Фоновый разбор ZIP-архивов (без обращения к UI).
 
         Всё, что должно попасть в окно прогресса, кладётся в очередь
         ``_progress_queue``; главный поток забирает события в ``_poll_parsing``.
         На весь пакет открывается один ``Store`` и одно соединение SQLite;
-        sha256 файла считается один раз (даже если из RWD-контейнера
-        получается несколько записей).
+        запись в БД идёт пакетными коммитами (раз в ``_PARSE_COMMIT_BATCH``
+        записей, ошибка одной записи откатывается до savepoint); sha256
+        файла считается один раз и не считается вовсе, если запись с таким
+        ключом уже есть в БД.
         """
         results = []
         total = len(file_paths)
         store = None
         conn = None
         sha256 = None
+        known_keys = set()
+        pending = 0
         try:
             from kubatron.store import Store, file_sha256
+            from kubatron.monitor.scanner import existing_record_keys
             sha256 = file_sha256
             store = Store.open()
             conn = store.connect()
+            try:
+                known_keys, _paths = existing_record_keys(store, conn=conn)
+            except Exception:
+                known_keys = set()
         except Exception:
             store = None
             conn = None
@@ -1766,8 +1797,13 @@ class CascadeSpectrumViewer:
                             )
                             print(f"  Parsed: {archive['label']} ({archive['time']})")
                             if not self._parse_cancel:
+                                record_key = self._archive_db_key(archive, parser)
                                 if not hash_ready:
-                                    if sha256 is not None:
+                                    if (record_key is not None
+                                            and record_key in known_keys):
+                                        # запись уже в БД — sha256 не нужен
+                                        file_hash = ''
+                                    elif sha256 is not None:
                                         try:
                                             file_hash = sha256(fp)
                                         except Exception:
@@ -1778,7 +1814,15 @@ class CascadeSpectrumViewer:
                                 hash_used = True
                                 report = self._store_archive(
                                     archive, store=store, conn=conn,
-                                    file_hash=record_hash)
+                                    file_hash=record_hash,
+                                    commit=conn is None)
+                                if (report and report.get('inserted')
+                                        and record_key is not None):
+                                    known_keys.add(record_key)
+                                pending += 1
+                                if conn is not None and pending >= _PARSE_COMMIT_BATCH:
+                                    conn.commit()
+                                    pending = 0
                                 text = self._store_report_text(report)
                                 if text:
                                     tag = ('error' if report and report.get('error')
@@ -1791,6 +1835,14 @@ class CascadeSpectrumViewer:
                 self._emit_progress('progress', i, total)
         finally:
             if conn is not None:
+                try:
+                    if pending:
+                        conn.commit()
+                except Exception:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
                 try:
                     conn.close()
                 except Exception:
@@ -3337,12 +3389,14 @@ class CascadeSpectrumViewer:
 
     # ─── RETROSPECTIVE (M6) ───
 
-    def _store_archive(self, archive, store=None, conn=None, file_hash=None):
+    def _store_archive(self, archive, store=None, conn=None, file_hash=None,
+                       commit=True):
         """Автоматически записать открытый архив в локальную БД SQLite.
 
-        ``store``/``conn``/``file_hash`` можно передать для пакетной записи
-        (один Store и соединение на пакет, sha256 считается один раз);
-        без них Store открывается заново, как раньше.
+        ``store``/``conn``/``file_hash``/``commit`` можно передать для
+        пакетной записи (один Store и соединение на пакет, sha256 считается
+        один раз, коммит — в конце батча); без них Store открывается заново
+        и запись коммитится сразу.
 
         Возвращает отчёт ``import_parsed_archive`` (или ``{'error': ...}``);
         текст для журнала формирует ``_store_report_text``.
@@ -3354,7 +3408,7 @@ class CascadeSpectrumViewer:
                 store = Store.open()
             return import_parsed_archive(
                 store, archive.get('path'), archive.get('parsed'), archive,
-                conn=conn, file_hash=file_hash,
+                conn=conn, file_hash=file_hash, commit=commit,
             )
         except Exception as e:
             print(f'  SQLite error: {e}')

@@ -22,8 +22,11 @@ from .config import (
 )
 from .ranking import (
     GRADIENT_STOPS,
+    ZONE_ORDER,
     TurbineRank,
+    ZoneStatistics,
     build_ranking,
+    build_zone_statistics,
     format_trend,
     format_velocity,
     gradient_color,
@@ -57,8 +60,11 @@ __all__ = [
     'poll_interval_seconds',
     'reload_monitor_config',
     'GRADIENT_STOPS',
+    'ZONE_ORDER',
     'TurbineRank',
+    'ZoneStatistics',
     'build_ranking',
+    'build_zone_statistics',
     'format_trend',
     'format_velocity',
     'gradient_color',
