@@ -4,6 +4,65 @@
 
 ---
 
+## [1.19.0] — 2026-12-20
+
+### 🔌 M9: единый парсер (M0) и качество данных (M1) в UI
+
+#### Единый путь чтения архива (`main.py`, `parsers/archive_adapter.py`)
+
+- Добавлен `CascadeSpectrumViewer._read_records(fp)` — единая точка входа:
+  сначала ядро M0 `ArchiveReader().read(fp)` + `adapt_archive_result()`
+  (адаптер `KubatronRecordAdapter`), а старый `MultiSensorRD2Parser`
+  остаётся **fallback'ом**, если M0 ничего не прочитал.
+- RWD-контейнеры (`SMP_RWD_*.zip`) и смешанные архивы больше не читаются
+  дважды: раньше сначала делалась неудачная попытка старым парсером, теперь
+  M0 читает их одним проходом (в журнале — прежняя строка `RWD →`).
+- Аварийный возврат на старый парсер без правок кода — переменная окружения
+  `KUBATRON_LEGACY_PARSER=1` (сначала `MultiSensorRD2Parser`, затем M0).
+- Каталог с 24 файлами `.rd2` (например, `test_data/m2_record`) читается M0
+  как одна запись с 24 каналами.
+- Битый архив (CRC-32/структура) даёт в журнале `✗ <имя>: архив повреждён
+  (CRC/структура)` вместо общего «формат не распознан».
+
+#### Метаданные из шапки записи (`main.py: _build_archive`)
+
+- Номер записи, дата/время, ВЭУ, RPM и мощность берутся из шапки записи
+  (M0 `RecordData` / `turbine_metadata`); имя файла
+  `SMP_YYYYMMDD_NNNNN` и `mtime` — только fallback, если в шапке данных нет.
+  Имя файла больше не перебивает шапку.
+
+#### Качество данных и режим работы (`parsers/archive_adapter.py`, `main.py`)
+
+- `KubatronRecordAdapter.check_quality(checker=None)` — ленивый
+  `QualityReport` (M1) с кэшированием; `get_quality_report()` возвращает уже
+  посчитанный отчёт; `get_operating_mode()` — режим работы записи (M4:
+  `TEST`/`WORKING`/`STANDSTILL`/`UNKNOWN`).
+- `QualityChecker` создаётся один раз на пакет и считается в фоновом
+  воркере `_parse_worker` (UI не подвешивается); результат кладётся в
+  `archive['quality']`.
+- В списке архивов у записей с `WARNING`/`BLOCK` — маркер `⚠` (цвет по
+  серьёзности: `#EF6C00` / `#C62828`); для выбранной записи в правой панели
+  выводится строка `Качество: <SEVERITY> · режим <MODE> · гейты: … ·
+  запрещено: …` (`quality_note`, `_quality_info`, `_quality_note_text`,
+  `_update_quality_note`).
+- Старый путь (`KUBATRON_LEGACY_PARSER=1` или fallback) качество не считает:
+  `archive['quality'] = None`, интерфейс работает как раньше.
+
+#### Тесты и документы
+
+- Новый файл `tests/test_m9_core_ui.py` — 19 тестов: M0 первым для ZIP,
+  RWD и каталога; принудительный старый парсер по env; fallback при пустом
+  результате M0; `ARCHIVE_CORRUPTED`; эквивалентность метаданных и отсчётов
+  каналов старым и новым путём; приоритет шапки над именем файла;
+  `QualityReport` в воркере; маркер `⚠` в строке и строка «Качество: …» для
+  выбранной записи.
+- Всего **456 тестов** (было 437).
+- Обновлены `README.md`, `KODA.md`, `AGENTS.md`, `docs/STATUS.md`,
+  `docs/KUBATRON_CORE.md`, `docs/KUBATRON_IMPLEMENTATION_PLAN.md`,
+  `docs/ARCHITECTURE.md`, `docs/KUBATRON_ANALYSIS_PROMPT.md`.
+
+---
+
 ## [1.18.0] — 2026-12-20
 
 ### 🎛️ Monitor: колонки слева, статистика зон и сортировка по заголовкам

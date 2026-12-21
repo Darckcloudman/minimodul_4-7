@@ -22,6 +22,7 @@ class KubatronRecordAdapter:
 
     def __init__(self, record: Any):
         self.record = record
+        self._quality_report = None
         self._channels: Dict[int, Dict[str, Any]] = {}
         for channel in getattr(record, 'channels', []) or []:
             sensor_id = getattr(channel, 'sensor_id', None)
@@ -110,6 +111,44 @@ class KubatronRecordAdapter:
 
     def get_available_sensors(self) -> List[int]:
         return sorted(sid for sid, channels in self._channels.items() if channels)
+
+    # ------------------------------------------------------------------
+    # M1/M4: качество данных и режим работы записи
+    # ------------------------------------------------------------------
+    def check_quality(self, checker: Optional[Any] = None) -> Any:
+        """Посчитать (и закэшировать) ``QualityReport`` записи (M1).
+
+        ``checker`` можно передать общий на пакет архивов
+        (``QualityChecker``), чтобы не перечитывать конфиг на каждую запись.
+        """
+        if self._quality_report is None:
+            from kubatron.quality import QualityChecker
+
+            self._quality_report = (checker or QualityChecker()).check_record(
+                self.record)
+        return self._quality_report
+
+    def get_quality_report(self) -> Optional[Any]:
+        """Уже посчитанный ``QualityReport`` или ``None`` (проверка не запускается)."""
+        return self._quality_report
+
+    def get_operating_mode(self) -> str:
+        """Режим работы записи (M4): TEST / WORKING / STANDSTILL / UNKNOWN."""
+        if self._quality_report is not None:
+            return str(getattr(self._quality_report, 'operating_mode', '') or 'UNKNOWN')
+        try:
+            from kubatron.quality.operating_mode import classify_operating_mode
+
+            header = (self.turbine_metadata.get('header') or {}) if self.turbine_metadata else {}
+            wind_speed = header.get('wind_speed') if isinstance(header, dict) else None
+            result = classify_operating_mode(
+                self.turbine_metadata.get('generator_speed'),
+                self.turbine_metadata.get('active_power'),
+                wind_speed,
+            )
+            return result.mode.value
+        except Exception:
+            return 'UNKNOWN'
 
 
 def adapt_archive_result(result: Any) -> List[KubatronRecordAdapter]:

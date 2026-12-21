@@ -11,6 +11,7 @@ KUBATRON v1.15.0 - Cascade Spectrum Viewer
 """
 
 import matplotlib; matplotlib.use('TkAgg')
+import os
 import sys
 import json
 import queue
@@ -105,6 +106,13 @@ ARCHIVE_LIMIT = 60
 # Пакетный коммит при разборе архивов: одна транзакция на N записей
 _PARSE_COMMIT_BATCH = 20
 
+# M9: переменная окружения для аварийного возврата на старый парсер
+# (KUBATRON_LEGACY_PARSER=1 — сначала пробовать MultiSensorRD2Parser).
+LEGACY_PARSER_ENV = 'KUBATRON_LEGACY_PARSER'
+
+# Цвета маркера качества записи (M1) в списке архивов
+QUALITY_SEVERITY_COLORS = {'BLOCK': '#C62828', 'WARNING': '#EF6C00'}
+
 # Цвета зон ISO для бейджа в списке архивов
 ZONE_COLORS = {'A': '#2E7D32', 'B': '#F9A825', 'C': '#EF6C00', 'D': '#C62828'}
 
@@ -181,6 +189,7 @@ class CascadeSpectrumViewer:
         self.env_btn = None
         self.cep_btn = None
         self.pwm_note = None
+        self.quality_note = None
         # Скрытые инструменты (Огиб., Кепстр, Заключение и прогноз):
         # по умолчанию скрыты, показываются по Ctrl+Alt+Shift+Home
         self._tools_visible = False
@@ -1154,6 +1163,11 @@ class CascadeSpectrumViewer:
         self.pwm_note = plt.figtext(0.72, 0.800, '', fontsize=6.5, color='#555555')
         self._update_pwm_note()
 
+        # Качество данных выбранной записи (M1): режим, гейты, запреты
+        self.quality_note = plt.figtext(0.72, 0.818, '', fontsize=6.5,
+                                        color='#555555')
+        self._update_quality_note()
+
         # Заголовок списка архивов + сортировка; прокрутка — колесом мыши
         self.archives_header = plt.figtext(0.72, 0.740, 'Архивы:',
                                            fontsize=9, fontweight='bold')
@@ -1704,15 +1718,65 @@ class CascadeSpectrumViewer:
                 pass
 
     @staticmethod
-    def _parse_rwd_archives(fp):
-        """Прочитать RWD/смешанный архив через M0 ArchiveReader."""
+    def _legacy_parser_first():
+        """True, если задан аварийный возврат на старый парсер (env)."""
+        return os.environ.get(LEGACY_PARSER_ENV, '').strip().lower() in (
+            '1', 'true', 'yes', 'on')
+
+    @staticmethod
+    def _legacy_parse(fp):
+        """Старый путь разбора: ``MultiSensorRD2Parser`` (ZIP/.rd2)."""
+        try:
+            parser = MultiSensorRD2Parser(fp)
+            if parser.parse():
+                return [parser]
+        except Exception as exc:
+            print(f'  Legacy parser error: {exc}')
+        return []
+
+    @staticmethod
+    def _read_m0(fp):
+        """Прочитать архив через M0 ``ArchiveReader`` + адаптер к API UI."""
         from kubatron.parsers.archive_reader import ArchiveReader
         from parsers.archive_adapter import adapt_archive_result
 
-        result = ArchiveReader().read(fp)
-        if not getattr(result, 'ok', False):
-            return []
-        return adapt_archive_result(result)
+        try:
+            result = ArchiveReader().read(fp)
+        except Exception as exc:
+            print(f'  M0 reader error: {exc}')
+            return [], None
+        records = adapt_archive_result(result) if result is not None else []
+        return records, result
+
+    @staticmethod
+    def _read_records(fp):
+        """Прочитать архив: M0 ``ArchiveReader`` первым, старый парсер — fallback.
+
+        Возвращает ``(records, legacy, archive_result)``: список объектов с
+        API ``get_sensor_data``/``get_turbine_metrics`` (адаптеры M0 или
+        ``MultiSensorRD2Parser``), флаг использования старого парсера и
+        ``ArchiveResult`` (``None``, если M0 не вызывался).
+
+        Порядок можно развернуть переменной окружения
+        ``KUBATRON_LEGACY_PARSER=1`` — аварийный возврат на старый парсер
+        без правок кода.
+        """
+        cls = CascadeSpectrumViewer
+        if cls._legacy_parser_first():
+            legacy = cls._legacy_parse(fp)
+            if legacy:
+                return legacy, True, None
+            records, result = cls._read_m0(fp)
+            return records, False, result
+
+        records, result = cls._read_m0(fp)
+        if records:
+            return records, False, result
+        # M0 не прочитал (нестандартная раскладка/старый формат) — fallback
+        legacy = cls._legacy_parse(fp)
+        if legacy:
+            return legacy, True, result
+        return [], False, result
 
     @staticmethod
     def _archive_db_key(archive, parser):
@@ -1751,6 +1815,7 @@ class CascadeSpectrumViewer:
         sha256 = None
         known_keys = set()
         pending = 0
+        quality_checker = None
         try:
             from kubatron.store import Store, file_sha256
             from kubatron.monitor.scanner import existing_record_keys
@@ -1773,22 +1838,42 @@ class CascadeSpectrumViewer:
                 hash_ready = False
                 hash_used = False
                 try:
-                    parsers = []
-                    parser = MultiSensorRD2Parser(fp)
-                    if parser.parse():
-                        parsers = [parser]
-                    else:
-                        # RWD-контейнеры (вложенный ZIP) и смешанные архивы
-                        parsers = self._parse_rwd_archives(fp)
-                        if parsers:
-                            self._emit_progress('log', f'RWD → {name}', 'rwd')
+                    # M9: единый путь M0 ArchiveReader первым, старый
+                    # MultiSensorRD2Parser — fallback (KUBATRON_LEGACY_PARSER=1
+                    # разворачивает порядок).
+                    parsers, legacy, archive_result = self._read_records(fp)
+                    if parsers:
+                        try:
+                            from kubatron.parsers.archive_reader import (
+                                detect_archive_format,
+                            )
+                            if detect_archive_format(fp) in ('rwd', 'mixed'):
+                                self._emit_progress('log', f'RWD → {name}', 'rwd')
+                        except Exception:
+                            pass
                     if not parsers:
+                        status = getattr(
+                            getattr(archive_result, 'status', None), 'value', '')
+                        reason = ('архив повреждён (CRC/структура)'
+                                  if status == 'ARCHIVE_CORRUPTED'
+                                  else 'формат не распознан')
                         self._emit_progress(
-                            'log', f'✗ {name}: формат не распознан', 'error')
-                        print(f'  Error parsing {fp}: формат не распознан')
+                            'log', f'✗ {name}: {reason}', 'error')
+                        print(f'  Error parsing {fp}: {reason}')
                     for parser in parsers:
                         archive = self._build_archive(fp, parser)
                         if archive:
+                            # M1: QualityReport считается в фоновом потоке,
+                            # UI только показывает готовую сводку.
+                            if not legacy and hasattr(parser, 'check_quality'):
+                                try:
+                                    if quality_checker is None:
+                                        from kubatron.quality import QualityChecker
+                                        quality_checker = QualityChecker()
+                                    archive['quality'] = parser.check_quality(
+                                        quality_checker)
+                                except Exception as exc:
+                                    print(f'  Quality error: {exc}')
                             results.append(archive)
                             self._emit_progress(
                                 'log',
@@ -1851,24 +1936,30 @@ class CascadeSpectrumViewer:
             self._parse_finished = True
 
     def _build_archive(self, fp, parser):
-        """Собрать словарь архива из разобранного парсера."""
+        """Собрать словарь архива из разобранного парсера.
+
+        Метаданные берутся из шапки записи (M0 ``RecordData`` / старый
+        парсер); имя файла ``SMP_YYYYMMDD_NNNNN`` и время изменения файла —
+        только fallback, если в шапке данных нет.
+        """
         from kubatron.parsers.header_parser import parse_datetime
 
         fname = Path(fp).name
         m = re.search(r'SMP_(\d{8})_(\d+)', fname)
         metrics = parser.get_turbine_metrics()
         raw_meta = getattr(parser, 'turbine_metadata', {}) or {}
-        record_num = m.group(2) if m else str(raw_meta.get('record_number') or '------')
+        record_num = str(raw_meta.get('record_number') or '').strip()
+        if not record_num or record_num == '------':
+            record_num = m.group(2) if m else '------'
 
-        dt = None
-        if m:
+        record_datetime = (metrics.get('record_datetime')
+                           or raw_meta.get('record_datetime'))
+        dt = parse_datetime(record_datetime)
+        if dt is None and m:
             try:
                 dt = datetime.strptime(m.group(1), '%Y%m%d')
             except ValueError:
                 dt = None
-        if dt is None:
-            dt = parse_datetime(metrics.get('record_datetime')
-                                or raw_meta.get('record_datetime'))
         if dt is None:
             try:
                 dt = datetime.fromtimestamp(Path(fp).stat().st_mtime)
@@ -1878,7 +1969,7 @@ class CascadeSpectrumViewer:
         wtg = metrics.get('wtg_id', 'WTG??')
         gen_speed = metrics.get('generator_speed_rpm', 0)
         active_power = metrics.get('power_kw', 0)
-        time_str = self._extract_time_str(metrics.get('record_datetime'))
+        time_str = self._extract_time_str(record_datetime)
         label = f"{date_formatted} ({wtg}) {int(gen_speed)}rpm/{int(active_power)}kW #{record_num}"
         return {
             'label': label, 'wtg': wtg, 'date': date_formatted,
@@ -1886,7 +1977,8 @@ class CascadeSpectrumViewer:
             'record_num': record_num,
             'generator_speed': gen_speed,
             'active_power': active_power,
-            'path': fp, 'parsed': parser
+            'path': fp, 'parsed': parser,
+            'quality': None,
         }
 
     def _poll_parsing(self):
@@ -1946,6 +2038,84 @@ class CascadeSpectrumViewer:
         if ARCHIVE_LIMIT:
             return f'Архивы [limit: {ARCHIVE_LIMIT}]: {total}'
         return f'Архивов: {total}'
+
+    # ─── КАЧЕСТВО ДАННЫХ (M1) В СПИСКЕ АРХИВОВ ───
+
+    @staticmethod
+    def _quality_info(arch):
+        """Сводка M1 по архиву или ``None``.
+
+        Возвращает словарь ``severity`` (WARNING/BLOCK/INFO/None), ``codes``
+        (сработавшие гейты), ``mode`` (режим работы M4) и ``blocked``
+        (запрещённые методы).
+        """
+        report = arch.get('quality') if isinstance(arch, dict) else None
+        if report is None:
+            return None
+        try:
+            fired = list(report.fired()) if hasattr(report, 'fired') else []
+        except Exception:
+            fired = []
+        severity = None
+        codes = []
+        for gate in fired:
+            sev = getattr(gate, 'severity', None)
+            if severity is None or (getattr(sev, 'rank', 0) or 0) > (
+                    getattr(severity, 'rank', 0) or 0):
+                severity = sev
+            code = getattr(gate, 'code', None)
+            value = getattr(code, 'value', str(code))
+            if value not in codes:
+                codes.append(value)
+        blocked = sorted({
+            getattr(method, 'value', str(method))
+            for method in (getattr(report, 'blocked_methods', {}) or {})
+        })
+        return {
+            'severity': (getattr(severity, 'value', None)
+                         if severity is not None else None),
+            'codes': codes,
+            'mode': str(getattr(report, 'operating_mode', '') or ''),
+            'blocked': blocked,
+        }
+
+    @staticmethod
+    def _quality_marker(arch):
+        """Маркер строки списка: ``'⚠'`` при WARNING/BLOCK, иначе ``''``."""
+        info = CascadeSpectrumViewer._quality_info(arch)
+        if info and info['severity'] in QUALITY_SEVERITY_COLORS:
+            return '⚠'
+        return ''
+
+    @staticmethod
+    def _quality_note_text(arch):
+        """Строка «Качество: …» для выбранной записи (или ``''``)."""
+        info = CascadeSpectrumViewer._quality_info(arch)
+        if not info:
+            return ''
+        parts = [f"Качество: {info['severity'] or 'OK'}"]
+        if info['mode']:
+            parts.append(f"режим {info['mode']}")
+        if info['codes']:
+            shown = ', '.join(info['codes'][:3])
+            if len(info['codes']) > 3:
+                shown += f' +{len(info["codes"]) - 3}'
+            parts.append(f'гейты: {shown}')
+        if info['blocked']:
+            parts.append('запрещено: ' + ', '.join(info['blocked']))
+        return ' · '.join(parts)
+
+    def _update_quality_note(self):
+        """Обновить строку качества по первой выбранной записи."""
+        if self.quality_note is None:
+            return
+        text = ''
+        for idx in sorted(self.selected_indices):
+            if 0 <= idx < len(self.archives):
+                text = self._quality_note_text(self.archives[idx])
+                if text:
+                    break
+        self.quality_note.set_text(text)
 
     def _selected_labels(self):
         """Метки выбранных архивов (для подсветки строк)."""
@@ -2075,6 +2245,14 @@ class CascadeSpectrumViewer:
         self.check_buttons._frames.set_offsets(offsets)
         self.check_buttons._checks.set_offsets(offsets)
         for arch, y in zip(window, ys):
+            info = self._quality_info(arch)
+            if info and info['severity'] in QUALITY_SEVERITY_COLORS:
+                self.check_axes.text(
+                    0.575, y, '⚠',
+                    transform=self.check_axes.transAxes,
+                    fontsize=7.0, fontweight='bold',
+                    color=QUALITY_SEVERITY_COLORS[info['severity']],
+                    ha='center', va='center', zorder=3)
             for sid in range(1, 9):
                 zone = self._sensor_zone(arch, sid)
                 x = 0.60 + (sid - 1) * 0.022
@@ -2123,6 +2301,7 @@ class CascadeSpectrumViewer:
             self._update_process_btn()
             self._update_mode_btn()
             self._update_sensor_buttons()
+            self._update_quality_note()
             self.fig.canvas.draw_idle()
             return
         ordered = self._sorted_archives()
@@ -2150,6 +2329,7 @@ class CascadeSpectrumViewer:
         self._update_process_btn()
         self._update_mode_btn()
         self._update_sensor_buttons()
+        self._update_quality_note()
         self.fig.canvas.draw_idle()
 
     def _on_checkbox_change(self, label):
@@ -2183,6 +2363,7 @@ class CascadeSpectrumViewer:
         self._update_process_btn()
         self._update_mode_btn()
         self._update_sensor_buttons()
+        self._update_quality_note()
         self.fig.canvas.draw_idle()
         self._in_callback = False
 
