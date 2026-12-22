@@ -52,11 +52,12 @@ def test_rms_windows(analyzer):
 
 @pytest.mark.parametrize('value,zone', [
     (2.0, 'A'),
-    (2.3, 'B'),
+    (2.3, 'A'),   # граница зоны A включительно (как zone_for_velocity)
     (4.0, 'B'),
-    (4.5, 'C'),
+    (4.5, 'B'),   # граница зоны B включительно
     (7.0, 'C'),
-    (7.8, 'D'),
+    (7.8, 'C'),   # граница зоны C включительно
+    (7.81, 'D'),
 ])
 def test_determine_zone(analyzer, value, zone):
     assert analyzer.determine_zone(value) == zone

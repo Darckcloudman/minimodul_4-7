@@ -26,6 +26,7 @@ from .analysis_stat_spectrum import (
     SpectrumPeak,
     SpectrumResult,
     VelocityResult,
+    accel_spectrum_to_velocity,
     analyze_channel,
     band_ratios,
     bandpass_fft,
@@ -35,6 +36,7 @@ from .analysis_stat_spectrum import (
     compute_statistics,
     default_bands,
     find_peaks,
+    to_g,
     velocity_band,
     velocity_rms,
 )
@@ -89,6 +91,7 @@ __all__ = [
     'SpectrumPeak',
     'SpectrumResult',
     'VelocityResult',
+    'accel_spectrum_to_velocity',
     'analyze_channel',
     'band_ratios',
     'bandpass_fft',
@@ -98,6 +101,7 @@ __all__ = [
     'compute_statistics',
     'default_bands',
     'find_peaks',
+    'to_g',
     'velocity_band',
     'velocity_rms',
     # разрешимость

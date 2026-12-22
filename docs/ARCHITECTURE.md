@@ -36,7 +36,7 @@ minimodul_4-7/
 ├── utils/
 │   ├── __init__.py
 │   └── conversions.py              # Преобразование единиц
-├── tests/                           # pytest: 456 тестов, backend Agg
+├── tests/                           # pytest: 477 тестов, backend Agg
 │   ├── conftest.py                  # Фикстуры: синтетические .rd2/ZIP, viewer
 │   ├── test_parser.py
 │   ├── test_analyzer.py
@@ -220,17 +220,19 @@ RetrospectiveWindow (панель «Путь к архивным записям�
 
 #### VibrationAnalyzer
 
-Анализ вибрационных данных.
+Фасад над ядром M3 (`kubatron.analysis`) и `kubatron.store.scales`.
+С v1.20.0 `main.py` вызывает M3 напрямую, а класс сохранён для обратной
+совместимости тестов и внешнего API.
 
 | Метод | Назначение |
 |-------|------------|
-| `calculate_rms(values)` | Расчёт RMS (СКЗ) |
-| `calculate_spectrum(values, fs)` | FFT анализ |
-| `determine_zone(rms)` | Зона по ISO 10816 (вход — мм/с) |
-| `find_spectrum_peaks(freq, amp)` | Поиск пиков |
-| `accel_spectrum_to_velocity(freq, amp)` | Спектр ускорения → виброскорость (мм/с) |
-| `iso_velocity_rms(freq, amp)` | СКЗ виброскорости в полосе 10–1000 Гц |
-| `to_g(values)` | м/с² → g (для отображения) |
+| `calculate_rms(values)` | Исторический расчёт RMS по окнам (в UI не используется) |
+| `calculate_spectrum(values, fs)` | FFT → `compute_spectrum(window='none', detrend=False)` без DC (Nyquist-бин не удваивается) |
+| `determine_zone(rms)` | Зона по ISO 10816 → `zone_for_velocity` (пороги из `config/quality_gates.json`, границы ≤) |
+| `find_spectrum_peaks(freq, amp)` | Исторический топ-N пиков (в UI не используется) |
+| `accel_spectrum_to_velocity(freq, amp)` | Спектр ускорения → виброскорость (мм/с), M3 |
+| `iso_velocity_rms(freq, amp)` | СКЗ виброскорости в полосе 10–1000 Гц → `velocity_rms(unit_scale=1.0, enbw=1.0)`, полоса из конфига |
+| `to_g(values)` | м/с² → g (для отображения), M3 |
 
 **Единицы:** `INPUT_UNITS = 'm/s2'` — сырые данные SMP12C в м/с², не в g
 (проверено на парке: RMS 5.85 м/с² = 0.6 g, норма).
@@ -251,17 +253,18 @@ RetrospectiveWindow (панель «Путь к архивным записям�
 ## 📊 Поток данных
 
 ```
-ZIP-архив
+ZIP / RWD / каталог
     │
     ▼
-MultiSensorRD2Parser.parse() → sensor_data[sid][filter]
+_read_records(): ArchiveReader().read() (M0) + адаптер → KubatronRecordAdapter
+    └─ fallback: MultiSensorRD2Parser.parse() (KUBATRON_LEGACY_PARSER=1 — первым)
     │
     ├── HIGH  (Fs 2560/5120/10240) ──► spectra_high ──► ISO-зона, индикатор
     ├── FILTER (Fs 25600)          ──► spectra_alt  ──► ВЧ-диагностика
     └── LOW   (Fs 64/128/256)      ──► не используется для ISO
     │
     ▼
-VibrationAnalyzer.calculate_spectrum() → [(freq, amp), ...]
+_spectrum_points() → compute_spectrum(window='none', detrend=False) → [(freq, amp), ...]
     │
     ▼
 spectra_data / spectra_high / spectra_alt / raw_values

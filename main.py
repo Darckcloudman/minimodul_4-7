@@ -29,7 +29,7 @@ from tkinter import filedialog, scrolledtext
 
 sys.path.insert(0, str(Path(__file__).parent))
 from progress_window import ParseProgressWindow
-from parsers.rd2_parser import RD2Parser, VibrationAnalyzer, MultiSensorRD2Parser
+from parsers.rd2_parser import RD2Parser, MultiSensorRD2Parser
 from analysis import (
     envelope_spectrum,
     cepstrum,
@@ -58,6 +58,14 @@ from kubatron.analysis.envelope import (
 from kubatron.analysis.cepstrum import compute_cepstrum, cepstrum_peaks
 from kubatron.analysis.pwm import pwm_observability
 from kubatron.analysis.frequency_model import FrequencyModel
+from kubatron.analysis.analysis_stat_spectrum import (
+    accel_spectrum_to_velocity,
+    compute_spectrum,
+    to_g,
+    velocity_band,
+    velocity_rms,
+)
+from kubatron.store.scales import zone_for_velocity, zone_thresholds
 from kubatron import __version__ as KUBATRON_VERSION
 
 # Название и версия приложения (версия — из kubatron/__init__.py, единый источник)
@@ -128,7 +136,6 @@ class CascadeSpectrumViewer:
         self.data_path = None
         self.spectra_data = {}
         self.all_dates = []
-        self.analyzer = VibrationAnalyzer()
         self.current_sensor = 2
         self.fig = None
         self.ax = None
@@ -297,12 +304,12 @@ class CascadeSpectrumViewer:
                 if not res or 'values' not in res: continue
                 dt = datetime.strptime(date_str, '%Y%m%d')
                 values = res['values']
-                fs = res['metadata'].get('sampling_frequency', 25600)
+                fs = res['metadata'].get('sampling_frequency') or 25600
                 if len(values) > 0:
-                    freq, amp = self.analyzer.calculate_spectrum(values, fs)
-                    if len(freq) > 0 and len(amp) > 0:
+                    points = self._spectrum_points(values, fs)
+                    if points:
                         label = dt.strftime('%d.%m.%Y')
-                        self.spectra_data[label] = list(zip(freq, amp))
+                        self.spectra_data[label] = points
                         self.spectra_high[label] = self.spectra_data[label]
                         self.raw_values[label] = (values, fs)
                         rpm = res['metadata'].get('generator_speed')
@@ -332,6 +339,18 @@ class CascadeSpectrumViewer:
             return sd.get('low_freq'), sd.get('low_freq_fs')
         return None, None
 
+    @staticmethod
+    def _spectrum_points(values, fs):
+        """Амплитудный спектр M3 (прямоугольное окно, без DC) списком точек."""
+        if values is None or len(values) == 0:
+            return None
+        spectrum = compute_spectrum(values, fs, window='none', detrend=False)
+        frequencies = spectrum.frequencies[1:]
+        amplitudes = spectrum.amplitudes[1:]
+        if frequencies.size == 0 or amplitudes.size == 0:
+            return None
+        return list(zip(frequencies, amplitudes))
+
     def _spectrum_for(self, arch, sensor_id, filter_type):
         """Спектр записи по каналу, с кэшем (label, sensor, channel)."""
         label = arch['label']
@@ -342,10 +361,9 @@ class CascadeSpectrumViewer:
         values, fs = self._channel_values(arch, sensor_id, filter_type)
         if values is None or len(values) == 0:
             return None
-        freq, amp = self.analyzer.calculate_spectrum(values, fs or 25600)
-        if len(freq) == 0 or len(amp) == 0:
+        points = self._spectrum_points(values, fs or 25600)
+        if points is None:
             return None
-        points = list(zip(freq, amp))
         self.spectrum_cache[key] = points
         return points
 
@@ -392,6 +410,16 @@ class CascadeSpectrumViewer:
         self.is_loading = False
         return len(self.spectra_data) > 0
 
+    @staticmethod
+    def _iso_from_points(points):
+        """ISO-уровень (мм/с) и зона по точкам спектра (M3); None, если пусто."""
+        if not points:
+            return None
+        freq = np.array([p[0] for p in points], dtype=float)
+        amp = np.array([p[1] for p in points], dtype=float)
+        level = velocity_rms(freq, amp, unit_scale=1.0, enbw=1.0).rms_mm_s
+        return level, zone_for_velocity(level)
+
     def _iso_for(self, label, sensor_id=None):
         """ISO-уровень (мм/с) и зона. Всегда по каналу HIGH, с кэшем."""
         sensor_id = sensor_id or self.current_sensor
@@ -400,12 +428,7 @@ class CascadeSpectrumViewer:
         if cached is not None:
             return cached
         pts = self.spectra_high.get(label) or self.spectra_data.get(label)
-        if not pts:
-            return (0.0, 'A')
-        freq = np.array([p[0] for p in pts], dtype=float)
-        amp = np.array([p[1] for p in pts], dtype=float)
-        level = self.analyzer.iso_velocity_rms(freq, amp)
-        result = (level, self.analyzer.determine_zone(level))
+        result = self._iso_from_points(pts) or (0.0, 'A')
         self.archive_iso[key] = result
         return result
 
@@ -572,10 +595,10 @@ class CascadeSpectrumViewer:
                 freq = np.array([p[0] for p in pts])
                 amp_raw = np.array([p[1] for p in pts])
                 if self.y_mode == 'velocity':
-                    amp = self.analyzer.accel_spectrum_to_velocity(freq, amp_raw)
+                    amp = accel_spectrum_to_velocity(freq, amp_raw, unit_scale=1.0)
                 else:
                     # Сырые данные в м/с² — для подписи «g» пересчитываем
-                    amp = self.analyzer.to_g(amp_raw)
+                    amp = to_g(amp_raw)
                 if self.db_scale:
                     amp = self._to_db(amp)
                 all_amp.append(amp)
@@ -645,16 +668,16 @@ class CascadeSpectrumViewer:
         if self.show_envelope or self.show_cepstrum:
             # Огибающая и кепстр — не виброскорость: зоны ISO к ним не относятся
             return
-        a, b, c = self.analyzer.ISO_BOUNDS
+        a, b, c = zone_thresholds()
         unit = 'dB' if self.db_scale else 'мм/с'
         if self.db_scale:
             # В логарифме заливка зон нечитаема — только линии порогов
-            for value, name in zip((a, b, c), ('2.3', '4.5', '7.8')):
+            for value in (a, b, c):
                 x = float(self._to_db(value))
                 line = self.ax.axhline(x, color='#555555', linestyle='--',
                                        linewidth=0.8, alpha=0.7, zorder=1)
                 self.threshold_lines.append(line)
-                self.ax.text(0.005, x, f' {name} {unit}', transform=self.ax.get_yaxis_transform(),
+                self.ax.text(0.005, x, f' {value:g} {unit}', transform=self.ax.get_yaxis_transform(),
                              fontsize=7, color='#333333', va='bottom', zorder=1)
             return
         bounds = [0.0, a, b, c]
@@ -671,12 +694,12 @@ class CascadeSpectrumViewer:
             y_mid = (max(edges[i], y_lo) + edges[i + 1]) / 2
             self.ax.text(0.995, y_mid, f'Зона {zone_names[i]}', transform=self.ax.get_yaxis_transform(),
                          fontsize=7, color=zone_colors[i], ha='right', va='center', alpha=0.9, zorder=1)
-        for x, name in zip(bounds[1:], ('2.3', '4.5', '7.8')):
+        for x in bounds[1:]:
             if not (y_lo <= x <= y_hi):
                 continue
             line = self.ax.axhline(x, color='#555555', linestyle='--', linewidth=0.8, alpha=0.7, zorder=1)
             self.threshold_lines.append(line)
-            self.ax.text(0.005, x, f' {name} {unit}', transform=self.ax.get_yaxis_transform(),
+            self.ax.text(0.005, x, f' {x:g} {unit}', transform=self.ax.get_yaxis_transform(),
                          fontsize=7, color='#333333', va='bottom', zorder=1)
 
 
@@ -776,15 +799,16 @@ class CascadeSpectrumViewer:
         if self.y_mode == 'velocity':
             # Виброскорость показываем в полосе ISO 10-1000 Гц: ниже 10 Гц
             # интегрирование ускорения даёт нефизический рост 1/f и сжимает график
-            f_max = float(np.max([f.max() for f in freq_arrays])) if freq_arrays else 1100.0
-            x_hi = min(1100.0, f_max)
-            self.ax.set_xlim(self.analyzer.ISO_BAND[0], x_hi)
+            band_lo, band_hi = velocity_band()
+            f_max = float(np.max([f.max() for f in freq_arrays])) if freq_arrays else band_hi * 1.1
+            x_hi = min(band_hi * 1.1, f_max)
+            self.ax.set_xlim(band_lo, x_hi)
             mask = np.zeros(len(amp), dtype=bool)
             if freq_arrays:
                 freq = np.concatenate([np.asarray(f, dtype=float) for f in freq_arrays])
-                mask = (freq >= self.analyzer.ISO_BAND[0]) & (freq <= x_hi)
+                mask = (freq >= band_lo) & (freq <= x_hi)
             band_max = float(np.max(amp[mask])) if np.any(mask) else 0.0
-            top = max(band_max * 1.05, self.analyzer.ISO_BOUNDS[-1] * 1.1)
+            top = max(band_max * 1.05, zone_thresholds()[2] * 1.1)
             self.ax.set_ylim(0, top)
             return
         max_amp = float(np.max(amp))
@@ -918,21 +942,21 @@ class CascadeSpectrumViewer:
         ax.set_yticks([])
         for spine in ax.spines.values():
             spine.set_color('#BBBBBB')
-        a, b, c = self.analyzer.ISO_BOUNDS
+        a, b, c = zone_thresholds()
         segments = [(0.0, a, '#2E7D32'), (a, b, '#F9A825'), (b, c, '#EF6C00'), (c, 10.0, '#C62828')]
         for x0, x1, col in segments:
             ax.barh(0.52, x1 - x0, height=0.34, left=x0, color=col, alpha=0.9, zorder=2)
-        for x, name in zip((a, b, c), ('2.3', '4.5', '7.8')):
-            ax.text(x, 0.30, name, fontsize=6, ha='center', color='#444444', zorder=3)
+        for x in (a, b, c):
+            ax.text(x, 0.30, f'{x:g}', fontsize=6, ha='center', color='#444444', zorder=3)
         level = self._current_iso_level()
         if level is None:
             ax.set_title('ISO 10816-21: нет данных', fontsize=8, color='#999')
             return
-        zone = self.analyzer.determine_zone(level)
+        zone = zone_for_velocity(level)
         x = min(level, 9.9)
         ax.plot([x, x], [0.30, 0.88], color='#111111', linewidth=2.0, zorder=4)
         ax.plot(x, 0.90, marker='v', color='#111111', markersize=7, zorder=4)
-        if level >= c:
+        if level > c:
             text = f'{level:.1f} мм/с · зона D (критично)'
         else:
             margin = c - level
@@ -1048,15 +1072,11 @@ class CascadeSpectrumViewer:
         cached = self.archive_iso.get(key)
         if cached is not None:
             return cached[1]
-        points = self._spectrum_for(arch, sensor_id, 'HIGH')
-        if not points:
+        result = self._iso_from_points(self._spectrum_for(arch, sensor_id, 'HIGH'))
+        if result is None:
             return None
-        freq = np.array([p[0] for p in points], dtype=float)
-        amp = np.array([p[1] for p in points], dtype=float)
-        level = self.analyzer.iso_velocity_rms(freq, amp)
-        zone = self.analyzer.determine_zone(level)
-        self.archive_iso[key] = (level, zone)
-        return zone
+        self.archive_iso[key] = result
+        return result[1]
 
     def _update_sensor_strip(self, btn, sensor_id, record):
         """Цветная полоса зоны A/B/C/D внизу кнопки датчика."""
@@ -1163,9 +1183,12 @@ class CascadeSpectrumViewer:
         self.pwm_note = plt.figtext(0.72, 0.800, '', fontsize=6.5, color='#555555')
         self._update_pwm_note()
 
-        # Качество данных выбранной записи (M1): режим, гейты, запреты
-        self.quality_note = plt.figtext(0.72, 0.818, '', fontsize=6.5,
-                                        color='#555555')
+        # Качество данных выбранной записи (M1): режим, гейты, запреты.
+        # Внизу правой панели, под легендой, в две строки: длинный текст
+        # (гейты + запрещённые методы) не помещается в строку над «Канал:».
+        self.quality_note = plt.figtext(0.72, 0.030, '', fontsize=6.0,
+                                        color='#555555', va='top',
+                                        linespacing=1.15)
         self._update_quality_note()
 
         # Заголовок списка архивов + сортировка; прокрутка — колесом мыши
@@ -2089,7 +2112,11 @@ class CascadeSpectrumViewer:
 
     @staticmethod
     def _quality_note_text(arch):
-        """Строка «Качество: …» для выбранной записи (или ``''``)."""
+        """Строка «Качество: …» для выбранной записи (или ``''``).
+
+        Две строки: уровень/режим/гейты (до 2 + ``+N``) и запрещённые
+        методы (до 3 + ``+N``) — чтобы длинный список влезал в правую панель.
+        """
         info = CascadeSpectrumViewer._quality_info(arch)
         if not info:
             return ''
@@ -2097,13 +2124,17 @@ class CascadeSpectrumViewer:
         if info['mode']:
             parts.append(f"режим {info['mode']}")
         if info['codes']:
-            shown = ', '.join(info['codes'][:3])
-            if len(info['codes']) > 3:
-                shown += f' +{len(info["codes"]) - 3}'
+            shown = ', '.join(info['codes'][:2])
+            if len(info['codes']) > 2:
+                shown += f' +{len(info["codes"]) - 2}'
             parts.append(f'гейты: {shown}')
+        lines = [' · '.join(parts)]
         if info['blocked']:
-            parts.append('запрещено: ' + ', '.join(info['blocked']))
-        return ' · '.join(parts)
+            shown = ', '.join(info['blocked'][:3])
+            if len(info['blocked']) > 3:
+                shown += f' +{len(info["blocked"]) - 3}'
+            lines.append('запрещено: ' + shown)
+        return '\n'.join(lines)
 
     def _update_quality_note(self):
         """Обновить строку качества по первой выбранной записи."""
@@ -2247,15 +2278,16 @@ class CascadeSpectrumViewer:
         for arch, y in zip(window, ys):
             info = self._quality_info(arch)
             if info and info['severity'] in QUALITY_SEVERITY_COLORS:
+                # Маркер между меткой записи (до ~0.567) и зонами (с 0.61)
                 self.check_axes.text(
-                    0.575, y, '⚠',
+                    0.590, y, '⚠',
                     transform=self.check_axes.transAxes,
                     fontsize=7.0, fontweight='bold',
                     color=QUALITY_SEVERITY_COLORS[info['severity']],
                     ha='center', va='center', zorder=3)
             for sid in range(1, 9):
                 zone = self._sensor_zone(arch, sid)
-                x = 0.60 + (sid - 1) * 0.022
+                x = 0.61 + (sid - 1) * 0.021
                 self.check_axes.text(x, y, zone or '·',
                                      transform=self.check_axes.transAxes,
                                      fontsize=6.5, fontweight='bold',
@@ -3264,7 +3296,7 @@ class CascadeSpectrumViewer:
         except Exception as e:
             print(f'Огибающая: ошибка расчёта: {e}')
             return False
-        self.envelope_data = {label: (result.freq, self.analyzer.to_g(result.amp))}
+        self.envelope_data = {label: (result.freq, to_g(result.amp))}
         self.envelope_band = band.band_hz
         self.envelope_note = self._hf_note(values, fs)
         print(f'Огибающая: {band.reason}, {result.df_hz:.3g} Гц/бин')

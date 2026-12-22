@@ -4,9 +4,10 @@
 и где лежат числа. Пакет не зависит от интерфейса и использует только
 `numpy`.
 
-> **Статус на v1.19.0:** этапы **M0–M5 готовы** (код + тесты),
-> **M6–M10 — частично** (M6: SQLite, Retrospective и Monitor; M9: чтение
-> архивов через M0 и `QualityReport` M1 в UI). Каноническая таблица статусов
+> **Статус на v1.20.0:** этапы **M0–M5 и M9 готовы** (код + тесты),
+> **M6, M7, M8, M10 — частично** (M6: SQLite, Retrospective и Monitor;
+> M9 закрыт: UI читает архивы через M0, качество M1, считает спектр,
+> виброскорость и зоны через M3). Каноническая таблица статусов
 > и приоритет следующего этапа — **`docs/STATUS.md`**. При расхождении
 > прав `docs/STATUS.md`, а не этот конспект. Детальный план этапов
 > и проект SQLite для M6 — `docs/KUBATRON_IMPLEMENTATION_PLAN.md`.
@@ -260,15 +261,22 @@ ZIP / .rd2
 
 ### Виброскорость
 
-`velocity_rms(spectrum)`:
+`accel_spectrum_to_velocity(freq, amp, unit_scale)` и `velocity_rms(...)`:
 
 ```text
 v = a · unit_scale / (2πf) · 1000     [мм/с]
 СКЗ = sqrt(0.5 / enbw · Σv²)
 ```
 
-Полоса по умолчанию — 10–1000 Гц (`velocity_band_hz` в конфиге).
-Именно эта величина сравнивается с зонами A/B/C/D.
+`unit_scale` — множитель приведения ускорения к м/с²: `1.0` для SMP12C
+(сырые данные в м/с²), `G_TO_MS2 = 9.80665` для данных в g. `analyze_channel`
+по умолчанию использует `unit_scale=1.0` (окно Ханна, `enbw=1.5`);
+`to_g(values)` пересчитывает ускорение в g для отображения.
+
+Полоса по умолчанию — 10–1000 Гц (`velocity_band()` из
+`config/kubatron_frequencies.json`). Именно эта величина сравнивается
+с зонами A/B/C/D (`kubatron.store.scales.zone_for_velocity`, пороги
+`zone_thresholds()` из `config/quality_gates.json`, границы включительно).
 
 ### Полосные статистики
 
@@ -299,7 +307,7 @@ v = a · unit_scale / (2πf) · 1000     [мм/с]
 | `tests/test_kubatron_parser.py` | M0: шапка, каналы, архивы | 23 |
 | `tests/test_quality_gates.py` | M1: проверки, гейты, зоны | 32 |
 | `tests/test_resolvability.py` | M2: частоты, коллизии, выводы | 26 |
-| `tests/test_stat_spectrum.py` | M3: статистики, спектр, пики, виброскорость | 18 |
+| `tests/test_stat_spectrum.py` | M3: статистики, спектр, пики, виброскорость (`unit_scale`, `to_g`) | 21 |
 | `tests/test_operating_mode.py` | M4: режимы и гейт `MODE_UNKNOWN` | 19 |
 | `tests/test_m5_methods.py` | M5: огибающая, кепстр, наблюдаемость ШИМ | 16 |
 
@@ -310,7 +318,7 @@ cd D:\Coding\minimodul_4-7
 python -m pytest -q --no-header -p no:cacheprovider
 ```
 
-Полный набор проекта — 255 тестов. Реальная запись для проверки M2:
+Полный набор проекта — 477 тестов. Реальная запись для проверки M2:
 `test_data/m2_record/` (24 файла `.rd2`).
 
 ---
@@ -350,7 +358,7 @@ for peak in peaks:
 | M3 | готово | статистики, спектр с окном Ханна и ENBW, пики без `scipy`, виброскорость 10–1000 Гц, полосные статистики |
 | M4 | готово | `kubatron/quality/operating_mode.py`: `TEST/WORKING/STANDSTILL/UNKNOWN`, гейт `MODE_UNKNOWN` блокирует тренды/парк/baseline, поле `operating_mode` в отчёте |
 | M5 | готово | `kubatron/analysis/envelope.py`, `cepstrum.py`, `pwm.py`: демодуляция, кепстр и ШИМ на `FrequencyModel`; подшипник `SG3X_HSS` в конфиге |
-| M9 | частично | `main.py`: чтение архивов через M0 `ArchiveReader` + адаптер первым (старый `MultiSensorRD2Parser` — fallback, `KUBATRON_LEGACY_PARSER=1`), `QualityReport` (M1) и режим (M4) в фоновом воркере, маркер `⚠` и строка «Качество: …» в UI (v1.19.0); M2/M5 в UI |
+| M9 | готово | `main.py`: чтение архивов через M0 `ArchiveReader` + адаптер первым (старый `MultiSensorRD2Parser` — fallback, `KUBATRON_LEGACY_PARSER=1`), `QualityReport` (M1) и режим (M4) в фоновом воркере, маркер `⚠` и строка «Качество: …» в UI; расчёты на M3 (`compute_spectrum`, `velocity_rms`, `zone_for_velocity`), пороги и полоса из конфига; `VibrationAnalyzer` — фасад над M3 (v1.20.0); M2/M5 в UI |
 | M10 | частично | `analysis/sensor_map.py` (кинематика, семейства, BPFO/BPFI HSS), чекбоксы семейств в 2D, сигнатура `BEARING_HF`, график огибающей в UI с линиями BPFO/BPFI |
 
 ### План
@@ -360,7 +368,7 @@ for peak in peaks:
 | M6 | частично | Хранилище записей: SQLite `kubatron/store/`, Retrospective, Monitor, сканирование сетевой папки | baseline по парку (окно 8 недель, z-score), кэш спектров/статистик |
 | M7 | частично | Baseline по парку, тренды, ранжирование записей, сигнатуры на данных M2–M3 | перенос сигнатур на M2–M3, дифдиагностика «преднатяг TRB vs EDM» |
 | M8 | частично | Отчёт и CLI: Markdown/PDF, `python -m kubatron`, пакетный прогон | CLI-команда `analyze`; отчёт с ограничениями; код возврата |
-| M9 | частично | Интеграция UI с `kubatron.*`: M0 `ArchiveReader` + адаптер первым (fallback — `parsers/rd2_parser.py`), `QualityReport`/режим M4 в UI, M2/M5 | осталось: `VibrationAnalyzer` (спектр, зоны, пики) на `analysis_stat_spectrum` (M3) |
+| M9 | готово | Интеграция UI с `kubatron.*`: M0 `ArchiveReader` + адаптер первым (fallback — `parsers/rd2_parser.py`), `QualityReport`/режим M4 в UI, M2/M3/M5, `VibrationAnalyzer` — фасад над M3 | — |
 | M10 | частично | Карта частот SG3.X и подсказки в UI | осталось: частоты по каждой записи (а не по первой); геометрия генератора для 7/8 (сейчас — явное допущение HSS) |
 
 ### Сделано в v1.11 (из «Ближайших задач UI»)
@@ -384,10 +392,13 @@ for peak in peaks:
 
 ### Приоритеты
 
-1. **M9 (остаток)** — `VibrationAnalyzer` на `analysis_stat_spectrum` (M3):
-   чтение (M0) и качество (M1) уже подключены к UI (v1.19.0).
-2. **M6–M8** — baseline по парку, CLI и пакетный отчёт.
+1. **M6 (остаток)** — baseline по парку (окно 8 недель, z-score) и кэш
+   спектров/статистик; SQLite, Retrospective и Monitor уже реализованы.
+2. **M8** — CLI (`python -m kubatron`) и пакетный отчёт; **M7** — сигнатуры
+   на M2–M3, дифдиагностика «преднатяг TRB vs EDM».
 3. **M10 (остаток)** — RPM по записи, геометрия генератора для 7/8.
+4. **Мелкое** — унифицировать `ingest.py: _velocity_from_signal` на M3
+   `compute_spectrum` (сейчас дублирует rfft).
 
 ### Общие требования к этапам
 

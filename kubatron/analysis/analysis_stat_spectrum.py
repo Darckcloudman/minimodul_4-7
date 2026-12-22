@@ -506,6 +506,34 @@ class VelocityResult:
         }
 
 
+def accel_spectrum_to_velocity(
+    frequencies: Sequence[float] | np.ndarray,
+    amplitudes: Sequence[float] | np.ndarray,
+    unit_scale: float = 1.0,
+) -> np.ndarray:
+    """
+    Спектр ускорения -> спектр виброскорости (мм/с, амплитуда).
+
+    Интегрирование в частотной области: ``v = a / (2πf)``.
+    ``unit_scale`` переводит вход в м/с² (по умолчанию 1.0 — сырые данные
+    SMP12C уже в м/с²; для входа в g передать ``G_TO_MS2``).
+    Нулевые и отрицательные частоты дают 0.
+    """
+    freq = np.asarray(frequencies, dtype=float)
+    amp = np.asarray(amplitudes, dtype=float)
+    if freq.size != amp.size:
+        raise ValueError('Частоты и амплитуды должны быть одной длины')
+    velocity = np.zeros_like(amp, dtype=float)
+    mask = freq > 0
+    velocity[mask] = amp[mask] * float(unit_scale) / (2.0 * np.pi * freq[mask]) * 1000.0
+    return velocity
+
+
+def to_g(values: Sequence[float] | np.ndarray) -> np.ndarray:
+    """Пересчитать ускорение из м/с² в g (для отображения)."""
+    return np.asarray(values, dtype=float) / G_TO_MS2
+
+
 def velocity_rms(
     frequencies: Sequence[float] | np.ndarray,
     amplitudes: Sequence[float] | np.ndarray,
@@ -528,8 +556,7 @@ def velocity_rms(
     low, high = band or velocity_band()
     mask = (freq >= low) & (freq <= high) & (freq > 0)
 
-    velocity = np.zeros_like(amp)
-    velocity[mask] = amp[mask] * float(unit_scale) / (2.0 * np.pi * freq[mask]) * 1000.0
+    velocity = accel_spectrum_to_velocity(freq, amp, unit_scale=unit_scale)
     scale = 0.5 / max(float(enbw), 1e-9)
     band_rms = float(np.sqrt(scale * np.sum(velocity[mask] ** 2))) if np.any(mask) else 0.0
 
@@ -581,6 +608,7 @@ def analyze_channel(
     rpm: Optional[float] = None,
     peak_count: int = 10,
     bands: Optional[Mapping[str, Sequence[float]]] = None,
+    unit_scale: float = 1.0,
 ) -> ChannelAnalysis:
     """
     Полный анализ канала: статистики, полосы, спектр, пики, скорость.
@@ -588,6 +616,9 @@ def analyze_channel(
     Если RPM известен, пики привязываются к признакам M2 и получают
     статус разрешимости. Для ``LOW_W`` виброскорость не считается:
     полоса 10–1000 Гц выше Найквиста.
+
+    ``unit_scale`` переводит отсчёты канала в м/с²: сырые данные SMP12C
+    уже в м/с² (по умолчанию 1.0); для канала в g передать ``G_TO_MS2``.
     """
     values = _as_values(channel.values)
     sample_rate = float(channel.fs)
@@ -612,6 +643,7 @@ def analyze_channel(
         velocity = velocity_rms(
             spectrum.frequencies,
             spectrum.amplitudes,
+            unit_scale=unit_scale,
             enbw=spectrum.enbw,
         )
 
@@ -644,6 +676,7 @@ __all__ = [
     'SpectrumPeak',
     'SpectrumResult',
     'VelocityResult',
+    'accel_spectrum_to_velocity',
     'analyze_channel',
     'band_ratios',
     'bandpass_fft',
@@ -653,6 +686,7 @@ __all__ = [
     'compute_statistics',
     'default_bands',
     'find_peaks',
+    'to_g',
     'velocity_band',
     'velocity_rms',
 ]

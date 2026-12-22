@@ -19,6 +19,7 @@ import pytest
 
 from kubatron.analysis import (
     FrequencyModel,
+    accel_spectrum_to_velocity,
     analyze_channel,
     band_ratios,
     compute_band_statistics,
@@ -26,9 +27,11 @@ from kubatron.analysis import (
     compute_statistics,
     default_bands,
     find_peaks,
+    to_g,
     velocity_band,
     velocity_rms,
 )
+from kubatron.analysis.analysis_stat_spectrum import G_TO_MS2
 from kubatron.parsers.archive_reader import ArchiveReader
 from kubatron.parsers.channel_data import Channel, ChannelData
 
@@ -166,6 +169,33 @@ def test_velocity_outside_band_is_zero():
     spectrum = compute_spectrum(sine(5.0, amplitude=1.0), FS)
     result = velocity_rms(spectrum.frequencies, spectrum.amplitudes, enbw=spectrum.enbw)
     assert result.rms_mm_s == pytest.approx(0.0, abs=0.01)
+
+
+def test_accel_spectrum_to_velocity():
+    """1 м/с² @ 50 Гц -> 3.183 мм/с; нулевая частота -> 0; вход в g — через unit_scale."""
+    velocity = accel_spectrum_to_velocity(np.array([50.0, 0.0]), np.array([1.0, 5.0]))
+    assert velocity[0] == pytest.approx(1.0 / (2.0 * np.pi * 50.0) * 1000.0, rel=1e-9)
+    assert velocity[0] == pytest.approx(3.183, abs=0.001)
+    assert velocity[1] == 0.0
+    # Для входа в g передаём G_TO_MS2 — результат тот же, что и для 1 м/с²
+    as_g = accel_spectrum_to_velocity(np.array([50.0]), np.array([1.0 / G_TO_MS2]),
+                                      unit_scale=G_TO_MS2)
+    assert as_g[0] == pytest.approx(velocity[0], rel=1e-9)
+    with pytest.raises(ValueError):
+        accel_spectrum_to_velocity(np.array([1.0, 2.0]), np.array([1.0]))
+
+
+def test_to_g_converts_ms2():
+    assert to_g(np.array([G_TO_MS2]))[0] == pytest.approx(1.0, rel=1e-9)
+    assert to_g(np.array([1.0]))[0] == pytest.approx(0.10197, abs=1e-5)
+
+
+def test_analyze_channel_velocity_in_ms2_units(real_channel):
+    """Сырые данные SMP12C в м/с²: velocity не завышается в 9.8 раза."""
+    analysis = analyze_channel(real_channel, FrequencyModel(), peak_count=5)
+    # Golden: датчик 4 HIGH_W из test_data/m2_record (Hann, полоса 10–1000 Гц)
+    assert analysis.velocity.rms_mm_s == pytest.approx(4.7677, rel=0.01)
+    assert analysis.velocity.rms_mm_s < 10.0
 
 
 # --- канал целиком ------------------------------------------------------

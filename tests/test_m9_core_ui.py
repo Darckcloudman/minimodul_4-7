@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 import main
 from kubatron.parsers.archive_reader import ArchiveReader
@@ -267,3 +268,62 @@ class TestQualityUi:
         viewer.selected_indices = set()
         viewer._update_checkboxes()
         assert viewer.quality_note.get_text() == ''
+
+    def test_quality_note_two_lines_and_truncated(self, viewer):
+        """Длинный отчёт: две строки, гейты (2 + N) и запреты (3 + N)."""
+        blocked = tuple(Method)
+        gates = [
+            fired(
+                code, Severity.BLOCK, scope=GateScope.RECORD,
+                blocked_methods=blocked, reason='гейт',
+            )
+            for code in (
+                GateCode.CLIPPING_PLATEAU, GateCode.CLIPPING_ABSOLUTE,
+                GateCode.WIND_SPEED_NOT_POPULATED, GateCode.PWM_BAND_NOT_OBSERVABLE,
+            )
+        ]
+        report = SimpleNamespace(
+            fired=lambda: gates,
+            blocked_methods={m: [GateCode.CLIPPING_ABSOLUTE] for m in blocked},
+            operating_mode='WORKING',
+            record_status=Severity.BLOCK,
+        )
+        arch = {'label': 'x', 'record_num': '1', 'quality': report}
+        note = viewer._quality_note_text(arch)
+        lines = note.split('\n')
+        assert len(lines) == 2
+        assert lines[0].startswith('Качество: BLOCK · режим WORKING')
+        assert lines[0].endswith('+2')
+        assert lines[1].startswith('запрещено: ')
+        assert lines[1].endswith(f'+{len(blocked) - 3}')
+
+    def test_quality_note_at_bottom_of_panel(self, viewer):
+        """Строка качества — внизу правой панели (под легендой), не над «Канал:»."""
+        x, y = viewer.quality_note.get_position()
+        assert x == pytest.approx(0.72)
+        assert y <= 0.05
+        assert viewer.quality_note.get_va() == 'top'
+        # Не пересекает рамку легенды (легенда заканчивается на y=0.035)
+        legend_y = viewer.legend_ax.get_position().y0
+        assert y < legend_y
+
+    def test_quality_marker_between_label_and_zones(self, viewer):
+        """Маркер ⚠ не наезжает на длинную метку записи и на буквы зон."""
+        viewer.archives = [self._arch()]
+        viewer._sensor_zone = lambda arch, sid: 'A'
+        viewer._update_checkboxes()
+        viewer.fig.canvas.draw()
+        renderer = viewer.fig.canvas.get_renderer()
+        axes_box = viewer.check_axes.get_window_extent(renderer=renderer)
+        marker = next(t for t in viewer.check_axes.texts if t.get_text() == '⚠')
+        marker_x = marker.get_position()[0]
+        assert 0.567 < marker_x < 0.61
+        # Метка самой длинной записи заканчивается левее маркера
+        label = viewer.check_buttons.labels[0]
+        label_box = label.get_window_extent(renderer=renderer)
+        label_right = (label_box.x1 - axes_box.x0) / axes_box.width
+        assert label_right < marker_x
+        # Буквы зон начинаются правее маркера
+        zone_xs = [t.get_position()[0] for t in viewer.check_axes.texts
+                   if t.get_text() in ('A', 'B', 'C', 'D')]
+        assert zone_xs and min(zone_xs) > marker_x

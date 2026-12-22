@@ -24,6 +24,13 @@ from kubatron.parsers.channel_data import (
     parse_numeric_rows,
 )
 from kubatron.parsers.header_parser import HeaderParserMixin
+from kubatron.analysis.analysis_stat_spectrum import (
+    G_TO_MS2,
+    accel_spectrum_to_velocity as _accel_to_velocity,
+    compute_spectrum,
+    to_g as _to_g,
+    velocity_rms,
+)
 
 
 def _parse_data_rows(data_lines: list):
@@ -249,20 +256,28 @@ class MultiSensorRD2Parser:
 
 
 class VibrationAnalyzer:
-    """Анализатор вибрационных данных."""
+    """Анализатор вибрационных данных — фасад над ядром M3.
+
+    Расчёт спектра, виброскорости, зон ISO и переводов единиц выполняется
+    в ``kubatron.analysis.analysis_stat_spectrum`` (M3) и ``kubatron.store.scales``;
+    класс сохранён для обратной совместимости тестов и внешнего API.
+    ``calculate_rms`` и ``find_spectrum_peaks`` — исторические методы,
+    в интерфейсе не используются.
+    """
 
     # Ускорение свободного падения, м/с² (для перевода g -> м/с²)
-    G = 9.80665
+    G = G_TO_MS2
     # Единицы сырых данных .rd2 (измерено, см. docs/ALGORITHMS.md §4):
     # 'm/s2' — акселерометры SMP12C пишут в м/с², не в g.
     INPUT_UNITS = 'm/s2'
-    # Границы зон ISO 10816-21 по виброскорости, мм/с
+    # Legacy-атрибуты: значения берутся из config/quality_gates.json
+    # и config/kubatron_frequencies.json; в интерфейсе не используются.
     ISO_BOUNDS = (2.3, 4.5, 7.8)
-    # Полоса оценки виброскорости по ГОСТ Р ИСО 10816-21, Гц
     ISO_BAND = (10.0, 1000.0)
 
     @staticmethod
     def calculate_rms(values: np.ndarray, window_size: int = 1024) -> Dict:
+        """Исторический расчёт RMS по окнам (в UI не используется)."""
         rms_values = []
         step = window_size // 2
         for i in range(0, len(values) - window_size, step):
@@ -275,62 +290,53 @@ class VibrationAnalyzer:
 
     @staticmethod
     def calculate_spectrum(values: np.ndarray, sampling_freq: float) -> Tuple[np.ndarray, np.ndarray]:
-        """FFT: временной сигнал -> частотный спектр."""
-        n = len(values)
-        fft_result = np.fft.rfft(values)
-        frequencies = np.fft.rfftfreq(n, d=1/sampling_freq)
-        amplitudes = np.abs(fft_result) * 2 / n
-        frequencies = frequencies[1:]
-        amplitudes = amplitudes[1:]
-        return frequencies, amplitudes
+        """FFT: временной сигнал -> частотный спектр (M3, прямоугольное окно).
+
+        Эквивалентен прежнему расчёту: амплитудный спектр без постоянной
+        составляющей (нулевой бин отброшен), кроме последнего бина (Nyquist),
+        который M3 не удваивает.
+        """
+        spectrum = compute_spectrum(values, sampling_freq, window='none', detrend=False)
+        return spectrum.frequencies[1:], spectrum.amplitudes[1:]
 
     @staticmethod
     def determine_zone(rms_value: float) -> str:
-        if rms_value < 2.3: return 'A'
-        elif rms_value < 4.5: return 'B'
-        elif rms_value < 7.8: return 'C'
-        else: return 'D'
+        """Зона ISO 10816-21 по виброскорости (пороги из конфига, границы ≤)."""
+        from kubatron.store.scales import zone_for_velocity
+        return zone_for_velocity(rms_value)
 
     @classmethod
     def accel_spectrum_to_velocity(cls, frequencies: np.ndarray,
                                    amplitudes: np.ndarray) -> np.ndarray:
-        """Спектр ускорения -> спектр виброскорости (мм/с, амплитуда).
-
-        Интегрирование в частотной области: v = a / (2*pi*f).
-        Вход — в единицах INPUT_UNITS ('m/s2' или 'g'), выход — мм/с.
-        Нулевая и отрицательные частоты дают 0.
-        """
-        freq = np.asarray(frequencies, dtype=float)
-        amp = np.asarray(amplitudes, dtype=float)
-        accel_ms2 = amp * cls.G if cls.INPUT_UNITS == 'g' else amp
-        velocity = np.zeros_like(accel_ms2)
-        mask = freq > 0
-        velocity[mask] = accel_ms2[mask] / (2 * np.pi * freq[mask]) * 1000.0
-        return velocity
+        """Спектр ускорения -> спектр виброскорости (мм/с, амплитуда), M3."""
+        unit_scale = cls.G if cls.INPUT_UNITS == 'g' else 1.0
+        return _accel_to_velocity(frequencies, amplitudes, unit_scale=unit_scale)
 
     @classmethod
     def iso_velocity_rms(cls, frequencies: np.ndarray, amplitudes: np.ndarray,
                          band: Tuple[float, float] = None) -> float:
-        """СКЗ виброскорости в полосе 10-1000 Гц, мм/с (для зон ISO 10816-21).
-
-        Для амплитудного спектра (пиковые значения) СКЗ бина = amp / sqrt(2),
-        суммарное СКЗ — корень из суммы квадратов по бинам полосы.
-        """
-        f_min, f_max = band or cls.ISO_BAND
-        freq = np.asarray(frequencies, dtype=float)
-        velocity = cls.accel_spectrum_to_velocity(freq, amplitudes)
-        mask = (freq >= f_min) & (freq <= f_max)
-        if not np.any(mask):
+        """СКЗ виброскорости в полосе 10-1000 Гц, мм/с (M3, полоса из конфига)."""
+        unit_scale = cls.G if cls.INPUT_UNITS == 'g' else 1.0
+        try:
+            result = velocity_rms(
+                frequencies, amplitudes,
+                unit_scale=unit_scale,
+                band=band,
+                enbw=1.0,
+            )
+        except ValueError:
             return 0.0
-        return float(np.sqrt(0.5 * np.sum(velocity[mask] ** 2)))
+        return float(result.rms_mm_s)
 
     @classmethod
     def to_g(cls, values: np.ndarray) -> np.ndarray:
         """Пересчитать ускорение из единиц INPUT_UNITS в g (для отображения)."""
-        arr = np.asarray(values, dtype=float)
-        return arr / cls.G if cls.INPUT_UNITS == 'm/s2' else arr
+        if cls.INPUT_UNITS == 'm/s2':
+            return _to_g(values)
+        return np.asarray(values, dtype=float)
 
     @staticmethod
     def find_spectrum_peaks(frequencies: np.ndarray, amplitudes: np.ndarray, top_n: int = 10) -> List[Dict]:
+        """Исторический топ-N пиков по амплитуде (в UI не используется)."""
         indices = np.argsort(amplitudes)[::-1][:top_n]
         return [{'frequency': frequencies[idx], 'amplitude': amplitudes[idx]} for idx in indices]

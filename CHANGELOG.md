@@ -4,6 +4,85 @@
 
 ---
 
+## [1.20.0] — 2026-12-22
+
+### ✅ M9 закрыт: `VibrationAnalyzer` переведён на ядро M3, расчёты UI — из M3 и конфига
+
+#### Ядро M3 (`kubatron/analysis/analysis_stat_spectrum.py`)
+
+- Добавлены публичные `accel_spectrum_to_velocity(frequencies, amplitudes,
+  unit_scale=1.0)` (интегрирование `v = a / (2πf)`, мм/с) и `to_g(values)`
+  (м/с² → g); `velocity_rms` теперь использует ту же функцию.
+- **Исправлен баг:** `analyze_channel` вызывал `velocity_rms` без
+  `unit_scale`, хотя сырые данные SMP12C уже в м/с² — виброскорость
+  завышалась в 9.8 раза (46.76 вместо 4.77 мм/с на датчике 4 HIGH_W).
+  Добавлен параметр `unit_scale: float = 1.0` (для входа в g — `G_TO_MS2`).
+- `analyze_channel` на `test_data/m2_record` (датчик 4 HIGH_W): 4.7677 мм/с
+  (Hann) — закреплено тестом.
+
+#### `VibrationAnalyzer` — фасад над M3 (`parsers/rd2_parser.py`)
+
+- `calculate_spectrum` → `compute_spectrum(window='none', detrend=False)`
+  без нулевого бина; все бины, кроме Nyquist, совпадают с прежним расчётом
+  бит-в-бит. Nyquist-бин M3 не удваивает (исправление: `|X[N/2]| / N`).
+- `iso_velocity_rms` → `velocity_rms(unit_scale=1.0, enbw=1.0)` с полосой
+  10–1000 Гц из `config/kubatron_frequencies.json` (`velocity_band_hz`);
+  `accel_spectrum_to_velocity` / `to_g` → M3.
+- `determine_zone` → `zone_for_velocity` из `kubatron.store.scales` (пороги
+  из `config/quality_gates.json`, границы зон включительно: `2.3 → A`,
+  `4.5 → B`, `7.8 → C`; раньше `determine_zone` использовал `<` и давал
+  `B/C/D` на границе).
+- `calculate_rms` и `find_spectrum_peaks` оставлены как исторические
+  (в UI не используются); `ISO_BOUNDS`/`ISO_BAND` — legacy-атрибуты.
+- Проверка эквивалентности на всех 16 каналах HIGH/FILTER записи
+  `test_data/m2_record` (датчики 01–08): длина спектра, максимум амплитуды,
+  ISO-уровень (golden 5.093562397020037 мм/с для датчика 4 HIGH_W) и зона
+  совпали до правок и после — 0 расхождений.
+
+#### UI (`main.py`)
+
+- `VibrationAnalyzer` из `main.py` убран: спектр — `_spectrum_points`
+  (`compute_spectrum`, прямоугольное окно, без DC), ISO-уровень и зона —
+  `_iso_from_points` (`velocity_rms(unit_scale=1.0, enbw=1.0)` +
+  `zone_for_velocity`), общий для `_iso_for` и `_sensor_zone`; переводы
+  единиц — `accel_spectrum_to_velocity(unit_scale=1.0)` и `to_g`.
+- Пороги зон (2.3 / 4.5 / 7.8), их подписи и полоса виброскорости
+  (10–1000 Гц) берутся из конфига (`zone_thresholds()`, `velocity_band()`),
+  а не из констант; подписи порогов — через `f'{x:g}'` вместо захардкоженных
+  строк.
+- Индикатор ISO: зона D — при `level > 7.8` (строгое `>`), как в
+  `zone_for_velocity`; на границе `7.8` — зона C.
+- `_load_legacy_files`: `fs or 25600` (защита от нулевого Fs) и M3-спектр.
+- Раскладка строки качества (M1): строка «Качество: …» перенесена вниз
+  правой панели (под легенду, `y = 0.030`, `va='top'`) и разбита на две
+  строки — «уровень · режим · гейты (2 + N)» и «запрещено: (3 + N)»:
+  длинный отчёт BLOCK больше не вылезает за правую границу окна.
+- Маркер `⚠` в списке архивов сдвинут на `x = 0.590` (между концом длинной
+  метки записи и буквами зон, зоны — с `x = 0.61` с шагом `0.021`).
+
+#### Тесты и визуальная проверка
+
+- `tests/test_stat_spectrum.py` (+3): `accel_spectrum_to_velocity`, `to_g`,
+  `analyze_channel` на реальном канале (`4.7677 мм/с`, а не `46.7`).
+- `tests/test_analyzer.py`: граничные зоны `2.3 → A`, `4.5 → B`, `7.8 → C`,
+  добавлено `7.81 → D`.
+- Новый `tests/test_m9_m3_ui.py` (14): эквивалентность фасада и M3 (кроме
+  Nyquist-бина), golden 5.093562397020037 мм/с, зоны на границах, синтетика
+  (3 м/с² @ 50 Гц → 6.75 мм/с, зона C); UI: `_spectrum_for`, `_iso_for`,
+  `_sensor_zone` через M3, пороги/полоса из конфига, строгое `>` в
+  индикаторе.
+- `tests/test_m9_core_ui.py` (+3): две строки качества с усечением `+N`,
+  позиция строки качества под легендой, маркер `⚠` не пересекает метку
+  записи и буквы зон (проверка по bbox рендерера).
+- Всего **477 тестов** (17 файлов).
+- Визуальная проверка: `tools/save_reference_shots.py` — 17 из 18 эталонов
+  v1.11 совпали пиксель-в-пиксель, в `06_sensor7_filter_accel.png` изменён
+  1 пиксель (правый край — Nyquist-бин), внешний вид не изменился;
+  эталоны не перегенерировались. Главное окно (2D, g и мм/с, реальная
+  запись), окна Monitor и Retrospective сняты и проверены визуально.
+
+---
+
 ## [1.19.0] — 2026-12-20
 
 ### 🔌 M9: единый парсер (M0) и качество данных (M1) в UI
