@@ -17,12 +17,12 @@
 | Репозиторий | `https://github.com/Darckcloudman/minimodul_4-7` |
 | Локальная папка | `D:\Coding\minimodul_4-7` (историческое имя, продукт — KUBATRON) |
 | Ветка | `master` |
-| Версия приложения | **1.20.0** — источник: `kubatron/__init__.py: __version__` |
+| Версия приложения | **1.21.0** — источник: `kubatron/__init__.py: __version__` |
 | Дата релиза | 2026-12-22 |
-| Тег | `v1.20.0` |
+| Тег | `v1.21.0` |
 | Python | 3.8+ (разрабатывается и проверяется на **3.11.9**, Windows 11) |
 | Зависимости | `numpy`, `matplotlib` (TkAgg), `tkinter`. **Без scipy, pandas, PyQt** |
-| Тестов | **477** (17 файлов, включая тест согласованности версий) |
+| Тестов | **519** (18 файлов, включая тест согласованности версий) |
 
 ### ⚠️ Не путать с другим проектом
 
@@ -55,7 +55,7 @@ python -m pytest -q --no-header -p no:cacheprovider        # тесты
 python main.py                                             # запуск GUI
 ```
 
-Ожидается: версия `1.20.0`, все тесты зелёные, окно `KUBATRON v1.20.0`.
+Ожидается: версия `1.21.0`, все тесты зелёные, окно `KUBATRON v1.21.0`.
 
 > Примечание: на Windows pytest иногда печатает
 > `PermissionError: [WinError 5] … pytest-current` в atexit — это дефект
@@ -76,24 +76,35 @@ python main.py                                             # запуск GUI
 | **M3** — статистики и спектры | ✅ | `kubatron/analysis/analysis_stat_spectrum.py` (`compute_spectrum`, `velocity_rms`, `accel_spectrum_to_velocity`, `to_g`, `analyze_channel`) | `test_stat_spectrum.py` (21) | — |
 | **M4** — режим работы записи | ✅ | `kubatron/quality/operating_mode.py`, гейт `MODE_UNKNOWN` в `gates.py` | `test_operating_mode.py` (19) | — |
 | **M5** — огибающая, кепстр, ШИМ | ✅ | `kubatron/analysis/envelope.py`, `cepstrum.py`, `pwm.py` + UI | `test_m5_methods.py` (16), UI-тесты | — |
-| **M6** — хранилище и baseline | 🟡 | `kubatron/store/` (SQLite: `store.py`, `scales.py`, `ingest.py`), `retrospective_window.py` (в т.ч. сканирование сетевой папки), `progress_window.py`, `monitor_window.py` (только БД), `kubatron/monitor/` (сканер папки, рейтинг 57 ВЭУ по общему вибросостоянию, статистика зон A/B/C/D, фоновая служба), `parsers/archive_adapter.py` (RWD) | `test_store.py` (42), `test_retrospective.py` (53), `test_monitor.py` (60) | baseline по парку (окно 8 недель, z-score), кэш спектров/статистик |
+| **M6** — хранилище и baseline | ✅ | `kubatron/store/` (SQLite: `store.py` — схема v2, `scales.py`, `ingest.py`, `baseline.py` — baseline по парку), `config/baseline.json`, `retrospective_window.py` (в т.ч. сканирование сетевой папки), `progress_window.py`, `monitor_window.py` (только БД), `kubatron/monitor/` (сканер папки, рейтинг 57 ВЭУ по общему вибросостоянию, статистика зон A/B/C/D, фоновая служба), `parsers/archive_adapter.py` (RWD) | `test_store.py` (42), `test_baseline.py` (40), `test_retrospective.py` (53), `test_monitor.py` (62) | кэш спектров/статистик (необязательное ускорение) |
 | **M7** — сигнатуры и дифдиагностика | 🟡 | старый слой `analysis/diagnosis.py` (сигнатуры, прогноз) | `test_diagnosis.py` (21) | перенос сигнатур на модель M2–M3, дифдиагностика «преднатяг TRB vs EDM» |
 | **M8** — отчёт и CLI | 🟡 | текст заключения и экспорт `.md` в UI (`analysis/report.py`) | — | CLI `python -m …`, пакетный прогон, PDF |
 | **M9** — UI на ядре `kubatron.*` | ✅ | `main.py`: чтение архивов через M0 `ArchiveReader` + адаптер (`_read_records`, старый `MultiSensorRD2Parser` — fallback, `KUBATRON_LEGACY_PARSER=1`), `QualityReport` (M1) и режим (M4) в фоновом воркере, маркер `⚠` и строка «Качество: …» в UI; расчёты на M3 (`_spectrum_points`, `_iso_from_points`: `compute_spectrum`, `velocity_rms`, `zone_for_velocity`), пороги и полоса 10–1000 Гц — из `config/*.json`; `VibrationAnalyzer` — фасад над M3; M2/M5 (`FrequencyModel`, `envelope`, `cepstrum`, `pwm`), окно прогресса `ParseProgressWindow`, окно Monitor | `test_ui_smoke.py` (72), `test_m9_core_ui.py` (22), `test_m9_m3_ui.py` (14) | — |
 | **M10** — карта частот SG3.X в UI | 🟡 | `analysis/sensor_map.py` + чекбоксы семейств | `test_ui_smoke.py` | RPM по каждой записи (сейчас один на набор); подтверждённая геометрия подшипников генератора для датчиков 7/8 (сейчас — явное допущение HSS) |
 
-**Итого:** 7 этапов готово (M0–M5, M9), 4 частично (M6, M7, M8, M10), 0 не начато.
+**Итого:** 8 этапов готово (M0–M6, M9), 3 частично (M7, M8, M10), 0 не начато.
 
 ### Что это значит на практике
 
 - Пользователь **может** строить 2D/3D спектры, включать зоны ISO, линии
   семейств частот, спектр огибающей (0–500 Гц), кепстр (0–50 мс),
   видеть наблюдаемость ШИМ и плашки ВЧ-предупреждения.
-- **M6 (частично):** история записей уже хранится в локальной БД SQLite
+- **M6 (закрыт в v1.21.0):** история записей хранится в локальной БД SQLite
   (`data/kubatron.sqlite3`), окно Retrospective показывает виброскорость по
   ВЭУ и датчикам (равномерная шкала по порядку записей, окно 30 записей
   с прокруткой, подсветка выбранной строки, гистограмма зон A/B/C/D справа
-  от таблицы, фильтр дат, экспорт CSV); baseline по парку ещё не реализован.
+  от таблицы, фильтр дат, экспорт CSV).
+  **Baseline по парку (v1.21.0):** в `records` хранится `operating_mode`
+  (M4, заполняется при импорте и бэкфиллом при миграции v1→v2), таблица
+  `baselines` — кэш робастной нормы ВЭУ по датчикам 01–08 (`velocity_mm_s`,
+  окно 8 недель = 56 суток, только `WORKING`, `RPM ±1 %`, `Power ±10 %`,
+  медиана, MAD, p05/p95, n); `z = (x − медиана) / (1.4826·MAD)`; выброс
+  парка — `|z| ≥ 3.0` по ≥ 2 датчикам; оценка записи — leave-one-out
+  (`evaluate_record`), без RPM/не-WORKING/мало записей (n < 8)/MAD=0 —
+  честный отказ с причиной; ошибка baseline не роняет импорт
+  (`baseline_error`), `import_paths` пересчитывает baseline один раз на
+  затронутую ВЭУ. Все числа — в `config/baseline.json`. В Monitor —
+  бейдж `FLEET`/`⚠Z` и строка «выброс парка: |z|=… (Д..)» в детали.
 - **Сканирование сетевой папки (в Retrospective):** кнопка «Путь к архивным
   записям», фоновая проверка каждые 30 минут (4 подкаталога, дата запуска и
   смена суток), сверка с SQLite по индивидуальным номерам записей и
@@ -104,8 +115,8 @@ python main.py                                             # запуск GUI
   дашборд 57 ВЭУ (WTG01…WTG57) **только по БД**: рейтинг по общему
   вибросостоянию ВЭУ (средние замеров по датчикам 01–08 за все записи ВЭУ
   в БД) по убыванию с многоцветными градиентными шкалами, пунктирными
-  порогами A/B/C/D, трендом ↑/↓/= с дельтой Δ, бейджами `NEW`/`⚠ NEW`,
-  колонкой «Записей»; колонки рейтинга перенесены влево, шкала общего
+  порогами A/B/C/D, трендом ↑/↓/= с дельтой Δ, бейджами `NEW`/`⚠ NEW`/
+  `FLEET`/`⚠Z` (выброс парка по baseline), колонкой «Записей»; колонки рейтинга перенесены влево, шкала общего
   вибросостояния растянута вправо; клик по заголовку столбца сортирует
   таблицу (первый клик — по возрастанию, повторный — по убыванию, пустые
   значения в конце); в нижнем правом углу — панель статистики зон A/B/C/D
@@ -134,8 +145,8 @@ python main.py                                             # запуск GUI
   `4.5 → B`, `7.8 → C`); `VibrationAnalyzer` — фасад над M3; исправлено
   завышение виброскорости в `analyze_channel` в 9.8 раза (вход SMP12C в
   м/с²) и удвоение Nyquist-бина.
-- **Чего ещё нет:** baseline по парку (остаток M6), полного CLI/PDF-отчёта
-  (M8), переноса сигнатур на M2–M3 (M7).
+- **Чего ещё нет:** полного CLI/PDF-отчёта (M8), переноса сигнатур на
+  M2–M3 (M7), кэша спектров/статистик (необязательное ускорение M6).
 - **Честные отказы — это фича, а не баг:** `NOT_COMPUTED`, `NOT_RESOLVABLE`,
   `OUT_OF_BAND`, `MODE_UNKNOWN` вместо выдуманных чисел.
 
@@ -143,12 +154,10 @@ python main.py                                             # запуск GUI
 
 ## 4. Следующий этап (приоритет)
 
-1. **M6 (остаток)** — baseline по парку (окно 8 недель, только `WORKING`,
-   `RPM ±1 %`, `Power ±10 %`, z-score) и кэш спектров/статистик; локальная
-   БД SQLite, Retrospective и Monitor уже реализованы.
-2. **M8 — CLI и пакетный отчёт** (`python -m kubatron.report`, CSV, PDF).
-3. **M7** — перенос сигнатур на M2–M3 и дифдиагностика «преднатяг TRB vs EDM».
-4. **M10 (остаток)** — RPM по каждой записи, геометрия генератора для 7/8.
+1. **M8 — CLI и пакетный отчёт** (`python -m kubatron.report`, CSV, PDF).
+2. **M7** — перенос сигнатур на M2–M3 и дифдиагностика «преднатяг TRB vs EDM».
+3. **M10 (остаток)** — RPM по каждой записи, геометрия генератора для 7/8.
+4. **Кэш спектров/статистик** (необязательное ускорение M6).
 5. **Мелкое** — унифицировать `ingest.py: _velocity_from_signal` на M3
    `compute_spectrum` (сейчас дублирует rfft).
 
@@ -167,15 +176,16 @@ kubatron/                    # ядро M0–M6, без UI, только numpy/s
   parsers/                   #   M0
   quality/                   #   M1, M4
   analysis/                  #   M2, M3, M5
-  store/                     #   M6: SQLite-хранилище (store.py, scales.py, ingest.py)
+  store/                     #   M6: SQLite-хранилище (store.py, scales.py, ingest.py, baseline.py)
   monitor/                   #   Monitor: config.py, scanner.py, ranking.py, service.py
 config/
   kubatron_frequencies.json  # частоты, полосы, подшипники (версия 3)
   quality_gates.json         # пороги гейтов и режимов
+  baseline.json              # M6: окно, допуски, порог z, минимум записей/датчиков
   monitor.json               # Monitor: интервал 30 мин, 4 папки, 57 ВЭУ, шкала
 analysis/                    # старый слой диагностики (methods, diagnosis, report, sensor_map)
 parsers/rd2_parser.py        # старый парсер + VibrationAnalyzer для UI
-tests/                       # 477 тестов, backend Agg
+tests/                       # 519 тестов, backend Agg
 docs/
   STATUS.md                  # ЭТОТ ФАЙЛ — статус
   KUBATRON_CORE.md           # этапы M0–M10 и правила ядра
@@ -208,6 +218,7 @@ AGENTS.md                    # короткая точка входа для с�
 5. **Проверка без GUI** — `Agg` + `fig.savefig`, а не перезапуски TkAgg.
 6. **Git** — `commit`/`push` только по явной просьбе пользователя.
 7. **Monitor** — интервал/папки только в `config/monitor.json`, пороги A/B/C/D — в `config/quality_gates.json`; окно Monitor читает только БД (сканирование папки и служба — в Retrospective), служба в фоновом потоке без Tk, UI показывает только телеметрию.
+8. **Baseline** — окно, допуски RPM/мощности, порог z, минимум записей/датчиков и масштаб MAD — только в `config/baseline.json`; при малом n, MAD=0, не-WORKING или отсутствии RPM — честный отказ (`z=None` + причина), а не выдуманное число.
 
 ---
 
@@ -215,6 +226,7 @@ AGENTS.md                    # короткая точка входа для с�
 
 | Версия | Дата | Главное |
 |---|---|---|
+| **1.21.0** | 2026-12-22 | M6 закрыт: baseline по парку — `config/baseline.json`, `kubatron/store/baseline.py` (робастная норма ВЭУ по датчикам 01–08: медиана/MAD/p05/p95, окно 8 недель, только `WORKING`, RPM ±1 %, мощность ±10 %, leave-one-out, `z = (x − медиана)/(1.4826·MAD)`, выброс парка — `|z| ≥ 3.0` по ≥ 2 датчикам, честные отказы при n < 8 / MAD=0 / не-WORKING / без RPM); схема БД v2 — `records.operating_mode` (M4, с бэкфиллом при миграции v1→v2) и таблица `baselines` (кэш, идемпотентный upsert, удаление устаревших строк); baseline обновляется при импорте (`baseline_error` не роняет импорт, `import_paths` — один пересчёт на ВЭУ); в Monitor — поля `baseline_z`/`fleet_outlier`/`outlier_sensors`, бейдж `FLEET`/`⚠Z` и строка «выброс парка»; миграция реальной БД (17725 записей, 56 ВЭУ) — 0.48 с, `update_baselines` — 2.36 с, `integrity_check` ok; 519 тестов. |
 | **1.20.0** | 2026-12-22 | M9 закрыт: `VibrationAnalyzer` — фасад над M3 (`compute_spectrum`, `velocity_rms`, `accel_spectrum_to_velocity`, `to_g`), `main.py` считает через M3 напрямую; пороги зон и полоса 10–1000 Гц — из `config/*.json`; границы зон включительно (`2.3 → A`, `4.5 → B`, `7.8 → C`), в индикаторе D — строгое `>`; исправлено завышение виброскорости в `analyze_channel` в 9.8 раза (вход SMP12C в м/с²); Nyquist-бин не удваивается; строка «Качество: …» перенесена вниз правой панели и разбита на две строки, маркер `⚠` — между меткой и зонами; 477 тестов. |
 | **1.19.0** | 2026-12-20 | M9: единый парсер — M0 `ArchiveReader` + адаптер первым, старый `MultiSensorRD2Parser` — fallback (`KUBATRON_LEGACY_PARSER=1` разворачивает порядок); RWD читается одним проходом; метаданные из шапки записи, имя файла — fallback; `QualityReport` (M1) и режим M4 считаются в фоновом воркере; маркер `⚠` в списке архивов для WARNING/BLOCK и строка «Качество: …» для выбранной записи; 456 тестов. |
 | **1.18.0** | 2026-12-20 | Monitor: колонки рейтинга перенесены влево, шкала общего вибросостояния растянута вправо; панель статистики зон A/B/C/D по датчикам 01–08 в нижнем правом углу (`build_zone_statistics`, накопительные полосы с процентами, ось 0–100 %); сортировка по клику на заголовки столбцов (первый клик — по возрастанию, повторный — по убыванию, `▼`/`▲`, пустые в конце). Оптимизация БД и разбора: WAL и DDL схемы один раз, пакетные коммиты раз в 20 записей с `SAVEPOINT`, пропуск FFT для полного дубля, пропуск `sha256` для известного ключа, `existing_record_keys(conn=...)`, `stats()` без `PRAGMA quick_check`; `Store.change_token()` (`PRAGMA data_version` + `MAX(id)`) и автообновление окон Monitor/Retrospective по токену; 437 тестов. |

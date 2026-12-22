@@ -4,6 +4,87 @@
 
 ---
 
+## [1.21.0] — 2026-12-22
+
+### ✅ M6 закрыт: baseline по парку, схема БД v2 (`operating_mode`, `baselines`)
+
+#### Конфиг (`config/baseline.json`)
+
+- Все параметры baseline вынесены в `config/baseline.json` (версия 1):
+  окно `window_weeks = 8` (56 суток), `rpm_tolerance_pct = 1.0`,
+  `power_tolerance_pct = 10.0`, `min_records = 8`, `z_threshold = 3.0`,
+  `min_metrics = 2`, `mad_scale = 1.4826`, `p_low = 5.0`, `p_high = 95.0`,
+  `metric = "velocity_mm_s"`, `channel = "ANY"`, `operating_mode = "WORKING"`.
+- Загрузчик `kubatron/store/baseline.py`: `load_baseline_config(path=None)`,
+  `find_baseline_config_path()` (явный путь → env `KUBATRON_BASELINE_CONFIG`
+  → `config/baseline.json`), `reload_baseline_config()`, валидация значений
+  (`BaselineConfigError`).
+
+#### Baseline по парку (`kubatron/store/baseline.py`)
+
+- Метрика v1 — `sensor_levels.velocity_mm_s` (10–1000 Гц, мм/с) по датчикам
+  01–08 (`channel='ANY'`, `metric='velocity_mm_s'`).
+- Референс: только `WORKING`, та же ВЭУ, окно 56 суток до опорной записи
+  включительно, `|rpm − ref_rpm| ≤ 1 %`, `|power − ref_power| ≤ 10 %`
+  (если у опорной записи есть мощность; иначе фильтр по мощности
+  пропускается), leave-one-out — сама оцениваемая запись исключается.
+- `robust_stats` — медиана, MAD, p05/p95 (`np.percentile`, linear), n;
+  нечисловые/NaN/inf отбрасываются.
+- `z_score = (x − медиана) / (1.4826·MAD)`; `n < 8` или медиана None → `None`;
+  `MAD == 0` → `0.0` только если `x == медиана`, иначе `None` (честный отказ).
+- `FLEET_OUTLIER` — `|z| ≥ 3.0` по ≥ 2 датчикам (`outlier_sensors` — список).
+- `update_baselines(store, wtg_id=None, ...)` — кэш в таблице `baselines`
+  (опорная точка — последняя `WORKING` запись ВЭУ; при n < 8 строка датчика
+  удаляется; `INSERT … ON CONFLICT DO UPDATE` — идемпотентно; `commit=False`
+  через `SAVEPOINT kubatron_baseline`).
+- `compute_baseline`, `evaluate_record(store, record_id)`,
+  `fleet_outliers(store, latest_only=True/False, wtg_id=None)`.
+
+#### Схема БД v2 (`kubatron/store/store.py`)
+
+- `SCHEMA_VERSION = 2`, `PRAGMA user_version = 2`.
+- `records.operating_mode TEXT` — режим M4, заполняется при импорте
+  (`upsert_record(..., operating_mode=...)`) и бэкфиллом при миграции v1→v2
+  (`ALTER TABLE records ADD COLUMN`, пересчёт по `rpm`/`power_kw` через
+  `classify_operating_mode`; конфиг качества читается один раз — миграция
+  17725 записей реальной БД занимает ~0.48 с).
+- Таблица `baselines` (PK `wtg_id, sensor_id, channel, metric, window_weeks`):
+  `median, mad, p05, p95, n_records, updated_at` + индекс `idx_baselines_wtg`.
+- `RecordRow.operating_mode` в `to_dict()`.
+
+#### Импорт (`kubatron/store/ingest.py`)
+
+- `record_metadata` возвращает `operating_mode`; `import_parsed_archive`
+  обновляет baseline затронутой ВЭУ после upsert (ошибка baseline не роняет
+  импорт — `baseline_error` в отчёте).
+- `import_paths` пересчитывает baseline один раз на затронутую ВЭУ после
+  пакета (`update_baseline=False` внутри пакетного импорта).
+
+#### Monitor (`kubatron/monitor/ranking.py`, `monitor_window.py`)
+
+- `TurbineRank`: `baseline_z`, `baseline_z_sensors`, `fleet_outlier`,
+  `outlier_sensors` — оценка последней записи ВЭУ по норме парка.
+- Бейдж `FLEET` (красный `#C62828`), для свежей записи-выброса — `⚠Z`;
+  в детали выбранной ВЭУ — «выброс парка: |z|=… (Д01, Д02)».
+
+#### Тесты и проверка на реальной БД
+
+- `tests/test_baseline.py` (40 тестов): конфиг, robust_stats/z, границы
+  фильтра (окно, RPM, мощность), миграция v1→v2 с бэкфиллом, update_baselines
+  (идемпотентность, удаление устаревших, savepoint), оценка записи
+  (leave-one-out, порог, честные отказы), fleet_outliers (latest_only/all),
+  интеграция с импортом (baseline_error не роняет импорт, один пересчёт на ВЭУ).
+- `tests/test_monitor.py` (+2 теста): поля baseline в рейтинге, бейджи
+  `⚠Z`/`FLEET` и строка «выброс парка».
+- Проверка на копии реальной БД (`data/kubatron.sqlite3`: 17725 записей,
+  141800 уровней, 56 ВЭУ): миграция v1→v2 — 0.48 с, `update_baselines` —
+  2.36 с (111 строк, 14 ВЭУ с достаточным окном), `fleet_outliers` — 0,
+  `PRAGMA integrity_check` — ok, данные не потеряны. `build_ranking` на
+  реальной БД — 2.1 с.
+- Всего тестов: 519 (18 файлов).
+
+---
+
 ## [1.20.0] — 2026-12-22
 
 ### ✅ M9 закрыт: `VibrationAnalyzer` переведён на ядро M3, расчёты UI — из M3 и конфига

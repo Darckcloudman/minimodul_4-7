@@ -5,12 +5,19 @@
 Один файл ``data/kubatron.sqlite3`` на 57 ВЭУ: метаданные записей и
 виброскорость/зоны по датчикам 01–08. Сырые архивы в БД не попадают.
 
-Схема (3 таблицы)
------------------
+Схема (4 таблицы, ``PRAGMA user_version = 2``)
+---------------------------------------------
 - ``turbines``      — справочник ВЭУ (WTG1 … WTG57);
 - ``records``       — одна строка = одна запись SMP12C (номер, дата/время,
-                      RPM, кВт, путь к архиву, sha256);
-- ``sensor_levels`` — виброскорость (мм/с) и зона A/B/C/D по датчикам 01–08.
+                      RPM, кВт, режим ``operating_mode`` M4, путь к архиву,
+                      sha256);
+- ``sensor_levels`` — виброскорость (мм/с) и зона A/B/C/D по датчикам 01–08;
+- ``baselines``     — кэш baseline по парку (медиана, MAD, p05/p95, n) по
+                      ВЭУ и датчикам 01–08 (M6).
+
+Миграция v1 → v2: добавляет колонку ``records.operating_mode`` (бэкфилл
+по RPM/мощности через M4), таблицу ``baselines`` и индекс; существующие
+данные не перезаписываются.
 
 Дедупликация
 ------------
@@ -36,7 +43,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 DEFAULT_DB_RELATIVE = Path('data') / 'kubatron.sqlite3'
 
@@ -55,6 +62,7 @@ CREATE TABLE IF NOT EXISTS records (
     power_kw       REAL,
     source_path    TEXT,
     file_hash      TEXT,
+    operating_mode TEXT,
     created_at     TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (wtg_id, record_number, recorded_at)
 );
@@ -70,9 +78,25 @@ CREATE TABLE IF NOT EXISTS sensor_levels (
     PRIMARY KEY (record_id, sensor_id)
 );
 
+CREATE TABLE IF NOT EXISTS baselines (
+    wtg_id         TEXT NOT NULL,
+    sensor_id      INTEGER NOT NULL CHECK (sensor_id BETWEEN 1 AND 8),
+    channel        TEXT NOT NULL DEFAULT 'ANY',
+    metric         TEXT NOT NULL DEFAULT 'velocity_mm_s',
+    window_weeks   REAL NOT NULL,
+    median         REAL,
+    mad            REAL,
+    p05            REAL,
+    p95            REAL,
+    n_records      INTEGER,
+    updated_at     TEXT NOT NULL,
+    PRIMARY KEY (wtg_id, sensor_id, channel, metric, window_weeks)
+);
+
 CREATE INDEX IF NOT EXISTS idx_records_wtg_date ON records (wtg_id, recorded_at);
 CREATE INDEX IF NOT EXISTS idx_records_date     ON records (recorded_at);
 CREATE INDEX IF NOT EXISTS idx_records_hash     ON records (file_hash);
+CREATE INDEX IF NOT EXISTS idx_baselines_wtg    ON baselines (wtg_id, sensor_id);
 """
 
 _WTG_NUMBER_RE = re.compile(r'(\d+)')
@@ -153,6 +177,7 @@ class RecordRow:
     power_kw: Optional[float] = None
     source_path: Optional[str] = None
     file_hash: Optional[str] = None
+    operating_mode: Optional[str] = None
     levels: List[SensorLevel] = field(default_factory=list)
 
     def level(self, sensor_id: int) -> Optional[SensorLevel]:
@@ -179,6 +204,7 @@ class RecordRow:
             'recorded_at': self.recorded_at,
             'rpm': self.rpm,
             'power_kw': self.power_kw,
+            'operating_mode': self.operating_mode,
             'source_path': self.source_path,
             'levels': [item.to_dict() for item in self.levels],
         }
@@ -250,9 +276,44 @@ class Store:
         ).fetchone()
         if int(version) != SCHEMA_VERSION or has_table is None:
             conn.executescript(SCHEMA)
+            self._migrate_columns(conn)
             conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
             conn.commit()
         self._schema_ready = True
+
+    @staticmethod
+    def _migrate_columns(conn: sqlite3.Connection) -> None:
+        """Добавить недостающие колонки и заполнить ``operating_mode`` (v1 → v2).
+
+        ``ALTER TABLE`` выполняется только если колонки ещё нет (SQLite не
+        поддерживает ``ADD COLUMN IF NOT EXISTS``); бэкфилл — одним
+        ``executemany`` в текущей транзакции миграции.
+        """
+        columns = {
+            str(row[1]) for row in conn.execute('PRAGMA table_info(records)').fetchall()
+        }
+        if 'operating_mode' not in columns:
+            conn.execute('ALTER TABLE records ADD COLUMN operating_mode TEXT')
+        rows = conn.execute(
+            'SELECT id, rpm, power_kw FROM records WHERE operating_mode IS NULL'
+        ).fetchall()
+        if not rows:
+            return
+        from ..quality.config import load_quality_config
+        from ..quality.operating_mode import classify_operating_mode
+
+        # Конфиг читается один раз: classify_operating_mode без config
+        # каждый раз ищет файл на диске (на 17 тыс. записей — секунды).
+        config = load_quality_config()
+        updates = [
+            (classify_operating_mode(row['rpm'], row['power_kw'],
+                                     config=config).mode.value,
+             int(row['id']))
+            for row in rows
+        ]
+        conn.executemany(
+            'UPDATE records SET operating_mode = ? WHERE id = ?', updates
+        )
 
     def check_connection(self) -> Dict[str, Any]:
         """Проверить подключение и целостность файла БД."""
@@ -351,6 +412,7 @@ class Store:
         levels: Sequence[SensorLevel] = (),
         source_path: Optional[str] = None,
         file_hash: Optional[str] = None,
+        operating_mode: Optional[str] = None,
         conn: Optional[sqlite3.Connection] = None,
         commit: bool = True,
     ) -> Tuple[bool, Optional[int]]:
@@ -361,6 +423,8 @@ class Store:
         или по ``file_hash``. Данные дубликата не перезаписывают существующие.
 
         Args:
+            operating_mode: режим работы (M4); ``None`` — вычислить из
+                RPM/мощности через ``classify_operating_mode``.
             conn: готовое соединение для пакетной записи (тогда новое не
                 открывается и не закрывается). ``None`` — открыть своё.
             commit: ``True`` — закоммитить сразу; ``False`` — оставить
@@ -382,14 +446,14 @@ class Store:
                 conn, wtg_id=wtg_id, record_number=record_number,
                 recorded_at=recorded_at, rpm=rpm, power_kw=power_kw,
                 levels=levels, source_path=source_path, file_hash=file_hash,
-                commit=commit,
+                operating_mode=operating_mode, commit=commit,
             )
         with self.connection() as own:
             return self._upsert_record(
                 own, wtg_id=wtg_id, record_number=record_number,
                 recorded_at=recorded_at, rpm=rpm, power_kw=power_kw,
                 levels=levels, source_path=source_path, file_hash=file_hash,
-                commit=commit,
+                operating_mode=operating_mode, commit=commit,
             )
 
     def _upsert_record(
@@ -404,10 +468,16 @@ class Store:
         levels: Sequence[SensorLevel],
         source_path: Optional[str],
         file_hash: Optional[str],
+        operating_mode: Optional[str] = None,
         commit: bool = True,
     ) -> Tuple[bool, Optional[int]]:
         """Записать запись в переданное соединение (без открытия своего)."""
         self.ensure_schema(conn)
+        if operating_mode is None:
+            from ..quality.operating_mode import classify_operating_mode
+            operating_mode = classify_operating_mode(rpm, power_kw).mode.value
+        else:
+            operating_mode = str(operating_mode).upper()
         savepoint = None if commit else 'kubatron_upsert'
         if savepoint:
             # RELEASE самого внешнего SAVEPOINT коммитит транзакцию, поэтому
@@ -424,6 +494,7 @@ class Store:
             if existing is not None:
                 record_id = int(existing['id'])
                 self._merge_missing_levels(conn, record_id, levels)
+                self._fill_operating_mode(conn, record_id, operating_mode)
                 self._finish_write(conn, commit, savepoint)
                 return False, record_id
 
@@ -434,6 +505,7 @@ class Store:
                 if existing is not None:
                     record_id = int(existing['id'])
                     self._merge_missing_levels(conn, record_id, levels)
+                    self._fill_operating_mode(conn, record_id, operating_mode)
                     self._finish_write(conn, commit, savepoint)
                     return False, record_id
 
@@ -442,9 +514,10 @@ class Store:
             )
             cursor = conn.execute(
                 'INSERT INTO records (wtg_id, record_number, recorded_at, rpm, '
-                'power_kw, source_path, file_hash) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                'power_kw, source_path, file_hash, operating_mode) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
                 (wtg_id, record_number, recorded_at, rpm, power_kw,
-                 source_path, file_hash),
+                 source_path, file_hash, operating_mode),
             )
             record_id = int(cursor.lastrowid)
             rows = [
@@ -484,6 +557,17 @@ class Store:
                 conn.execute(f'RELEASE SAVEPOINT {savepoint}')
         except sqlite3.Error:
             pass
+
+    @staticmethod
+    def _fill_operating_mode(
+        conn: sqlite3.Connection, record_id: int, operating_mode: str
+    ) -> None:
+        """Заполнить режим у дубля, если он ещё не определён (NULL/UNKNOWN)."""
+        conn.execute(
+            "UPDATE records SET operating_mode = ? WHERE id = ? "
+            "AND (operating_mode IS NULL OR operating_mode = 'UNKNOWN')",
+            (operating_mode, record_id),
+        )
 
     @staticmethod
     def _merge_missing_levels(
@@ -575,7 +659,7 @@ class Store:
             self.ensure_schema(conn)
             rows = conn.execute(
                 'SELECT id, wtg_id, record_number, recorded_at, rpm, power_kw, '
-                'source_path, file_hash FROM records WHERE '
+                'source_path, file_hash, operating_mode FROM records WHERE '
                 + ' AND '.join(clauses)
                 + ' ORDER BY recorded_at, id',
                 tuple(params),
@@ -593,6 +677,7 @@ class Store:
                 power_kw=(float(row['power_kw']) if row['power_kw'] is not None else None),
                 source_path=row['source_path'],
                 file_hash=row['file_hash'],
+                operating_mode=row['operating_mode'],
                 levels=levels.get(int(row['id']), []),
             )
             for row in rows

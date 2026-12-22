@@ -451,6 +451,7 @@ class TestExtractLevels:
             'recorded_at': '2026-12-02 19:59:55',
             'rpm': 1123.0,
             'power_kw': 3456.0,
+            'operating_mode': 'WORKING',
         }
 
     def test_levels_max_high_filter_and_low_forbidden(self):

@@ -30,6 +30,8 @@ import numpy as np
 
 from ..analysis.analysis_stat_spectrum import velocity_rms
 from ..parsers.header_parser import parse_datetime
+from ..quality.operating_mode import classify_operating_mode
+from .baseline import update_baselines
 from .scales import zone_for_velocity
 from .store import SensorLevel, Store
 
@@ -199,12 +201,15 @@ def record_metadata(parser: Any, archive: Optional[Dict[str, Any]] = None) -> Di
         except (TypeError, ValueError):
             return None
 
+    rpm = _as_float(metrics.get('generator_speed_rpm'))
+    power_kw = _as_float(metrics.get('power_kw'))
     return {
         'wtg_id': wtg_id or None,
         'record_number': number or None,
         'recorded_at': recorded_at,
-        'rpm': _as_float(metrics.get('generator_speed_rpm')),
-        'power_kw': _as_float(metrics.get('power_kw')),
+        'rpm': rpm,
+        'power_kw': power_kw,
+        'operating_mode': classify_operating_mode(rpm, power_kw).mode.value,
     }
 
 
@@ -280,6 +285,7 @@ def import_parsed_archive(
     file_hash: Optional[str] = None,
     conn: Optional[sqlite3.Connection] = None,
     commit: bool = True,
+    update_baseline: bool = True,
 ) -> Dict[str, Any]:
     """Записать уже разобранный архив в БД (без повторного чтения ZIP).
 
@@ -287,6 +293,11 @@ def import_parsed_archive(
     закрывается); ``commit=False`` — не коммитить сразу (пакетный коммит
     вызывает вызывающий код); ``file_hash`` — уже посчитанный sha256 файла
     (иначе считается здесь).
+
+    После записи уровней обновляется кэш baseline ВЭУ (``update_baselines``)
+    в том же соединении и с тем же ``commit``; ошибка baseline не откатывает
+    запись и возвращается в ``baseline_error``. ``update_baseline=False`` —
+    отложить пересчёт (пакетный импорт вызывает его один раз на ВЭУ).
     """
     meta = record_metadata(parser, archive)
     if not meta['wtg_id'] or not meta['record_number'] or not meta['recorded_at']:
@@ -310,6 +321,7 @@ def import_parsed_archive(
             **meta,
             'levels': [],
             'error': None,
+            'baseline_error': None,
         }
 
     levels = extract_levels(parser, config=config)
@@ -324,6 +336,7 @@ def import_parsed_archive(
             levels=levels,
             source_path=source_path,
             file_hash=file_hash,
+            operating_mode=meta.get('operating_mode'),
             conn=conn,
             commit=commit,
         )
@@ -336,12 +349,20 @@ def import_parsed_archive(
             'error': str(exc),
         }
 
+    baseline_error: Optional[str] = None
+    if update_baseline:
+        try:
+            update_baselines(store, meta['wtg_id'], conn=conn, commit=commit)
+        except Exception as exc:  # noqa: BLE001 - baseline не должен ронять импорт
+            baseline_error = str(exc)
+
     return {
         'inserted': inserted,
         'record_id': record_id,
         **meta,
         'levels': [item.to_dict() for item in levels],
         'error': None,
+        'baseline_error': baseline_error,
     }
 
 
@@ -351,6 +372,7 @@ def import_archive(
     *,
     parser: Any = None,
     config: Optional[Dict[str, Any]] = None,
+    update_baseline: bool = True,
 ) -> Dict[str, Any]:
     """Разобрать архив (если нужно) и записать запись в БД."""
     file_path = Path(path)
@@ -382,7 +404,7 @@ def import_archive(
 
     return import_parsed_archive(
         store, file_path, parser, archive=None, config=config,
-        file_hash=file_sha256(file_path),
+        file_hash=file_sha256(file_path), update_baseline=update_baseline,
     )
 
 
@@ -392,12 +414,18 @@ def import_paths(
     *,
     config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Пакетный импорт путей: ``added``, ``skipped``, ``errors``, ``records``."""
+    """Пакетный импорт путей: ``added``, ``skipped``, ``errors``, ``records``.
+
+    Baseline пересчитывается один раз на затронутую ВЭУ после пакета
+    (а не на каждую запись).
+    """
     summary: Dict[str, Any] = {
         'added': 0, 'skipped': 0, 'errors': 0, 'records': [], 'sources': [],
+        'baseline_error': None,
     }
+    touched_wtg: List[str] = []
     for path in paths:
-        result = import_archive(store, path, config=config)
+        result = import_archive(store, path, config=config, update_baseline=False)
         summary['sources'].append({'path': str(path), 'result': result})
         if result.get('error'):
             summary['errors'] += 1
@@ -407,6 +435,14 @@ def import_paths(
             summary['skipped'] += 1
         if result.get('record_id') is not None or result.get('error'):
             summary['records'].append(result)
+        wtg = result.get('wtg_id')
+        if wtg and not result.get('error') and wtg not in touched_wtg:
+            touched_wtg.append(str(wtg))
+    for wtg in touched_wtg:
+        try:
+            update_baselines(store, wtg)
+        except Exception as exc:  # noqa: BLE001 - baseline не должен ронять импорт
+            summary['baseline_error'] = str(exc)
     return summary
 
 

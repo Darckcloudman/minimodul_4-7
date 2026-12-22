@@ -32,7 +32,7 @@ python -c "import kubatron; print(kubatron.__version__)"
 python -m pytest -q --no-header -p no:cacheprovider
 ```
 
-Ожидается версия **1.20.0** и 477 зелёных тестов.
+Ожидается версия **1.21.0** и 519 зелёных тестов.
 
 ## Жёсткие правила
 
@@ -44,3 +44,4 @@ python -m pytest -q --no-header -p no:cacheprovider
 - `git commit` / `push` — только по явной просьбе пользователя.
 - Не импортировать код, данные и конфиги из `D:\Coding\pyton_pro` без разрешения.
 - Monitor: интервал и папки — только `config/monitor.json`, пороги A/B/C/D — `config/quality_gates.json`; окно Monitor читает только БД (сканирование сетевой папки и фоновая служба — в Retrospective), UI только телеметрия без рекомендаций по остановке; рейтинг — по общему вибросостоянию ВЭУ (средние замеров по датчикам 01–08 за все записи ВЭУ в БД).
+- Baseline по парку: окно, допуски RPM/мощности, порог z, минимум записей/датчиков и масштаб MAD — только в `config/baseline.json`; при малом n, MAD=0, не-WORKING или без RPM — честный отказ (`z=None` + причина).

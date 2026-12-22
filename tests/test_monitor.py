@@ -641,6 +641,43 @@ class TestRanking:
         assert len(ranks) == 70
         assert ranks[0].wtg_number == 70
 
+    def test_ranking_baseline_fields(self, tmp_path):
+        store = Store.open(tmp_path / 'baseline_rank.sqlite3')
+        start = datetime(2026, 11, 1, 12, 0, 0)
+
+        def values(i):
+            var = 0.1 * ((i % 3) - 1)
+            return {1: 1.0 + var, 2: 1.0 + var}
+
+        for i in range(10):
+            store.upsert_record(
+                wtg_id='WTG1', record_number=str(i),
+                recorded_at=(start + timedelta(days=2 * i)).strftime(
+                    '%Y-%m-%d %H:%M:%S'),
+                rpm=1123.0, power_kw=3400.0, levels=_levels(values(i)))
+            store.upsert_record(
+                wtg_id='WTG2', record_number=str(i),
+                recorded_at=(start + timedelta(days=2 * i)).strftime(
+                    '%Y-%m-%d %H:%M:%S'),
+                rpm=1123.0, power_kw=3400.0, levels=_levels(values(i)))
+        store.upsert_record(
+            wtg_id='WTG1', record_number='99',
+            recorded_at=(start + timedelta(days=20)).strftime(
+                '%Y-%m-%d %H:%M:%S'),
+            rpm=1123.0, power_kw=3400.0,
+            levels=_levels({1: 3.0, 2: 3.0}))
+
+        ranks = {r.wtg_number: r for r in build_ranking(store, turbine_count=2)}
+        assert ranks[1].fleet_outlier is True
+        assert ranks[1].outlier_sensors == [1, 2]
+        assert ranks[1].baseline_z is not None and ranks[1].baseline_z > 3.0
+        assert len(ranks[1].baseline_z_sensors) == 8
+        assert ranks[1].baseline_z_sensors[0] > 3.0
+        assert ranks[2].fleet_outlier is False
+        assert ranks[2].outlier_sensors == []
+        assert ranks[2].baseline_z is not None
+        assert abs(ranks[2].baseline_z) < 3.0
+
     def test_gradient_and_scale_helpers(self):
         assert gradient_color(0.0) == '#1ABC9C'
         assert gradient_color(1.0) == '#AB47BC'
@@ -979,6 +1016,46 @@ class TestMonitorWindow:
         try:
             assert window._ranking[0].wtg_number == 1
             assert window._ranking[0].overall_velocity == pytest.approx(9.0)
+        finally:
+            window.close()
+
+    def test_fleet_outlier_badge(self, tk_root, tmp_path):
+        from monitor_window import MonitorWindow
+
+        store = Store.open(tmp_path / 'fleet.sqlite3')
+        start = datetime(2026, 11, 1, 12, 0, 0)
+
+        def values(i):
+            var = 0.1 * ((i % 3) - 1)
+            return {1: 1.0 + var, 2: 1.0 + var}
+
+        for i in range(10):
+            store.upsert_record(
+                wtg_id='WTG1', record_number=str(i),
+                recorded_at=(start + timedelta(days=2 * i)).strftime(
+                    '%Y-%m-%d %H:%M:%S'),
+                rpm=1123.0, power_kw=3400.0, levels=_levels(values(i)))
+        store.upsert_record(
+            wtg_id='WTG1', record_number='99',
+            recorded_at=(start + timedelta(days=20)).strftime(
+                '%Y-%m-%d %H:%M:%S'),
+            rpm=1123.0, power_kw=3400.0,
+            levels=_levels({1: 3.0, 2: 3.0}))
+        window = MonitorWindow(tk_root, db_path=str(store.path))
+        try:
+            tk_root.update_idletasks()
+            # свежая запись + выброс парка → бейдж ⚠Z
+            assert '⚠Z' in _canvas_texts(window)
+            with store.connection() as conn:
+                conn.execute(
+                    "UPDATE records SET created_at = '2026-01-01 00:00:00'")
+                conn.commit()
+            window.refresh_ranking()
+            assert 'FLEET' in _canvas_texts(window)
+            window._select_wtg(1)
+            title = window.detail_title.cget('text')
+            assert 'выброс парка' in title
+            assert 'Д01' in title and 'Д02' in title
         finally:
             window.close()
 

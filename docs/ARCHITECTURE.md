@@ -21,9 +21,9 @@ minimodul_4-7/
 │   ├── parsers/                     # M0: ArchiveReader, ChannelData, HeaderParser
 │   ├── quality/                     # M1, M4: проверки, гейты, зоны, режим работы
 │   ├── analysis/                    # M2–M5: FrequencyModel, resolvability, спектр, огибающая/кепстр/ШИМ
-│   ├── store/                       # M6: SQLite-хранилище (store.py, scales.py, ingest.py)
+│   ├── store/                       # M6: SQLite-хранилище (store.py, scales.py, ingest.py, baseline.py)
 │   └── monitor/                     # Monitor: config.py, scanner.py, ranking.py, service.py
-├── config/                          # kubatron_frequencies.json, quality_gates.json, monitor.json
+├── config/                          # kubatron_frequencies.json, quality_gates.json, baseline.json, monitor.json
 ├── analysis/                        # Диагностика (v1.11.0), только numpy
 │   ├── __init__.py                  # Реэкспорт публичных функций
 │   ├── methods.py                   # Огибающая, кепстр, полосовые СКЗ, статистика
@@ -36,7 +36,7 @@ minimodul_4-7/
 ├── utils/
 │   ├── __init__.py
 │   └── conversions.py              # Преобразование единиц
-├── tests/                           # pytest: 477 тестов, backend Agg
+├── tests/                           # pytest: 519 тестов, backend Agg
 │   ├── conftest.py                  # Фикстуры: синтетические .rd2/ZIP, viewer
 │   ├── test_parser.py
 │   ├── test_analyzer.py
@@ -49,6 +49,7 @@ minimodul_4-7/
 │   ├── test_operating_mode.py       # M4: режимы записи
 │   ├── test_m5_methods.py           # M5: огибающая, кепстр, ШИМ
 │   ├── test_store.py                # M6: SQLite-хранилище, шкала зон, импорт архивов
+│   ├── test_baseline.py             # M6: baseline по парку (конфиг, robust_stats/z, миграция v1→v2, update/evaluate/fleet_outliers, импорт)
 │   ├── test_retrospective.py        # M6: окно Retrospective (чекбоксы, подсветка, гистограмма зон, панель сканирования)
 │   ├── test_monitor.py              # Monitor: сканер, рейтинг 57 ВЭУ по общему состоянию, служба, окно, настройка пути
 │   ├── test_version_consistency.py  # версия и статус совпадают во всех документах
@@ -58,7 +59,7 @@ minimodul_4-7/
 │   ├── ALGORITHMS.md                # Алгоритмы (FFT, RMS, пики, огибающая, прогноз)
 │   ├── DIAGNOSTICS.md               # Каталог сигнатур, карта датчиков SG3.X, пороги
 │   ├── STATUS.md                    # Единый источник статуса (M0–M10)
-│   ├── KUBATRON_CORE.md             # M0–M5 и план M6–M10
+│   ├── KUBATRON_CORE.md             # M0–M6 и план M7–M10
 │   ├── KUBATRON_IMPLEMENTATION_PLAN.md # Детальный план + проект SQLite (M6)
 │   ├── KUBATRON_PARSER.md           # M0: формат записи и объекты
 │   ├── KUBATRON_QUALITY.md          # M1/M4: гейты и режимы
@@ -149,14 +150,16 @@ RetrospectiveWindow (панель «Путь к архивным записям�
       → RetrospectiveWindow: root.after(150, _drain_scan_events) → refresh()
   → MonitorWindow (только БД): build_ranking(store) → canvas-дашборд 57 строк
       (шкалы общего вибросостояния, пороги 2.3/4.5/7.8, Δ/тренд, «Записей»,
-        бейджи NEW / ⚠ NEW), нижняя панель 8 датчиков (среднее мм/с, зона, %)
+        бейджи NEW / ⚠ NEW / FLEET / ⚠Z, baseline_z), нижняя панель 8 датчиков
+        (среднее мм/с, зона, %)
 ```
 
 | Компонент | Назначение |
 |-----------|------------|
 | `config/monitor.json` | интервал 30 минут, 4 подкаталога, WARNING-папки, расширения, 57 ВЭУ, шкала 0…10 мм/с, `delta_epsilon` |
 | `kubatron/monitor/scanner.py` | `collect_candidates`, `extract_metadata`, `scan_and_import`, `ScanResult` |
-| `kubatron/monitor/ranking.py` | `build_ranking` (средние по всем записям ВЭУ, `overall_velocity`, `shares` %, тренд по половинам, `is_new`/`is_warning`), `TurbineRank`, `gradient_color`, `format_trend` |
+| `kubatron/monitor/ranking.py` | `build_ranking` (средние по всем записям ВЭУ, `overall_velocity`, `shares` %, тренд по половинам, `is_new`/`is_warning`, baseline `baseline_z`/`fleet_outlier`/`outlier_sensors`), `TurbineRank`, `gradient_color`, `format_trend` |
+| `kubatron/store/baseline.py` | baseline по парку: `robust_stats`, `z_score`, `filter_reference_records`, `compute_baseline`, `update_baselines`, `evaluate_record`, `fleet_outliers`, `load_baseline_config` (`config/baseline.json`) |
 | `kubatron/monitor/service.py` | `MonitorService`, `load_monitor_path`/`save_monitor_path` (`monitor_path` в `~/.kubatron_settings.json`); используется Retrospective |
 | `monitor_window.py` | `MonitorWindow` (только БД, автообновление раз в 2 с), `open_monitor_window`, `close_monitor_window` |
 | `retrospective_window.py` | панель сканирования: «Путь к архивным записям», «Проверить сейчас», статус, окно журнала, `MonitorService`, `close()` |
@@ -393,8 +396,16 @@ zlabel_pad = 15
 - Замер на `D:\RAW_DATA` (6 CPU): плоский ZIP 7.7 МБ — 1.40 → 0.84 с
   (1.7×), RWD 38.7 МБ (5 записей) — 12.15 → 3.81 с (3.2×),
   `extract_levels` — 53 → 21 мс (2.6×), `scan_and_import` RWD — 4.33 с.
+- **Миграция БД v1→v2 и baseline (v1.21.0)** — `Store._migrate_columns`:
+  `ALTER TABLE records ADD COLUMN operating_mode` + бэкфилл через M4
+  (конфиг качества читается один раз); на копии реальной БД (17725 записей,
+  141800 уровней, 56 ВЭУ) — миграция 0.48 с, `update_baselines(store)` —
+  2.36 с (111 строк baseline у 14 ВЭУ с достаточным окном),
+  `update_baselines(store, wtg_id)` — ~62 мс (вызывается при импорте),
+  `build_ranking` — ~2.1 с (только по `change_token`, не каждые 2 с),
+  `PRAGMA integrity_check` — ok.
 
 ---
 
-**Версия документа:** 1.5  
-**Дата:** 2026-12-16
+**Версия документа:** 1.6  
+**Дата:** 2026-12-22

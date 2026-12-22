@@ -108,7 +108,7 @@ Retrospective разбирает их в главном потоке
 Скроллируемый список-дашборд всех 57 ВЭУ (`WTG01`…`WTG57`). Строка:
 
 ```
-[Номер ВЭУ] | [бейдж NEW / ⚠ NEW] | [Среднее, мм/с · датчик] |
+[Номер ВЭУ] | [бейдж NEW / ⚠ NEW / FLEET / ⚠Z] | [Среднее, мм/с · датчик] |
 [Записей] | [Тренд ↑/↓/= и Δ] | [градиентная шкала общего состояния]
 ```
 
@@ -145,13 +145,24 @@ Retrospective разбирает их в главном потоке
   последние 24 часа (`created_at`), подсвечиваются фоном и бейджем `NEW`;
   записи из папок WARNING (по `source_path`) — бейджем `⚠ NEW` (или `⚠`,
   если запись не новая, но последняя из WARNING-папки).
+- **Выброс парка по baseline (M6, v1.21.0):** последняя запись ВЭУ
+  оценивается относительно её же нормы (`config/baseline.json`,
+  `kubatron/store/baseline.py`: окно 8 недель, только `WORKING`, RPM ±1 %,
+  мощность ±10 %, leave-one-out, медиана/MAD по датчикам 01–08). Если
+  `|z| ≥ 3.0` по ≥ 2 датчикам — `TurbineRank.fleet_outlier = True`,
+  `outlier_sensors` — список датчиков, `baseline_z` — максимальный `|z|`;
+  в строке — красный бейдж `FLEET` (`#C62828`), для свежей записи-выброса —
+  `⚠Z` (приоритет выше `NEW`/`⚠`). В заголовке нижней панели добавляется
+  `• выброс парка: |z|=… (Д01, Д02)`. Если записей в окне < 8, MAD=0,
+  запись не `WORKING` или нет RPM — `fleet_outlier = False` и `baseline_z`
+  может быть `None` (честный отказ).
 
 ### Нижняя панель по выбранной ВЭУ
 
 Клик по строке ВЭУ открывает/обновляет компактную нижнюю панель:
 
 - заголовок: `WTG28 • записей в БД: 2 • 30.06.2026 – 01.07.2026 • общее
-  среднее: 2.82 мм/с`;
+  среднее: 2.82 мм/с` (для выброса парка — `• выброс парка: |z|=… (Д01, Д02)`);
 - поясняющая строка: «Среднее значение замеров в точке (мм/с) и зона ISO по
   среднему · % — доля датчика в общем вибрационном состоянии ВЭУ (по всем
   замерам ВЭУ в БД)»;
@@ -186,7 +197,9 @@ Retrospective разбирает их в главном потоке
 | `config/monitor.json` | интервал, 4 папки, WARNING-папки, расширения, 57 ВЭУ, шкала, `delta_epsilon` |
 | `kubatron/monitor/config.py` | `load_monitor_config`, `poll_interval_seconds`, `find_monitor_config_path`, `MonitorConfigError` |
 | `kubatron/monitor/scanner.py` | `extract_metadata`, `collect_candidates`, `existing_record_keys`, `scan_and_import`, `format_scan_summary`, `ScanResult`, `ArchiveCandidate` |
-| `kubatron/monitor/ranking.py` | `build_ranking`, `TurbineRank`, `gradient_color`, `scale_fraction`, `format_trend`, `format_velocity`, `ZONE_ORDER`, `ZoneStatistics`, `build_zone_statistics` |
+| `kubatron/monitor/ranking.py` | `build_ranking`, `TurbineRank` (в т.ч. `baseline_z`, `baseline_z_sensors`, `fleet_outlier`, `outlier_sensors`), `gradient_color`, `scale_fraction`, `format_trend`, `format_velocity`, `ZONE_ORDER`, `ZoneStatistics`, `build_zone_statistics` |
+| `kubatron/store/baseline.py` | `load_baseline_config`, `robust_stats`, `z_score`, `filter_reference_records`, `compute_baseline`, `update_baselines`, `evaluate_record`, `fleet_outliers` |
+| `config/baseline.json` | окно 8 недель, RPM ±1 %, мощность ±10 %, `min_records=8`, `z_threshold=3.0`, `min_metrics=2`, `mad_scale=1.4826`, p05/p95 |
 | `kubatron/monitor/service.py` | `MonitorService`, `load_monitor_path`, `save_monitor_path` (используется Retrospective) |
 | `kubatron/store/store.py` | `Store.change_token()` → `(data_version, max_record_id)` (автообновление окон), `Store.close()`, `stats()` без `PRAGMA quick_check` |
 | `monitor_window.py` | `MonitorWindow` (только БД): колонки слева, шкала справа, сортировка по заголовкам, панель зон A/B/C/D, `open_monitor_window`, `close_monitor_window` |
@@ -209,7 +222,7 @@ print(result.added_count, result.errors)
 for rank in build_ranking(store)[:10]:
     print(rank.wtg_label, rank.overall_velocity, rank.record_count,
           rank.worst_sensor, rank.shares[0], rank.delta, rank.trend,
-          rank.is_new, rank.is_warning)
+          rank.is_new, rank.is_warning, rank.fleet_outlier, rank.baseline_z)
 ```
 
 ---
@@ -237,12 +250,14 @@ for rank in build_ranking(store)[:10]:
   `kubatron.store.zone_thresholds()`.
 - Другой путь к конфигу можно задать переменной окружения
   `KUBATRON_MONITOR_CONFIG` или явным аргументом `load_monitor_config(path)`.
+- Параметры baseline по парку — в `config/baseline.json` (см.
+  `kubatron/store/baseline.py`, env `KUBATRON_BASELINE_CONFIG`).
 
 ---
 
 ## 6. Тесты
 
-`tests/test_monitor.py` (60 тестов):
+`tests/test_monitor.py` (62 теста):
 
 - `TestMonitorConfig` — значения по умолчанию, интервал 1800 с, ошибки
   неполного конфига, сброс кэша;
@@ -253,11 +268,13 @@ for rank in build_ranking(store)[:10]:
 - `TestRanking` — сортировка 57 ВЭУ по общему вибросостоянию, средние по
   всем записям, доли датчиков %, худший датчик и зоны, тренд по половинам,
   `flat` в пределах `delta_epsilon`, `fresh`/`warning` (явные ID и из БД),
-  градиент и шкала;
+  градиент и шкала, поля baseline (`baseline_z`, `baseline_z_sensors`,
+  `fleet_outlier`, `outlier_sensors`);
 - `TestMonitorSettings` / `TestMonitorService` — сохранение `monitor_path`,
   фоновый скан, события, `next_check_at`, «Проверить сейчас»;
 - `TestMonitorWindow` / `TestMonitorSingleton` — строки и пороги, колонки
-  «Записей»/«Тренд», бейджи `NEW`/`⚠ NEW`, выбор ВЭУ и детали по 8 датчикам
+  «Записей»/«Тренд», бейджи `NEW`/`⚠ NEW`/`⚠Z`/`FLEET` и строка «выброс
+  парка» в детали, выбор ВЭУ и детали по 8 датчикам
   (среднее мм/с, зона, доля %), пояснение, отсутствие сканера в окне,
   автообновление при изменении БД (по `change_token`), переход в
   Retrospective с `wtg_id`, singleton окна; статистика зон

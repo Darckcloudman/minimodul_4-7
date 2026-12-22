@@ -130,6 +130,12 @@ class TurbineRank:
     is_warning: bool = False
     rpm: Optional[float] = None
     power_kw: Optional[float] = None
+    # Baseline по парку (M6): z последней записи относительно нормы ВЭУ
+    baseline_z: Optional[float] = None
+    baseline_z_sensors: List[Optional[float]] = field(
+        default_factory=lambda: [None] * 8)
+    fleet_outlier: bool = False
+    outlier_sensors: List[int] = field(default_factory=list)
 
     @property
     def has_record(self) -> bool:
@@ -276,11 +282,19 @@ def build_ranking(
     now_utc = (now.replace(tzinfo=None) if now is not None
                else datetime.now(timezone.utc).replace(tzinfo=None))
 
+    baseline_cfg = None
+    try:
+        from ..store.baseline import evaluate_record_rows, load_baseline_config
+
+        baseline_cfg = load_baseline_config()
+    except Exception:  # noqa: BLE001 - без конфига baseline просто не считаем
+        evaluate_record_rows = None  # type: ignore[assignment]
+
     with store.connection() as conn:
         store.ensure_schema(conn)
         rows = conn.execute(
             'SELECT id, wtg_id, record_number, recorded_at, rpm, power_kw, '
-            'source_path, created_at FROM records'
+            'source_path, created_at, operating_mode FROM records'
         ).fetchall()
 
         by_wtg: Dict[int, List[Dict[str, Any]]] = {}
@@ -296,6 +310,7 @@ def build_ranking(
                 'rpm': (float(row['rpm']) if row['rpm'] is not None else None),
                 'power_kw': (float(row['power_kw'])
                              if row['power_kw'] is not None else None),
+                'operating_mode': str(row['operating_mode'] or 'UNKNOWN'),
                 'source_path': row['source_path'],
                 'created_at': row['created_at'],
             })
@@ -374,6 +389,20 @@ def build_ranking(
                 rank.is_warning = last['id'] in warning
             else:
                 rank.is_warning = _is_warning_path(last['source_path'])
+
+            # Baseline по парку (M6): z последней записи относительно
+            # нормы ВЭУ (окно 8 недель, только WORKING, RPM/мощность ±).
+            if baseline_cfg is not None and evaluate_record_rows is not None:
+                try:
+                    evaluation = evaluate_record_rows(
+                        items, levels_by_record, last, baseline_cfg)
+                    rank.baseline_z = evaluation.max_abs_z
+                    rank.baseline_z_sensors = [
+                        item.z for item in evaluation.sensors]
+                    rank.fleet_outlier = evaluation.fleet_outlier
+                    rank.outlier_sensors = list(evaluation.outlier_sensors)
+                except Exception:  # noqa: BLE001 - baseline не должен ронять рейтинг
+                    pass
         ranks.append(rank)
 
     ranks.sort(key=lambda item: (

@@ -1,6 +1,6 @@
 # KUBATRON — план реализации M0–M10
 
-> **Проект:** KUBATRON v1.20.0, репозиторий `D:\Coding\minimodul_4-7`.
+> **Проект:** KUBATRON v1.21.0, репозиторий `D:\Coding\minimodul_4-7`.
 > **Канон статусов:** `docs/STATUS.md`. Этот документ — **детализация**:
 > цель этапа, критерии приёмки, что осталось. При расхождении прав
 > `docs/STATUS.md`.
@@ -33,13 +33,13 @@
 | M3 — статистики и спектры | ✅ | `analysis_stat_spectrum.py` (`compute_spectrum`, `velocity_rms`, `accel_spectrum_to_velocity`, `to_g`) | 21 |
 | M4 — режим работы | ✅ | `operating_mode.py` + гейт | 19 |
 | M5 — огибающая, кепстр, ШИМ | ✅ | `envelope.py`, `cepstrum.py`, `pwm.py` + UI | 16 + UI |
-| M6 — хранилище и baseline | 🟡 | `kubatron/store/` (SQLite) + `retrospective_window.py` (в т.ч. сканирование сетевой папки) + `progress_window.py` + `monitor_window.py` (только БД) + `kubatron/monitor/` (KUBATRON – Monitor); baseline — план | 42 + 53 + 60 |
+| M6 — хранилище и baseline | ✅ | `kubatron/store/` (SQLite схема v2 + `baseline.py`), `config/baseline.json`, `retrospective_window.py` (в т.ч. сканирование сетевой папки), `progress_window.py`, `monitor_window.py` (только БД) + `kubatron/monitor/` (KUBATRON – Monitor, бейдж `FLEET`/`⚠Z`) | 42 + 40 + 53 + 62 |
 | M7 — сигнатуры и дифдиагностика | 🟡 | старый `analysis/diagnosis.py` | 21 |
 | M8 — отчёт и CLI | 🟡 | отчёт в UI | — |
 | M9 — UI на ядре `kubatron.*` | ✅ | `main.py`: M0 `ArchiveReader` + адаптер первым (старый парсер — fallback), `QualityReport`/режим M4 в UI; расчёты на M3 (`compute_spectrum`, `velocity_rms`, `zone_for_velocity`), пороги и полоса из конфига, `VibrationAnalyzer` — фасад; M2/M5, окно прогресса, окно Monitor | 72 + 22 + 14 |
 | M10 — карта SG3.X в UI | 🟡 | `analysis/sensor_map.py` | UI |
 
-Итого: 7 готово, 4 частично, 0 не начато. Число тестов — 477.
+Итого: 8 готово, 3 частично, 0 не начато. Число тестов — 519.
 
 ---
 
@@ -145,8 +145,17 @@
 
 ---
 
-## 8. M6 — хранилище и baseline (🟡 SQLite, Retrospective и KUBATRON – Monitor реализованы в v1.13.0–v1.18.0; baseline — следующий шаг)
+## 8. M6 — хранилище и baseline (✅, закрыт в v1.21.0)
 
+> **Baseline по парку (v1.21.0):** `config/baseline.json` + `kubatron/store/baseline.py`
+> (метрика v1 — `sensor_levels.velocity_mm_s`, датчики 01–08, канал `ANY`;
+> медиана/MAD/p05/p95, окно 8 недель, только `WORKING`, RPM ±1 %, мощность
+> ±10 %, leave-one-out, выброс парка `|z| ≥ 3.0` по ≥ 2 датчикам, честные
+> отказы), схема БД v2 (`records.operating_mode`, таблица `baselines`),
+> обновление при импорте (`baseline_error`), в Monitor — `baseline_z`,
+> `fleet_outlier`, `outlier_sensors`, бейдж `FLEET`/`⚠Z`; тесты —
+> `tests/test_baseline.py` (40), `tests/test_monitor.py` (+2).
+>
 > **KUBATRON – Monitor (v1.16.0–v1.18.0):** фоновый опрос папки архива
 > сервера диагностики каждые 30 минут (`config/monitor.json`), сверка с
 > SQLite по `(WTG, № записи, дата)` и `source_path`, импорт новых ZIP/`.rd2`
@@ -158,7 +167,7 @@
 > (среднее мм/с, зона ISO, доля %) и переход в Retrospective. Пакет
 > `kubatron/monitor/` (`config.py`, `scanner.py`, `ranking.py`, `service.py`),
 > окно `monitor_window.py`, описание — `docs/KUBATRON_MONITOR.md`,
-> тесты — `tests/test_monitor.py` (60) и `tests/test_retrospective.py` (53).
+> тесты — `tests/test_monitor.py` (62) и `tests/test_retrospective.py` (53).
 > В v1.18.0: колонки рейтинга перенесены влево, шкала общего вибросостояния
 > растянута вправо; панель статистики зон A/B/C/D по датчикам 01–08 в нижнем
 > правом углу (`build_zone_statistics`); сортировка по клику на заголовки
@@ -310,6 +319,17 @@ CREATE INDEX idx_features_key ON features(key, status);
 полные кривые — отдельная таблица `spectra(channel_id, kind, dtype,
 n_points, blob)` с `float16`, но это +0.9…1.8 ГБ/год (см. 8.5).
 
+> **Фактическая схема в коде — v2 (4 таблицы, `kubatron/store/store.py`,
+> `SCHEMA_VERSION = 2`):** `turbines`, `records` (+ `operating_mode TEXT`,
+> бэкфилл при миграции v1→v2 через M4), `sensor_levels` (виброскорость
+> 10–1000 Гц и зона по датчикам 01–08) и `baselines` (PK `wtg_id, sensor_id,
+> channel, metric, window_weeks`; `median, mad, p05, p95, n_records,
+> updated_at`; индекс `idx_baselines_wtg`). Таблицы `channels`, `band_stats`,
+> `peaks`, `features`, `files` и метод `trend()` из проекта выше в v1 не
+> реализованы — они остаются ориентиром для развития (M7/M8). Миграция
+> идемпотентна: `PRAGMA table_info(records)` + `ALTER TABLE` + `PRAGMA
+> user_version = 2`.
+
 ### 8.4 Дедупликация
 
 1. `records.UNIQUE (turbine_id, measure_id)` — повторная запись того же
@@ -340,12 +360,34 @@ n_points, blob)` с `float16`, но это +0.9…1.8 ГБ/год (см. 8.5).
 
 ### 8.6 Baseline
 
-- окно 8 недель, только `WORKING`, `RPM ±1 %`, `Power ±10 %`;
-- метрики: band-RMS по полосам, амплитуды `features`, HF/ref;
-- статистики: медиана, MAD, p05/p95, число записей;
-- обновление: при импорте новой записи, `INSERT … ON CONFLICT`;
-- z-score: `(x − median) / (1.4826·MAD)`;
-- `FLEET_OUTLIER` — `|z| ≥ 3` по ≥ 2 метрикам.
+**Реализовано (v1.21.0):** `config/baseline.json` (версия 1) + `kubatron/store/baseline.py`.
+
+- окно 8 недель (56 суток) до опорной записи включительно, только `WORKING`,
+  та же ВЭУ, `RPM ±1 %`, `Power ±10 %` (если у опорной записи есть мощность;
+  иначе фильтр по мощности пропускается), leave-one-out — сама оцениваемая
+  запись исключается; опорная точка кэша — последняя `WORKING` запись ВЭУ;
+- метрика v1: `sensor_levels.velocity_mm_s` (10–1000 Гц, мм/с) по датчикам
+  01–08 (`channel='ANY'`, `metric='velocity_mm_s'`);
+- статистики: медиана, MAD (`median(|x − median|)`), p05/p95 (`np.percentile`,
+  linear), число записей n; нечисловые/NaN/inf отбрасываются;
+- `z_score = (x − медиана) / (1.4826·MAD)`; при `n < min_records (8)` или
+  медиане None → `None`; `MAD == 0` → `0.0` только если `x == медиана`,
+  иначе `None` (честный отказ); не-WORKING/без RPM → `None` + причина;
+- `FLEET_OUTLIER` — `|z| ≥ z_threshold (3.0)` по ≥ `min_metrics (2)` датчикам;
+  `outlier_sensors` — список датчиков;
+- обновление: при импорте новой записи (`update_baselines`, ошибка не роняет
+  импорт — `baseline_error`), в `import_paths` — один пересчёт на затронутую
+  ВЭУ после пакета; кэш `baselines`: `INSERT … ON CONFLICT DO UPDATE`
+  (идемпотентно), при n < 8 строка датчика удаляется;
+- API: `load_baseline_config`, `robust_stats`, `z_score`,
+  `filter_reference_records`, `compute_baseline`, `update_baselines`,
+  `evaluate_record`, `fleet_outliers(latest_only=True/False)`;
+- Monitor: `TurbineRank.baseline_z/baseline_z_sensors/fleet_outlier/
+  outlier_sensors`, бейдж `FLEET` (свежая запись-выброс — `⚠Z`), строка
+  «выброс парка: |z|=… (Д..)».
+
+**План v2 (по мере накопления данных):** band-RMS по полосам, амплитуды
+`features`, HF/ref, другие каналы и метрики — те же `robust_stats`/`z_score`.
 
 ### 8.7 Импорт и API
 
@@ -372,6 +414,15 @@ rows = store.trend(turbine='WTG37', sensor=4, channel='FILTER_W',
 4. Импорт 24 файлов `test_data/m2_record` < 2 с на ноутбуке.
 5. БД открывается в DB Browser for SQLite без ошибок.
 6. `PRAGMA integrity_check` → `ok`.
+
+**Статус v1.21.0:** п.1, 3, 5, 6 — выполнены (тесты `test_store.py`,
+`test_baseline.py`; на копии реальной БД: 17725 записей, 141800 уровней,
+56 ВЭУ, миграция v1→v2 — 0.48 с, `update_baselines` — 2.36 с, 111 строк
+baseline у 14 ВЭУ с достаточным окном, `integrity_check` — ok, данные не
+потеряны). П.2 (`trend()`) — проект: в коде — `records_for_wtg`,
+`evaluate_record`, `fleet_outliers`. П.4 — по замерам v1.17.0 разбор
+ускорен (ZIP 1.7×, RWD 3.2×, FFT 2.6×); отдельного замера `m2_record`
+в этом этапе не делали.
 
 ### 8.9 Риски
 
@@ -465,12 +516,10 @@ HSS); линии GMF1/GMF2 только как кандидаты с помет�
 
 ## 13. Порядок работ
 
-1. **M6 (остаток)** — baseline по парку (окно 8 недель, только `WORKING`,
-   `RPM ±1 %`, `Power ±10 %`, z-score) и кэш спектров/статистик; SQLite,
-   Retrospective и Monitor уже реализованы.
-2. **M8** — CLI (`python -m kubatron`) и пакетный отчёт (Markdown/PDF).
-3. **M7** — перенос сигнатур на M2–M3, дифдиагностика «преднатяг TRB vs EDM».
-4. **M10 (остаток)** — RPM по записи, геометрия 7/8.
+1. **M8** — CLI (`python -m kubatron`) и пакетный отчёт (Markdown/PDF).
+2. **M7** — перенос сигнатур на M2–M3, дифдиагностика «преднатяг TRB vs EDM».
+3. **M10 (остаток)** — RPM по записи, геометрия 7/8.
+4. **Кэш спектров/статистик** — необязательное ускорение M6.
 5. **Мелкое** — унифицировать `ingest.py: _velocity_from_signal` на M3
    `compute_spectrum` (сейчас дублирует rfft).
 
@@ -480,6 +529,7 @@ HSS); линии GMF1/GMF2 только как кандидаты с помет�
 
 | Версия | Дата | Главное |
 | --- | --- | --- |
+| **1.21.0** | 2026-12-22 | M6 закрыт: baseline по парку (`config/baseline.json`, `kubatron/store/baseline.py` — медиана/MAD/p05/p95 по датчикам 01–08, окно 8 недель, только `WORKING`, RPM ±1 %, мощность ±10 %, leave-one-out, `|z| ≥ 3.0` по ≥ 2 датчикам, честные отказы); схема БД v2 (`records.operating_mode`, кэш `baselines`); baseline при импорте (`baseline_error`, один пересчёт на ВЭУ); Monitor — `baseline_z`/`fleet_outlier`/`outlier_sensors`, бейдж `FLEET`/`⚠Z`; миграция реальной БД — 0.48 с, `integrity_check` ok; 519 тестов |
 | **1.20.0** | 2026-12-22 | M9 закрыт: `VibrationAnalyzer` — фасад над M3 (`compute_spectrum`, `velocity_rms`, `accel_spectrum_to_velocity`, `to_g`), `main.py` считает через M3 напрямую; пороги зон и полоса 10–1000 Гц — из `config/*.json`; границы зон включительно (`2.3 → A`, `4.5 → B`, `7.8 → C`), в индикаторе D — строгое `>`; исправлено завышение виброскорости в `analyze_channel` в 9.8 раза (вход SMP12C в м/с²); Nyquist-бин не удваивается; строка «Качество: …» перенесена вниз правой панели и разбита на две строки, маркер `⚠` — между меткой и зонами; 477 тестов |
 | **1.19.0** | 2026-12-20 | M9: единый парсер — M0 `ArchiveReader` + адаптер первым, старый `MultiSensorRD2Parser` — fallback (`KUBATRON_LEGACY_PARSER=1` разворачивает порядок); RWD читается одним проходом; метаданные из шапки записи, имя файла — fallback; `QualityReport` (M1) и режим M4 считаются в фоновом воркере; маркер `⚠` в списке архивов для WARNING/BLOCK и строка «Качество: …» для выбранной записи; 456 тестов |
 | **1.18.0** | 2026-12-20 | Monitor: колонки рейтинга перенесены влево, шкала общего вибросостояния растянута вправо; панель статистики зон A/B/C/D по датчикам 01–08 в нижнем правом углу (накопительные полосы с процентами, ось 0–100 %); сортировка по клику на заголовки столбцов (первый клик — по возрастанию, повторный — по убыванию, пустые в конце). Оптимизация БД и разбора: WAL и DDL схемы один раз, пакетные коммиты раз в 20 записей с `SAVEPOINT`, пропуск FFT для полного дубля, пропуск `sha256` для известного ключа, `stats()` без `PRAGMA quick_check`; `Store.change_token()` (`PRAGMA data_version` + `MAX(id)`) и автообновление окон Monitor/Retrospective по токену; 437 тестов |

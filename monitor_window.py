@@ -468,11 +468,20 @@ class MonitorWindow:
         canvas.create_text(WTG_X, mid, text=rank.wtg_label, anchor='w',
                            fill=FG, font=('Segoe UI', 10, 'bold'))
 
-        # Бейдж свежей записи / WARNING
-        if rank.is_new or rank.is_warning:
-            badge_text = '⚠ NEW' if (rank.is_new and rank.is_warning) else (
-                'NEW' if rank.is_new else '⚠')
-            badge_bg = '#EF6C00' if rank.is_warning else '#00897B'
+        # Бейдж: выброс парка (FLEET) / свежая запись / WARNING
+        if rank.is_new or rank.is_warning or rank.fleet_outlier:
+            if rank.fleet_outlier:
+                badge_text = '⚠Z' if (rank.is_new or rank.is_warning) else 'FLEET'
+                badge_bg = '#C62828'
+            elif rank.is_new and rank.is_warning:
+                badge_text = '⚠ NEW'
+                badge_bg = '#EF6C00'
+            elif rank.is_new:
+                badge_text = 'NEW'
+                badge_bg = '#00897B'
+            else:
+                badge_text = '⚠'
+                badge_bg = '#EF6C00'
             canvas.create_rectangle(
                 BADGE_X, mid - 9, BADGE_X + BADGE_WIDTH, mid + 9,
                 fill=badge_bg, outline='')
@@ -606,10 +615,15 @@ class MonitorWindow:
                 else:
                     period = (f' • {first.strftime("%d.%m.%Y")} – '
                               f'{last.strftime("%d.%m.%Y")}')
-            self.detail_title.config(
-                text=(f'{rank.wtg_label} • записей в БД: {rank.record_count}'
-                      f'{period} • общее среднее: '
-                      f'{format_velocity(rank.overall_velocity)} мм/с'))
+            title = (f'{rank.wtg_label} • записей в БД: {rank.record_count}'
+                     f'{period} • общее среднее: '
+                     f'{format_velocity(rank.overall_velocity)} мм/с')
+            if rank.fleet_outlier:
+                z_text = (f'{rank.baseline_z:.1f}'
+                          if rank.baseline_z is not None else '—')
+                sensors = ', '.join(f'Д{sid:02d}' for sid in rank.outlier_sensors)
+                title += f' • выброс парка: |z|={z_text} ({sensors})'
+            self.detail_title.config(text=title)
             self.retro_btn.config(
                 state=tk.NORMAL if rank.wtg_id else tk.DISABLED)
         for sid in range(1, 9):

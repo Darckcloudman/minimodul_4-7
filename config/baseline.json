@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "source": "docs/KUBATRON_IMPLEMENTATION_PLAN.md §8.6; docs/KUBATRON_CORE.md (M6)",
+  "window_weeks": 8,
+  "rpm_tolerance_pct": 1.0,
+  "power_tolerance_pct": 10.0,
+  "min_records": 8,
+  "z_threshold": 3.0,
+  "min_metrics": 2,
+  "mad_scale": 1.4826,
+  "p_low": 5.0,
+  "p_high": 95.0,
+  "metric": "velocity_mm_s",
+  "channel": "ANY",
+  "operating_mode": "WORKING"
+}

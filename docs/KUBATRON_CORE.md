@@ -4,8 +4,9 @@
 и где лежат числа. Пакет не зависит от интерфейса и использует только
 `numpy`.
 
-> **Статус на v1.20.0:** этапы **M0–M5 и M9 готовы** (код + тесты),
-> **M6, M7, M8, M10 — частично** (M6: SQLite, Retrospective и Monitor;
+> **Статус на v1.21.0:** этапы **M0–M6 и M9 готовы** (код + тесты),
+> **M7, M8, M10 — частично** (M6 закрыт: SQLite схема v2, Retrospective,
+> Monitor, baseline по парку — медиана/MAD, окно 8 недель, только `WORKING`;
 > M9 закрыт: UI читает архивы через M0, качество M1, считает спектр,
 > виброскорость и зоны через M3). Каноническая таблица статусов
 > и приоритет следующего этапа — **`docs/STATUS.md`**. При расхождении
@@ -318,7 +319,7 @@ cd D:\Coding\minimodul_4-7
 python -m pytest -q --no-header -p no:cacheprovider
 ```
 
-Полный набор проекта — 477 тестов. Реальная запись для проверки M2:
+Полный набор проекта — 519 тестов. Реальная запись для проверки M2:
 `test_data/m2_record/` (24 файла `.rd2`).
 
 ---
@@ -358,6 +359,7 @@ for peak in peaks:
 | M3 | готово | статистики, спектр с окном Ханна и ENBW, пики без `scipy`, виброскорость 10–1000 Гц, полосные статистики |
 | M4 | готово | `kubatron/quality/operating_mode.py`: `TEST/WORKING/STANDSTILL/UNKNOWN`, гейт `MODE_UNKNOWN` блокирует тренды/парк/baseline, поле `operating_mode` в отчёте |
 | M5 | готово | `kubatron/analysis/envelope.py`, `cepstrum.py`, `pwm.py`: демодуляция, кепстр и ШИМ на `FrequencyModel`; подшипник `SG3X_HSS` в конфиге |
+| M6 | готово | `kubatron/store/` (SQLite схема v2: `records.operating_mode`, `sensor_levels`, кэш `baselines`; `scales.py`, `ingest.py`, `baseline.py`), `config/baseline.json`: медиана/MAD/p05/p95, окно 8 недель, только `WORKING`, RPM ±1 %, мощность ±10 %, leave-one-out, `z = (x − медиана)/(1.4826·MAD)`, выброс парка — `|z| ≥ 3.0` по ≥ 2 датчикам, честные отказы; Retrospective, Monitor (бейдж `FLEET`/`⚠Z`), сканирование сетевой папки (v1.21.0) |
 | M9 | готово | `main.py`: чтение архивов через M0 `ArchiveReader` + адаптер первым (старый `MultiSensorRD2Parser` — fallback, `KUBATRON_LEGACY_PARSER=1`), `QualityReport` (M1) и режим (M4) в фоновом воркере, маркер `⚠` и строка «Качество: …» в UI; расчёты на M3 (`compute_spectrum`, `velocity_rms`, `zone_for_velocity`), пороги и полоса из конфига; `VibrationAnalyzer` — фасад над M3 (v1.20.0); M2/M5 в UI |
 | M10 | частично | `analysis/sensor_map.py` (кинематика, семейства, BPFO/BPFI HSS), чекбоксы семейств в 2D, сигнатура `BEARING_HF`, график огибающей в UI с линиями BPFO/BPFI |
 
@@ -365,7 +367,7 @@ for peak in peaks:
 
 | Этап | Статус | Задача | Критерий готовности |
 | --- | --- | --- | --- |
-| M6 | частично | Хранилище записей: SQLite `kubatron/store/`, Retrospective, Monitor, сканирование сетевой папки | baseline по парку (окно 8 недель, z-score), кэш спектров/статистик |
+| M6 | готово | Хранилище и baseline: SQLite `kubatron/store/`, Retrospective, Monitor, сканирование сетевой папки, baseline по парку | кэш спектров/статистик (необязательное ускорение) |
 | M7 | частично | Baseline по парку, тренды, ранжирование записей, сигнатуры на данных M2–M3 | перенос сигнатур на M2–M3, дифдиагностика «преднатяг TRB vs EDM» |
 | M8 | частично | Отчёт и CLI: Markdown/PDF, `python -m kubatron`, пакетный прогон | CLI-команда `analyze`; отчёт с ограничениями; код возврата |
 | M9 | готово | Интеграция UI с `kubatron.*`: M0 `ArchiveReader` + адаптер первым (fallback — `parsers/rd2_parser.py`), `QualityReport`/режим M4 в UI, M2/M3/M5, `VibrationAnalyzer` — фасад над M3 | — |
@@ -392,11 +394,10 @@ for peak in peaks:
 
 ### Приоритеты
 
-1. **M6 (остаток)** — baseline по парку (окно 8 недель, z-score) и кэш
-   спектров/статистик; SQLite, Retrospective и Monitor уже реализованы.
-2. **M8** — CLI (`python -m kubatron`) и пакетный отчёт; **M7** — сигнатуры
+1. **M8** — CLI (`python -m kubatron`) и пакетный отчёт; **M7** — сигнатуры
    на M2–M3, дифдиагностика «преднатяг TRB vs EDM».
-3. **M10 (остаток)** — RPM по записи, геометрия генератора для 7/8.
+2. **M10 (остаток)** — RPM по записи, геометрия генератора для 7/8.
+3. **Кэш спектров/статистик** — необязательное ускорение M6.
 4. **Мелкое** — унифицировать `ingest.py: _velocity_from_signal` на M3
    `compute_spectrum` (сейчас дублирует rfft).
 
