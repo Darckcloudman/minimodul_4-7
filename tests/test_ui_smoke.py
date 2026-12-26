@@ -475,6 +475,8 @@ def test_progress_window_widgets():
     """ParseProgressWindow: компактное окно, полоса, счётчик, журнал, «Отмена»."""
     import tkinter as tk
     from progress_window import (
+        SCROLL_THUMB,
+        SCROLL_W,
         WINDOW_HEIGHT,
         WINDOW_WIDTH,
         ParseProgressWindow,
@@ -491,9 +493,11 @@ def test_progress_window_widgets():
     cancelled = []
     try:
         win = ParseProgressWindow(root, on_cancel=lambda: cancelled.append(True))
-        # Окно в ~2 раза меньше прежнего 640x420
-        assert WINDOW_WIDTH <= 360 and WINDOW_HEIGHT <= 260
-        assert win.top.minsize() == (300, 190)
+        # Окно 392x262: прямоугольная пластина на всё окно, border=0
+        assert (WINDOW_WIDTH, WINDOW_HEIGHT) == (392, 262)
+        assert win.top.minsize() == (WINDOW_WIDTH, WINDOW_HEIGHT)
+        # overrideredirect-окно без owner: topmost держит его над главным
+        assert str(win.top.attributes('-topmost')).lower() in ('1', 'true')
         # Окно центрируется относительно главного окна
         x, y = win._placement
         expected_x = root.winfo_rootx() + (root.winfo_width() - WINDOW_WIDTH) // 2
@@ -501,27 +505,52 @@ def test_progress_window_widgets():
         assert abs(x - expected_x) <= 1
         assert abs(y - expected_y) <= 1
         win.set_total(4)
-        assert win.count_var.get() == '0 из 4 (0%)'
+        # Справа в шапке только процент: «0 из 4» уже в заголовке слева
+        assert win.count_var.get() == '(0%)'
         win.update_progress(2, 4)
-        assert win.count_var.get() == '2 из 4 (50%)'
-        assert abs(win.progress['value'] - 50.0) < 1e-9
+        assert win.count_var.get() == '(50%)'
+        assert abs(win.bar_value - 50.0) < 1e-9
         assert '2 из 4' in win.status_var.get()
 
         win.log('✓ WTG35 #36106', 'ok')
         win.log('RWD → archive.zip')
         win.log('✗ broken.zip: формат не распознан')
         win.log('SQLite: +1 запись #36106 (WTG35)')
+        win.log('SQLite: дубль #35453 (WTG30)')
         lines = win.log_lines()
-        assert len(lines) == 4
+        assert len(lines) == 5
+        # Метрики считаются по строкам журнала: Внесено в БД / Дублей / Ошибок / ВЭУ
+        assert win._added == 1 and win._skipped == 1 and win._errors == 1
+        assert win._last_wtg == 'WTG30'
+        # В шапке журнала только число событий (без дубля «2 из 4»)
+        assert win.log_meta.cget('text') == '5 событий'
         assert detect_log_tag('✓ ok') == 'ok'
         assert detect_log_tag('RWD → x') == 'rwd'
         assert detect_log_tag('✗ err') == 'error'
         assert detect_log_tag('SQLite: дубль') == 'sqlite'
 
+        # Кнопка «Отмена» перенесена в нижнюю часть окна (под журнал),
+        # журнал заканчивается выше кнопки
+        place = win.cancel_btn.place_info()
+        btn_y = int(place['y'])
+        btn_h = int(place['height'])
+        assert btn_y + btn_h <= WINDOW_HEIGHT
+        assert btn_y >= WINDOW_HEIGHT - 40
+        assert btn_y > win._log_frame.winfo_y() + win._log_frame.winfo_height()
+        # Скроллбар журнала — как в UI Style Guide: фиолетовый ползунок
+        # (--a3) и стрелки ▲/▼, ширина 10 px
+        assert SCROLL_THUMB == '#7A5CFF'
+        assert SCROLL_W == 10
+        assert str(win._log_scroll.cget('width')) == str(SCROLL_W)
+        # Скруглённая кнопка в стиле «Удалить» (картинки состояний, если PIL)
+        if win._btn_photos:
+            assert set(win._btn_photos) >= {'normal', 'hover', 'disabled'}
+
         win.cancel_btn.invoke()
         assert cancelled == [True]
         assert win.cancelled is True
         assert 'отмена' in win.status_var.get()
+        assert win.log_lines()[-1].startswith('■ Отмена')
         win.close()
         assert win.closed is True
     finally:

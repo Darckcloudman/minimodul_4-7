@@ -410,15 +410,36 @@ Tk + matplotlib (`TkAgg`), открывается кнопкой «Retrospective
 
 ### progress_window.py — окно прогресса разбора
 
-`ParseProgressWindow(master, on_cancel=...)` — компактный `tk.Toplevel`
-(`WINDOW_WIDTH=340`, `WINDOW_HEIGHT=230`, минимум `300×190`):
-`ttk.Progressbar` (0…100 %), счётчик «N из M (P%)», кнопка «Отмена»
-(закрытие крестиком = отмена), журнал `tk.Text` с тегами
-`ok/rwd/error/sqlite/info` (`detect_log_tag`). `_center_on_parent()`
-центрирует окно относительно главного окна (или экрана), позиция — в
-`_placement`. Создаётся заново в `main._show_progress` при каждой загрузке
-архивов и только при наличии Tk-окна (`_progress_master()`); в безголовом
-`Agg` остаются счётчики `_progress_total` / `_progress_done`.
+`ParseProgressWindow(master, on_cancel=...)` — безрамочное прямоугольное окно
+`tk.Toplevel` в теме «Полярная+» (`WINDOW_WIDTH=392`, `WINDOW_HEIGHT=262`,
+border=0, без скруглений и свечения; поверх остальных окон через `-topmost` —
+у `overrideredirect`-окна нет owner, поэтому без этого клик по главному окну
+поднимал его поверх прелоадера): фон — градиентная пластина на всё окно
+(`_build_plate_image`: линейный градиент 145° `#0F171F → #0A1218 → #070D12`
+и внутреннее радиальное свечение справа-снизу), Aurora-полоса 364×6
+(`_build_aurora_strip`, бесшовный перелив `a1→a2→a3→a4→a3→a2→a1`, фаза
+`_phase` в `_animate` каждые 40 мс), счётчик «N из M (P%)» (цветной % —
+`#2FA8E8`, «N из M» только в заголовке — в правом счётчике лишь процент),
+кнопка «Отмена» внизу справа в стиле «Удалить» (скруглённая 6 px
+картинкой `_build_rounded_image`, плоская `#B0503F`, hover `#C15B48`, active
+`#95412F`, disabled `#4C2E29`; картинки состояний в `_btn_photos`, закрытие
+крестиком = отмена), строка метрик
+«Внесено в БД · Дублей · Ошибок · ВЭУ» (`_track_metrics` считает по строкам
+журнала: `SQLite: +1` → added, `SQLite: дубль` → skipped, `✗` → errors,
+`(WTG…)` → последняя ВЭУ), журнал `tk.Text` (`Consolas` 10 px, интервал 1.15,
+`#070D12`, рамка `#1B2630`) с тегами `ok/rwd/error/sqlite/dup/info/cancel`
+(`detect_log_tag`), прокруткой колесом (`_on_mousewheel`) и полосой прокрутки
+как в UI Style Guide: фиолетовый ползунок-«пилюля» (`SCROLL_THUMB = #7A5CFF`,
+hover `#9A82FF`) и стрелки ▲/▼ (`SCROLL_ARROW`, 10 px, внутри поля журнала,
+трек прозрачный; `_draw_scrollbar`, клик по стрелкам `_scroll_press`,
+перетаскивание `_scroll_motion`/`_scroll_drag_to`), шапка
+«ЖУРНАЛ РАЗБОРА · N событий» (`_plural_events`, без дубля «done из total»).
+Окно перетаскивается за шапку (`_drag_start/_drag_move`), `set_total`
+сбрасывает счётчики и очищает журнал. `_center_on_parent()` центрирует окно
+относительно главного окна (или экрана), позиция — в `_placement`. Создаётся
+заново в `main._show_progress` при каждой загрузке архивов и только при
+наличии Tk-окна (`_progress_master()`); в безголовом `Agg` остаются счётчики
+`_progress_total` / `_progress_done`.
 
 ### KUBATRON – Monitor (monitor_window.py, kubatron/monitor/)
 
