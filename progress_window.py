@@ -1,20 +1,21 @@
 # -*- coding: utf-8 -*-
 """
-KUBATRON — окно прогресса фонового разбора архивов (тема «Полярная+»).
+KUBATRON — окно прогресса фонового разбора архивов (тёмно-серая тема).
 
 ``ParseProgressWindow`` — безрамочное прямоугольное окно ``tk.Toplevel``
-392×262 (border=0, без скруглений и свечения), поверх остальных окон
+392×262 (border=0, без скруглений), поверх остальных окон
 (``-topmost``: у overrideredirect-окна нет owner, и без этого клик по
-главному окну перекрывал бы прелоадер): фон — градиентная пластина
-на всё окно, внутри:
+главному окну перекрывал бы прелоадер). Палитра — как у главного окна
+(``UI``): фон ``#3C4043``, панель ``#2F3337``, акцент ``#90CAF9`` /
+бирюзовый ``#4DB6AC`` / ``#00897B``, статусные ok/warn/err. Внутри:
 - заголовок «Загрузка архивов: N из M» и процент «(P%)» справа;
-- полоса Aurora (бесшовный перелив градиента) на всю ширину;
+- полоса прогресса (бесшовный бирюзово-голубой перелив) на всю ширину;
 - строка метрик «Внесено в БД · Дублей · Ошибок · ВЭУ»;
 - журнал ``tk.Text`` (Consolas 10 px): ✓ разобран, RWD → контейнер, ✗ ошибка,
-  SQLite: +1 запись / дубль, скроллбар как в UI Style Guide: фиолетовый
-  ползунок ``#7A5CFF`` и стрелки ▲/▼;
-- кнопка «Отмена» внизу справа в стиле «Удалить»: скруглённая, плоская
-  терракотовая #B0503F, белый текст, без градиента.
+  SQLite: +1 запись / дубль; скроллбар — серый ползунок-«пилюля»
+  ``#71838F`` и стрелки ▲/▼;
+- кнопка «Отмена» внизу справа — скруглённая, серая (ghost) ``#56636A``,
+  hover ``#71838F``, как кнопки главного окна.
 
 Фоновый поток не обращается к Tk напрямую: события кладутся в
 ``queue.Queue``, а главный поток забирает их в ``_poll_parsing`` и
@@ -37,24 +38,27 @@ except Exception:  # pragma: no cover - Pillow ставится вместе с 
     Image = ImageDraw = ImageTk = None
     _HAS_PIL = False
 
-# ── Тема «Полярная+» B1 ───────────────────────────────────────────────
-BG = '#070D12'
-PANEL_BG = '#070D12'
-FIELD_BG = '#070D12'
-FG = '#F4F9FC'
-TEXT2 = '#C8D6E0'
-MUTED = '#98AAB8'
-DISABLED = '#667680'
-ACCENT = '#2FA8E8'
-ACCENT_GREEN = '#27E0A8'
-ACCENT_PURPLE = '#7A5CFF'
-ACCENT_MAGENTA = '#C45CE8'
-CANCEL_BG = '#B0503F'
-CANCEL_HOVER = '#C15B48'
-CANCEL_ACTIVE = '#95412F'
-CANCEL_DISABLED = '#4C2E29'
-CANCEL_DISABLED_FG = '#978683'
-WIN_BG = '#0A1218'
+# ── Тёмно-серая тема KUBATRON (та же палитра, что UI главного окна) ──
+BG = '#3C4043'
+PANEL_BG = '#2F3337'
+FIELD_BG = '#2A2E31'
+FG = '#ECEFF1'
+TEXT2 = '#D5DBE0'
+MUTED = '#B0BEC5'
+DISABLED = '#78909C'
+ACCENT = '#90CAF9'
+ACCENT_GREEN = '#81C784'
+ACCENT_PURPLE = '#4DB6AC'
+ACCENT_MAGENTA = '#00897B'
+BAR_TRACK = '#262A2D'
+LOG_BORDER = '#5A6065'
+SELECT_BG = '#4C5A63'
+CANCEL_BG = '#56636A'
+CANCEL_HOVER = '#71838F'
+CANCEL_ACTIVE = '#465056'
+CANCEL_DISABLED = '#3A4045'
+CANCEL_DISABLED_FG = '#78909C'
+WIN_BG = '#3C4043'
 
 # Окно 392×262: прямоугольная пластина на всё окно, border=0
 WINDOW_WIDTH = 392
@@ -79,12 +83,12 @@ _LOG_Y = 108
 _LOG_H = _BTN_Y - 8 - _LOG_Y
 _LOG_W = _PAD_R - _PAD_L
 
-# Скроллбар журнала — как в KUBATRON · UI Style Guide: фиолетовый ползунок
-# «пилюлей» (--a3) и стрелки ▲/▼, трек прозрачный (фон поля журнала)
-SCROLL_THUMB = ACCENT_PURPLE
-SCROLL_THUMB_HOVER = '#9A82FF'
-SCROLL_ARROW = ACCENT_PURPLE
-SCROLL_ARROW_HOVER = '#9A82FF'
+# Скроллбар журнала — серый ползунок-«пилюля» и стрелки ▲/▼,
+# трек прозрачный (фон поля журнала), в палитре главного окна
+SCROLL_THUMB = '#71838F'
+SCROLL_THUMB_HOVER = '#90A4AE'
+SCROLL_ARROW = '#71838F'
+SCROLL_ARROW_HOVER = '#90A4AE'
 SCROLL_W = 10
 SCROLL_THUMB_W = 6
 SCROLL_ARROW_H = 12
@@ -100,28 +104,27 @@ FONT_MONO = ('Consolas', -10)
 FONT_MONO_B = ('Consolas', -10, 'bold')
 FONT_BTN = ('Segoe UI', -11, 'bold')
 
-# Цвета строк журнала: тег -> цвет текста
+# Цвета строк журнала: тег -> цвет текста (статусные цвета главного окна)
 LOG_COLORS = {
-    'ok': '#C8D6E0',
+    'ok': TEXT2,
     'rwd': ACCENT,
-    'error': '#FF4B4B',
-    'sqlite': '#FFD43B',
-    'dup': '#C9B04A',
+    'error': '#EF5350',
+    'sqlite': '#FFD54F',
+    'dup': '#FFB74D',
     'info': ACCENT,
-    'cancel': '#C9A24B',
+    'cancel': '#FFB74D',
     'summary': FG,
 }
 
 _WTG_RE = re.compile(r'\((WTG[^)]+)\)')
 
+# Перелив полосы прогресса: бирюзовый → голубой → бирюзовый (без «радуги»)
 _AURORA_STOPS = (
-    (0.00, '#27E0A8'),
-    (0.17, '#2FA8E8'),
-    (0.33, '#7A5CFF'),
-    (0.50, '#C45CE8'),
-    (0.67, '#7A5CFF'),
-    (0.83, '#2FA8E8'),
-    (1.00, '#27E0A8'),
+    (0.00, '#00897B'),
+    (0.25, '#4DB6AC'),
+    (0.50, '#90CAF9'),
+    (0.75, '#4DB6AC'),
+    (1.00, '#00897B'),
 )
 
 if _HAS_PIL:
@@ -174,34 +177,28 @@ def _build_plate_image():
     w, h = WINDOW_WIDTH, WINDOW_HEIGHT
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
 
-    # Линейный градиент 145deg #0F171F → #0A1218 → #070D12
+    # Линейный градиент 145deg: светло-серый верх → фон окна → панель
     dx = math.sin(math.radians(145))
     dy = -math.cos(math.radians(145))
     corners = ((0, 0), (w, 0), (0, h), (w, h))
     t = xx * dx + yy * dy
     vals = [cx * dx + cy * dy for cx, cy in corners]
     tn = np.clip((t - min(vals)) / max(1e-6, max(vals) - min(vals)), 0.0, 1.0)
-    c0, c1, c2 = _rgb('#0F171F'), _rgb('#0A1218'), _rgb('#070D12')
+    c0, c1, c2 = _rgb('#474C50'), _rgb('#3C4043'), _rgb('#33373A')
     k1 = np.clip(tn / 0.58, 0.0, 1.0)[..., None]
     k2 = np.clip((tn - 0.58) / 0.42, 0.0, 1.0)[..., None]
     plate = np.where((tn <= 0.58)[..., None],
                      c0 + (c1 - c0) * k1,
                      c1 + (c2 - c1) * k2)
 
-    # Внутреннее радиальное свечение (справа-снизу), без контура
+    # Лёгкое радиальное свечение акцентом (справа-снизу), без контура
     gx = w - 0.18 * w
     gy = h - 0.05 * h
     gr = 0.55 * w
     d = np.sqrt((xx - gx) ** 2 + (yy - gy) ** 2) / gr
-    purple, cyan = _rgb(ACCENT_PURPLE), _rgb(ACCENT)
-    ka = np.clip(d / 0.45, 0.0, 1.0)[..., None]
-    col_in = purple + (cyan - purple) * ka
-    a_in = 0.42 + (0.18 - 0.42) * ka[..., 0]
-    kb = np.clip((d - 0.45) / 0.27, 0.0, 1.0)[..., None]
-    a_out = 0.18 * (1.0 - kb[..., 0])
-    glow_col = np.where((d <= 0.45)[..., None], col_in, cyan)
-    glow_a = np.where(d <= 0.45, a_in, np.where(d < 0.72, a_out, 0.0))
-    plate = plate * (1.0 - glow_a[..., None]) + glow_col * glow_a[..., None]
+    glow = _rgb(ACCENT_PURPLE)
+    glow_a = np.clip(1.0 - d, 0.0, 1.0) ** 2 * 0.16
+    plate = plate * (1.0 - glow_a[..., None]) + glow * glow_a[..., None]
 
     out = np.clip(plate, 0.0, 255.0).astype(np.uint8)
     return Image.fromarray(out, 'RGB')
@@ -371,7 +368,7 @@ class ParseProgressWindow:
     # ------------------------------------------------------------------
     # Сборка интерфейса
     # ------------------------------------------------------------------
-    def _bg(self, x: int, y: int, default: str = '#0C141B') -> str:
+    def _bg(self, x: int, y: int, default: str = BG) -> str:
         """Цвет пластины в точке (x, y) — фон для дочерних виджетов."""
         if self._plate is not None:
             r, g, b = self._plate.getpixel((int(x), int(y)))
@@ -403,8 +400,8 @@ class ParseProgressWindow:
 
     def _build_chrome(self, title: str) -> None:
         # Точка-индикатор + заголовок окна + «✕» (закрытие = отмена)
-        self.canvas.create_oval(16, 15, 22, 21, fill=ACCENT, outline='')
-        self.canvas.create_oval(18, 17, 20, 19, fill='#9BE0FF', outline='')
+        self.canvas.create_oval(16, 15, 22, 21, fill=ACCENT_PURPLE, outline='')
+        self.canvas.create_oval(18, 17, 20, 19, fill='#B2DFDB', outline='')
         self._chrome_title = tk.Label(
             self.top, text=title, bg=self._bg(60, 18), fg=MUTED,
             font=FONT_CHROME, anchor='w', padx=0, pady=0)
@@ -447,9 +444,9 @@ class ParseProgressWindow:
                 track = _build_rounded_on(
                     self._plate.crop((_PAD_L, _BAR_Y,
                                       _PAD_L + _BAR_W, _BAR_Y + _BAR_H)),
-                    '#0B131B', 3)
+                    BAR_TRACK, 3)
             else:
-                track = _build_rounded_image(_BAR_W, _BAR_H, '#0B131B', 3,
+                track = _build_rounded_image(_BAR_W, _BAR_H, BAR_TRACK, 3,
                                              bar_bg)
             self._track_photo = ImageTk.PhotoImage(track, master=self.top)
             self._bar_canvas.create_image(0, 0, image=self._track_photo,
@@ -458,14 +455,14 @@ class ParseProgressWindow:
             self._fill_rect = None
         else:
             self._bar_canvas.create_rectangle(0, 0, _BAR_W, _BAR_H,
-                                              fill='#0B131B', outline='')
+                                              fill=BAR_TRACK, outline='')
             self._fill_rect = self._bar_canvas.create_rectangle(
-                0, 0, 0, _BAR_H, fill=ACCENT, outline='')
+                0, 0, 0, _BAR_H, fill=ACCENT_PURPLE, outline='')
             self._fill_item = None
 
-        # Кнопка «Отмена» в стиле «Удалить» из шаблона: скруглённая,
-        # плоская терракотовая #B0503F, белый текст, без градиента.
-        # Скругление — картинкой (tk.Button не умеет border-radius).
+        # Кнопка «Отмена» — серая (ghost), как кнопки главного окна:
+        # скруглённая, без градиента. Скругление — картинкой (tk.Button
+        # не умеет border-radius).
         btn_bg = self._bg(_BTN_X + _BTN_W // 2, _BTN_Y + _BTN_H // 2)
         self._btn_photos = {}
         if _HAS_PIL:
@@ -488,8 +485,8 @@ class ParseProgressWindow:
                     image, master=self.top)
         self.cancel_btn = tk.Button(
             self.top, text='Отмена', command=self._cancel,
-            bg=btn_bg, fg='#FFFFFF', activebackground=btn_bg,
-            activeforeground='#FFFFFF', disabledforeground=CANCEL_DISABLED_FG,
+            bg=btn_bg, fg=FG, activebackground=btn_bg,
+            activeforeground=FG, disabledforeground=CANCEL_DISABLED_FG,
             font=FONT_BTN, relief=tk.FLAT, bd=0, highlightthickness=0,
             padx=0, pady=0, cursor='hand2', takefocus=0,
         )
@@ -569,7 +566,7 @@ class ParseProgressWindow:
         self.log_meta.place(x=_PAD_R, y=94, anchor='ne')
 
         self._log_frame = tk.Frame(self.top, bg=FIELD_BG,
-                                   highlightbackground='#1B2630',
+                                   highlightbackground=LOG_BORDER,
                                    highlightthickness=1)
         self._log_frame.place(x=_PAD_L, y=_LOG_Y, width=_LOG_W,
                               height=_LOG_H)
@@ -581,7 +578,7 @@ class ParseProgressWindow:
                               padx=(0, 2), pady=2)
         self.log_text = tk.Text(
             self._log_frame, bg=FIELD_BG, fg=TEXT2, insertbackground=TEXT2,
-            selectbackground='#1B3A4D', selectforeground=FG,
+            selectbackground=SELECT_BG, selectforeground=FG,
             font=FONT_MONO, wrap='word', state='disabled',
             relief=tk.FLAT, highlightthickness=0, bd=0,
             padx=5, pady=4, spacing1=0, spacing2=0, spacing3=0,
@@ -590,7 +587,7 @@ class ParseProgressWindow:
         self.log_text.configure(yscrollcommand=self._on_log_scroll)
         for tag, color in LOG_COLORS.items():
             self.log_text.tag_configure(tag, foreground=color)
-        self.log_text.tag_configure('ok_icon', foreground='#1FD67A',
+        self.log_text.tag_configure('ok_icon', foreground=ACCENT_GREEN,
                                     font=FONT_MONO_B)
         self.log_text.tag_configure('cancel', font=FONT_MONO_B)
         self._log_scroll.bind('<Configure>',
@@ -635,7 +632,7 @@ class ParseProgressWindow:
         scrollable = (last - first) < 0.999
         arrow_color = SCROLL_ARROW_HOVER if self._scroll_hover else SCROLL_ARROW
         if not scrollable:
-            arrow_color = '#3A3348'   # приглушённые стрелки, если листать нечего
+            arrow_color = '#4A5055'   # приглушённые стрелки, если листать нечего
         try:
             # ▲ вверху
             canvas.create_polygon(
@@ -945,7 +942,7 @@ class ParseProgressWindow:
             return
         try:
             strip = _build_aurora_strip(width_px, _BAR_H, self._phase,
-                                        self._lut, '#0B131B')
+                                        self._lut, BAR_TRACK)
             self._bar_photo = ImageTk.PhotoImage(strip, master=self.top)
             self._bar_canvas.itemconfigure(self._fill_item,
                                            image=self._bar_photo)

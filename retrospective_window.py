@@ -80,9 +80,9 @@ SENSOR_TEXT_COLORS = {
 # Цвета зон ISO — как в главном окне (main.ZONE_COLORS)
 ZONE_COLORS = {'A': '#2E7D32', 'B': '#F9A825', 'C': '#EF6C00', 'D': '#C62828'}
 
-BG = '#2B2B2B'
-FG = '#E0E0E0'
-PANEL_BG = '#1E1E1E'
+BG = '#3C4043'
+FG = '#ECEFF1'
+PANEL_BG = '#2F3337'
 
 # Файл настроек пользователя (общий с main.py: last_dir + ключи retro_*)
 SETTINGS_PATH = Path.home() / '.kubatron_settings.json'
@@ -604,7 +604,7 @@ class RetrospectiveWindow:
         style.configure('Retro.Treeview', background=PANEL_BG,
                         fieldbackground=PANEL_BG, foreground=FG,
                         rowheight=22, font=('Consolas', 9))
-        style.configure('Retro.Treeview.Heading', background='#37474F',
+        style.configure('Retro.Treeview.Heading', background='#4A565E',
                         foreground='white', font=('Segoe UI', 9, 'bold'))
         style.map('Retro.Treeview',
                   background=[('selected', '#1565C0')],

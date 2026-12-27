@@ -19,7 +19,7 @@ SENSOR_GROUPS = {
     6: 'gen', 7: 'gen', 8: 'gen',
 }
 
-GROUP_COLORS = {'main': '#7B1FA2', 'hss': '#00897B', 'gen': '#EF6C00'}
+GROUP_COLORS = {'main': '#BA68C8', 'hss': '#4DB6AC', 'gen': '#FFB74D'}
 
 GROUP_NAMES = {
     'main': 'главный вал / планетарные ступени',

@@ -21,7 +21,7 @@ from datetime import datetime
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.widgets import Button, CheckButtons
-from matplotlib.patches import FancyBboxPatch, Rectangle
+from matplotlib.patches import Rectangle
 import re
 
 import tkinter as tk
@@ -99,14 +99,20 @@ ENVELOPE_X_MAX_HZ = 500.0
 CEPSTRUM_X_MAX_MS = 50.0
 
 # Список архивов: сколько строк помещается в окне панели
-ARCHIVE_ROWS = 14
+ARCHIVE_ROWS = 11
 
 # Чекбоксы списка архивов: крупнее (~x2 по стороне), чтобы удобно попадать
 # мышью. Площадь маркера в pt^2 (сторона 8 pt против 3 pt при шрифте 6).
-CHECKBOX_FONT_SIZE = 6.0
-CHECKBOX_MARKER_SIZE = 42.0
-CHECKBOX_FRAME_LINE_WIDTH = 1.5
-CHECKBOX_CHECK_LINE_WIDTH = 2.0
+CHECKBOX_FONT_SIZE = 8.0
+CHECKBOX_MARKER_SIZE = 68.0
+CHECKBOX_FRAME_LINE_WIDTH = 1.8
+CHECKBOX_CHECK_LINE_WIDTH = 2.4
+
+# Чекбоксы семейств частот (2D): как в списке архивов — крупные
+FREQ_CHECK_FONT_SIZE = 8.5
+FREQ_CHECK_MARKER_SIZE = 56.0
+FREQ_CHECK_FRAME_LINE_WIDTH = 1.6
+FREQ_CHECK_CHECK_LINE_WIDTH = 2.2
 
 # Лимит принятых архивов: 0 — без ограничения (в заголовке «Архивов: N»)
 ARCHIVE_LIMIT = 60
@@ -118,11 +124,42 @@ _PARSE_COMMIT_BATCH = 20
 # (KUBATRON_LEGACY_PARSER=1 — сначала пробовать MultiSensorRD2Parser).
 LEGACY_PARSER_ENV = 'KUBATRON_LEGACY_PARSER'
 
-# Цвета маркера качества записи (M1) в списке архивов
-QUALITY_SEVERITY_COLORS = {'BLOCK': '#C62828', 'WARNING': '#EF6C00'}
+# Светло-серая тема главного окна — в стиле окон Monitor и Retrospective
+UI = {
+    'bg': '#3C4043',            # фон окна и полотна графика
+    'panel': '#2F3337',         # правая панель, поля списков
+    'header': '#4A565E',        # шапки и выделенные элементы
+    'row_hover': '#454B50',     # строка списка под курсором
+    'selected': '#4C5A63',      # выбранная строка списка
+    'fg': '#ECEFF1',            # основной текст
+    'muted': '#B0BEC5',         # подписи секций, оси, сетка
+    'dim': '#90A4AE',           # второстепенный текст, линии
+    'accent': '#90CAF9',        # заголовки секций
+    'btn': '#465056',           # кнопка/сегмент в покое
+    'btn_hover': '#56636A',
+    'btn_on': '#00897B',        # включённый переключатель / основное действие
+    'btn_on_hover': '#4DB6AC',
+    'btn_ghost': '#56636A',     # второстепенная кнопка
+    'btn_ghost_hover': '#71838F',
+    'btn_disabled': '#3A4045',  # недоступная кнопка
+    'btn_disabled_hover': '#464C52',
+    'border': '#5A6065',        # волосяные разделители
+    'grid': '#565C61',          # сетка графика
+    'pane': '#8E9499',          # плоскости 3D-графика (светло-серые)
+    'pane_fg': '#1F2326',       # подписи и тики 3D-осей на светлой плоскости
+    'pane_grid': '#B4BABF',     # сетка 3D-графика на светлой плоскости
+}
 
-# Цвета зон ISO для бейджа в списке архивов
-ZONE_COLORS = {'A': '#2E7D32', 'B': '#F9A825', 'C': '#EF6C00', 'D': '#C62828'}
+# Статусные цвета (плашки, строки состояния)
+STATUS_COLORS = {'ok': '#81C784', 'warn': '#FFB74D', 'err': '#EF5350'}
+
+# Цвета маркера качества записи (M1) в списке архивов
+QUALITY_SEVERITY_COLORS = {'BLOCK': STATUS_COLORS['err'],
+                           'WARNING': STATUS_COLORS['warn']}
+
+# Цвета зон ISO на тёмном фоне (как ZONE_TEXT_COLORS в Monitor)
+ZONE_COLORS = {'A': STATUS_COLORS['ok'], 'B': '#FFD54F',
+               'C': STATUS_COLORS['warn'], 'D': STATUS_COLORS['err']}
 
 # Файл настроек пользователя (запоминает последнюю папку выбора архивов)
 SETTINGS_PATH = Path.home() / '.kubatron_settings.json'
@@ -145,7 +182,7 @@ class CascadeSpectrumViewer:
         self.peak_points = []
         self.band_line_objects = []
         self.peak_bands = [(0, 50), (50, 500), (500, 5000)]
-        self.band_colors = ['#9C27B0', '#E91E63', '#FF5722']
+        self.band_colors = ['#BA68C8', '#F06292', '#FF8A65']
         self.band_names = ['Low', 'Med', 'High']
         self.show_band_lines = [False, False, False]
         self.band_buttons = []
@@ -436,13 +473,14 @@ class CascadeSpectrumViewer:
 
     def plot_empty(self):
         """Показать пустое окно с интерфейсом."""
-        self.fig = plt.figure(figsize=(16, 10))
+        self.fig = plt.figure(figsize=(16, 10), facecolor=UI['bg'])
         try:
             self.fig.canvas.manager.set_window_title(APP_TITLE)
         except Exception:
             pass
         self.fig.suptitle(f'{APP_NAME} — Выберите архивы для анализа',
-                          fontsize=14, fontweight='bold', y=0.995)
+                          fontsize=14, fontweight='bold', y=0.995,
+                          color=UI['fg'])
         self.ax = self.fig.add_subplot(111, projection='3d')
         self._setup_empty_axes()
         self._add_buttons()
@@ -463,34 +501,61 @@ class CascadeSpectrumViewer:
     def _setup_empty_axes(self):
         """Настройка пустых осей (2D или 3D по текущему режиму)."""
         self._remove_empty_text()
-        self.ax.set_xlabel('Frequency (Hz)', fontsize=12, fontweight='bold', labelpad=15)
+        self.ax.set_xlabel('Frequency (Hz)', fontsize=12, fontweight='bold',
+                           labelpad=15, color=UI['muted'])
         if self.analysis_mode == '2D':
-            self.ax.set_ylabel('Amplitude', fontsize=12, fontweight='bold', labelpad=15)
+            self.ax.set_ylabel('Amplitude', fontsize=12, fontweight='bold',
+                               labelpad=15, color=UI['muted'])
+            self.ax.set_facecolor(UI['bg'])
             self.ax.set_xticks([])
             self.ax.set_yticks([])
         else:
-            self.ax.set_ylabel('Records (by date)', fontsize=12, fontweight='bold', labelpad=30)
-            self.ax.set_zlabel('Amplitude', fontsize=12, fontweight='bold', labelpad=15)
+            self.ax.set_ylabel('Records (by date)', fontsize=12, fontweight='bold',
+                               labelpad=30, color=UI['muted'])
+            self.ax.set_zlabel('Amplitude', fontsize=12, fontweight='bold',
+                               labelpad=15, color=UI['muted'])
             self.ax.set_xticks([])
             self.ax.set_yticks([])
             self.ax.set_zticks([])
             self.ax.view_init(elev=25, azim=-60)
-        # Инструкция поверх figure — не перекрывается плоскостью 3D
+            self._style_3d_axes()
+        # Инструкция поверх figure — не перекрывается плоскостью 3D.
+        # В 3D плоскости светло-серые, поэтому текст тёмный (pane_fg).
         need = '1 запись' if self.analysis_mode == '2D' else '4-7 записей'
+        hint_color = UI['dim'] if self.analysis_mode == '2D' else UI['pane_fg']
         self.empty_text = self.fig.text(0.42, 0.55,
                       'Нет данных\n\n'
                       '1. Нажмите «Выбрать архивы»\n'
                       f'2. Отметьте {need}\n'
                       '3. Нажмите «Обработать»',
-                      fontsize=12, ha='center', va='center', color='#555',
+                      fontsize=12, ha='center', va='center', color=hint_color,
                       linespacing=1.6)
         self.ax.grid(False)
         self._apply_layout()
 
+    def _style_3d_axes(self):
+        """Светло-серые плоскости 3D-осей; тики тёмные на плоскости, подписи — светлые."""
+        try:
+            pane = tuple(int(UI['pane'][i:i + 2], 16) / 255.0
+                         for i in (1, 3, 5)) + (1.0,)
+            for axis in (self.ax.xaxis, self.ax.yaxis, self.ax.zaxis):
+                axis.set_pane_color(pane)
+                # Подписи осей вынесены за куб на тёмный фон — светлые;
+                # тики лежат на светло-серых плоскостях — тёмные.
+                axis.label.set_color(UI['fg'])
+                grid = axis._axinfo.get('grid')
+                if isinstance(grid, dict):
+                    grid['color'] = UI['pane_grid']
+                    grid['linewidth'] = 0.6
+            self.ax.tick_params(colors=UI['pane_fg'])
+            self.ax.set_facecolor(UI['bg'])
+        except Exception:
+            pass
+
     def plot_cascade(self, title):
         """Построить каскад спектров (2D или 3D по текущему режиму)."""
         if not self.fig or not self.ax:
-            self.fig = plt.figure(figsize=(16, 10))
+            self.fig = plt.figure(figsize=(16, 10), facecolor=UI['bg'])
             if self.analysis_mode == '2D':
                 self.ax = self.fig.add_subplot(111)
             else:
@@ -502,9 +567,11 @@ class CascadeSpectrumViewer:
                 self._setup_hidden_tools()
                 self._buttons_created = True
         self._remove_empty_text()
-        self.fig.suptitle(title, fontsize=14, fontweight='bold', y=0.995)
+        self.fig.suptitle(title, fontsize=14, fontweight='bold', y=0.995,
+                          color=UI['fg'])
         self._draw_lines()
         self._setup_axes()
+        self._update_freq_checks_visibility()
         self._update_pwm_note()
         self.fig.canvas.draw_idle()
         self.fig.canvas.flush_events()
@@ -539,7 +606,7 @@ class CascadeSpectrumViewer:
         return out
 
     def _draw_lines(self):
-        colors = {'A': '#2E7D32', 'B': '#F9A825', 'C': '#EF6C00', 'D': '#C62828'}
+        colors = ZONE_COLORS
         self._stop_animation()
         self._remove_empty_text()
         # Удаляем старую легенду
@@ -608,7 +675,7 @@ class CascadeSpectrumViewer:
                     color, style, alpha, width = colors[zone], '-', 0.9, 1.2
                     suffix = f' ({zone})'
                 else:
-                    color, style, alpha, width = '#37474F', '--', 0.55, 0.9
+                    color, style, alpha, width = UI['dim'], '--', 0.75, 0.9
                     suffix = ' · FILTER'
                 label_text = f'{disp}{suffix}' if is_main or self.analysis_mode == '2D' else None
                 if self.analysis_mode == '2D':
@@ -674,14 +741,14 @@ class CascadeSpectrumViewer:
             # В логарифме заливка зон нечитаема — только линии порогов
             for value in (a, b, c):
                 x = float(self._to_db(value))
-                line = self.ax.axhline(x, color='#555555', linestyle='--',
+                line = self.ax.axhline(x, color=UI['dim'], linestyle='--',
                                        linewidth=0.8, alpha=0.7, zorder=1)
                 self.threshold_lines.append(line)
                 self.ax.text(0.005, x, f' {value:g} {unit}', transform=self.ax.get_yaxis_transform(),
-                             fontsize=7, color='#333333', va='bottom', zorder=1)
+                             fontsize=7, color=UI['muted'], va='bottom', zorder=1)
             return
         bounds = [0.0, a, b, c]
-        zone_colors = ['#2E7D32', '#F9A825', '#EF6C00', '#C62828']
+        zone_colors = [ZONE_COLORS['A'], ZONE_COLORS['B'], ZONE_COLORS['C'], ZONE_COLORS['D']]
         zone_names = ['A', 'B', 'C', 'D']
         y_lo, y_hi = self.ax.get_ylim()
         edges = bounds + [max(y_hi, bounds[-1] * 1.05)]
@@ -689,7 +756,7 @@ class CascadeSpectrumViewer:
             if edges[i + 1] <= y_lo:
                 continue
             span = self.ax.axhspan(max(edges[i], y_lo), edges[i + 1], color=zone_colors[i],
-                                   alpha=0.07, zorder=0)
+                                   alpha=0.12, zorder=0)
             self.zone_spans.append(span)
             y_mid = (max(edges[i], y_lo) + edges[i + 1]) / 2
             self.ax.text(0.995, y_mid, f'Зона {zone_names[i]}', transform=self.ax.get_yaxis_transform(),
@@ -697,10 +764,10 @@ class CascadeSpectrumViewer:
         for x in bounds[1:]:
             if not (y_lo <= x <= y_hi):
                 continue
-            line = self.ax.axhline(x, color='#555555', linestyle='--', linewidth=0.8, alpha=0.7, zorder=1)
+            line = self.ax.axhline(x, color=UI['dim'], linestyle='--', linewidth=0.8, alpha=0.7, zorder=1)
             self.threshold_lines.append(line)
             self.ax.text(0.005, x, f' {x:g} {unit}', transform=self.ax.get_yaxis_transform(),
-                         fontsize=7, color='#333333', va='bottom', zorder=1)
+                         fontsize=7, color=UI['muted'], va='bottom', zorder=1)
 
 
     def _draw_char_freqs(self):
@@ -750,19 +817,27 @@ class CascadeSpectrumViewer:
                 clusters[-1].append(item)
             else:
                 clusters.append([item])
+        has_hf_badge = any(str(t.get_text()).startswith('ВЧ 5–10')
+                           for t in self.ax.texts)
         for cluster in clusters:
             names = ' · '.join(dict.fromkeys(i['label'] for i in cluster))
             f_hz = cluster[0]['freq']
-            # Подпись у нижней кромки — не конфликтует с метками зон справа.
-            # Близкие подписи поднимаем ступенями, чтобы не перекрывались.
-            y_level = 0.015
-            while any(abs(f_hz - x) < 0.05 * x_hi and abs(y_level - y) < 0.06
-                      for x, y in placed):
-                y_level += 0.07
+            # Подпись у верхней кромки графика: внизу её перекрывает спектр.
+            # Близкие подписи опускаем ступенями, чтобы не перекрывались.
+            # Справа сверху может быть плашка ВЧ — её обходим ниже.
+            y_level = 0.985
+            if has_hf_badge and f_hz > 0.55 * x_hi:
+                y_level = 0.91
+            while (any(abs(f_hz - x) < 0.05 * x_hi and abs(y_level - y) < 0.06
+                       for x, y in placed) and y_level > 0.35):
+                y_level -= 0.07
             placed.append((f_hz, y_level))
-            self.ax.text(f_hz, y_level, f' {names}', transform=self.ax.get_xaxis_transform(),
-                         fontsize=7, color=cluster[0]['color'], ha='left', va='bottom',
-                         rotation=90, zorder=1)
+            self.ax.text(f_hz, y_level, f' {names}',
+                         transform=self.ax.get_xaxis_transform(),
+                         fontsize=7.5, color=cluster[0]['color'], ha='left',
+                         va='top', rotation=90, zorder=11,
+                         bbox=dict(boxstyle='square,pad=0.08', fc=UI['bg'],
+                                   ec='none', alpha=0.72))
 
     def _apply_auto_ylim(self, amp_arrays, freq_arrays=None):
         """Автомасштаб: одиночный выброс не должен сжимать шумовую дорожку."""
@@ -825,7 +900,7 @@ class CascadeSpectrumViewer:
             top = max(p995 * 2.0, max_amp * 0.15)
             self.ax.set_ylim(0, top)
             self.ax.text(0.995, 0.975, f'▲ пик {max_amp:.3g} вне шкалы',
-                         transform=self.ax.transAxes, fontsize=7, color='#555555',
+                         transform=self.ax.transAxes, fontsize=7, color=UI['muted'],
                          ha='right', va='top')
         else:
             self.ax.set_ylim(0, max_amp * 1.05 if max_amp > 0 else 1.0)
@@ -874,7 +949,8 @@ class CascadeSpectrumViewer:
             xlabel = 'Envelope frequency (Hz)'
         else:
             xlabel = 'Frequency (Hz)'
-        self.ax.set_xlabel(xlabel, fontsize=12, fontweight='bold', labelpad=15)
+        self.ax.set_xlabel(xlabel, fontsize=12, fontweight='bold', labelpad=15,
+                           color=UI['muted'])
         if cepstrum:
             ylabel = 'Cepstrum'
         elif envelope:
@@ -884,8 +960,13 @@ class CascadeSpectrumViewer:
         else:
             ylabel = 'Acceleration (g)' if self.y_mode == 'accel' else 'Velocity (mm/s)'
         if self.analysis_mode == '2D':
-            self.ax.set_ylabel(ylabel, fontsize=12, fontweight='bold', labelpad=15)
-            self.ax.grid(True, alpha=0.3)
+            self.ax.set_ylabel(ylabel, fontsize=12, fontweight='bold', labelpad=15,
+                               color=UI['muted'])
+            self.ax.set_facecolor(UI['bg'])
+            self.ax.grid(True, color=UI['grid'], alpha=0.8)
+            self.ax.tick_params(colors=UI['muted'])
+            for spine in self.ax.spines.values():
+                spine.set_color(UI['border'])
         else:
             short_labels = []
             for d in dates:
@@ -900,12 +981,15 @@ class CascadeSpectrumViewer:
                     short_labels.append(f'{first}\n{wtg}\n{rec_num}')
                 else:
                     short_labels.append(d[:16] if len(d) > 16 else d)
-            self.ax.set_ylabel('Records (by date)', fontsize=12, fontweight='bold', labelpad=30)
-            self.ax.set_zlabel(ylabel, fontsize=12, fontweight='bold', labelpad=15)
+            self.ax.set_ylabel('Records (by date)', fontsize=12, fontweight='bold',
+                               labelpad=30, color=UI['muted'])
+            self.ax.set_zlabel(ylabel, fontsize=12, fontweight='bold', labelpad=15,
+                               color=UI['muted'])
             self.ax.set_yticks(range(len(dates)))
             self.ax.set_yticklabels(short_labels, fontsize=7)
             self.ax.view_init(elev=25, azim=-60)
-            self.ax.grid(True, alpha=0.3)
+            self.ax.grid(True, color=UI['grid'], alpha=0.6)
+            self._style_3d_axes()
         self._update_legend()
         self._draw_iso_gauge()
         self._apply_layout()
@@ -917,18 +1001,20 @@ class CascadeSpectrumViewer:
         self.legend_ax.clear()
         self.legend_ax.set_xticks([])
         self.legend_ax.set_yticks([])
-        self.legend_ax.set_facecolor('white')
+        self.legend_ax.set_facecolor(UI['panel'])
         handles, labels = self.ax.get_legend_handles_labels()
         if not handles:
-            self.legend_ax.set_title('Нет данных', fontsize=9, color='#999')
+            self.legend_ax.set_title('Нет данных', fontsize=9, color=UI['dim'])
             return
         self.legend = self.legend_ax.legend(handles, labels, loc='upper left',
-                                            fontsize=7, frameon=False,
+                                            fontsize=8.5, frameon=False,
                                             title='Записи (ISO зоны)',
-                                            borderpad=0.3, labelspacing=0.35,
-                                            handlelength=1.4, handletextpad=0.5)
-        self.legend.get_title().set_fontsize(8)
+                                            borderpad=0.3, labelspacing=0.4,
+                                            handlelength=1.6, handletextpad=0.5,
+                                            labelcolor=UI['fg'])
+        self.legend.get_title().set_fontsize(9.5)
         self.legend.get_title().set_fontweight('bold')
+        self.legend.get_title().set_color(UI['fg'])
 
     def _draw_iso_gauge(self):
         """Индикатор ISO 10816-21: уровень виброскорости и запас до зоны D."""
@@ -936,26 +1022,32 @@ class CascadeSpectrumViewer:
             return
         ax = self.gauge_ax
         ax.clear()
+        ax.set_facecolor(UI['panel'])
         ax.set_xlim(0, 10)
         ax.set_ylim(0, 1)
         ax.set_xticks([])
         ax.set_yticks([])
         for spine in ax.spines.values():
-            spine.set_color('#BBBBBB')
+            spine.set_color(UI['border'])
         a, b, c = zone_thresholds()
-        segments = [(0.0, a, '#2E7D32'), (a, b, '#F9A825'), (b, c, '#EF6C00'), (c, 10.0, '#C62828')]
+        segments = [(0.0, a, ZONE_COLORS['A']), (a, b, ZONE_COLORS['B']),
+                    (b, c, ZONE_COLORS['C']), (c, 10.0, ZONE_COLORS['D'])]
+        # Полоса зон — выше, подписи порогов — отдельной строкой под ней,
+        # чтобы цветная полоса не перекрывала цифры.
         for x0, x1, col in segments:
-            ax.barh(0.52, x1 - x0, height=0.34, left=x0, color=col, alpha=0.9, zorder=2)
+            ax.barh(0.68, x1 - x0, height=0.26, left=x0, color=col,
+                    alpha=0.95, zorder=2)
         for x in (a, b, c):
-            ax.text(x, 0.30, f'{x:g}', fontsize=6, ha='center', color='#444444', zorder=3)
+            ax.text(x, 0.28, f'{x:g}', fontsize=8.5, fontweight='bold',
+                    ha='center', va='center', color=UI['fg'], zorder=3)
         level = self._current_iso_level()
         if level is None:
-            ax.set_title('ISO 10816-21: нет данных', fontsize=8, color='#999')
+            ax.set_title('ISO 10816-21: нет данных', fontsize=9.5, color=UI['dim'])
             return
         zone = zone_for_velocity(level)
         x = min(level, 9.9)
-        ax.plot([x, x], [0.30, 0.88], color='#111111', linewidth=2.0, zorder=4)
-        ax.plot(x, 0.90, marker='v', color='#111111', markersize=7, zorder=4)
+        ax.plot([x, x], [0.42, 0.93], color=UI['fg'], linewidth=2.0, zorder=4)
+        ax.plot(x, 0.96, marker='v', color=UI['fg'], markersize=8, zorder=4)
         if level > c:
             text = f'{level:.1f} мм/с · зона D (критично)'
         else:
@@ -965,7 +1057,7 @@ class CascadeSpectrumViewer:
                     f' ({margin:.1f} мм/с)')
         if self.channel_mode != 'HIGH':
             text += ' · по HIGH'
-        ax.set_title(text, fontsize=7.5, color='#222222', pad=2)
+        ax.set_title(text, fontsize=9.5, color=UI['fg'], pad=4)
 
     def _current_iso_level(self):
         """Худший (максимальный) ISO-уровень среди отображаемых записей."""
@@ -978,89 +1070,93 @@ class CascadeSpectrumViewer:
         self.fig.subplots_adjust(top=0.872, right=0.71, left=0.08, bottom=0.11)
 
     def _make_button(self, rect, label, color, hovercolor, fontsize=9):
-        """Создать кнопку с закруглёнными углами."""
+        """Плоская кнопка в серой теме (без скруглений и окантовки)."""
         ax = plt.axes(rect)
         btn = Button(ax, label, color=color, hovercolor=hovercolor)
-        # Закруглённые углы
-        ax.patch = FancyBboxPatch(
-            (0, 0), 1, 1,
-            boxstyle="round,pad=0.04,rounding_size=0.2",
-            transform=ax.transAxes,
-            facecolor=color, edgecolor='none'
-        )
+        ax.set_xticks([])
+        ax.set_yticks([])
+        for spine in ax.spines.values():
+            spine.set_visible(False)
+        ax.patch.set_facecolor(color)
+        ax.patch.set_edgecolor(UI['border'])
+        ax.patch.set_linewidth(0.8)
         if fontsize:
             btn.label.set_fontsize(fontsize)
+        btn.label.set_color(UI['fg'])
         return btn
 
     def _add_buttons(self):
-        btn_w, btn_h = 0.027, 0.032
+        btn_h = 0.032
         self.buttons = []
-        # Компактные кнопки датчиков 1-8 (ниже полосы «Загрузка архивов»)
+        # Компактные кнопки датчиков 1-8 (слитная полоса сегментов)
         for sid in range(1, 9):
-            rect = [0.03 + (sid-1)*0.030, 0.894, btn_w, btn_h]
-            col = '#4CAF50' if sid == self.current_sensor else '#E0E0E0'
-            btn = self._make_button(rect, f'{sid}', col, '#8BC34A', fontsize=9)
-            btn.label.set_color('white' if sid == self.current_sensor else 'black')
-            btn.label.set_weight('bold')
+            rect = [0.03 + (sid-1)*0.030, 0.894, 0.030, btn_h]
+            active = (sid == self.current_sensor)
+            col = UI['btn_on'] if active else UI['btn']
+            hover = UI['btn_on_hover'] if active else UI['btn_hover']
+            btn = self._make_button(rect, f'{sid}', col, hover, fontsize=9)
+            btn.label.set_color('white' if active else UI['fg'])
             btn.on_clicked(lambda e, s=sid: self._sensor_click(s))
             self.buttons.append(btn)
-        plt.figtext(0.01, 0.932, 'Sensor:', fontsize=11, fontweight='bold')
+        plt.figtext(0.01, 0.932, 'Sensor:', fontsize=10, fontweight='bold',
+                    color=UI['accent'])
 
         # Компактные кнопки диапазонов справа от датчиков
-        self.bands_label = plt.figtext(0.278, 0.932, 'Bands:', fontsize=11, fontweight='bold')
+        self.bands_label = plt.figtext(0.278, 0.932, 'Bands:', fontsize=10,
+                                       fontweight='bold', color=UI['accent'])
         for i, name in enumerate(self.band_names):
-            rect = [0.305 + i*0.034, 0.894, 0.030, btn_h]
-            col = self.band_colors[i] if self.show_band_lines[i] else '#666666'
-            btn = self._make_button(rect, name, col, self.band_colors[i], fontsize=8)
-            btn.label.set_color('white')
-            btn.label.set_weight('bold')
+            rect = [0.305 + i*0.034, 0.894, 0.033, btn_h]
+            active = self.show_band_lines[i]
+            col = UI['btn_on'] if active else UI['btn']
+            hover = UI['btn_on_hover'] if active else UI['btn_hover']
+            btn = self._make_button(rect, name, col, hover, fontsize=8)
+            btn.label.set_color('white' if active else UI['fg'])
             btn.on_clicked(lambda e, idx=i: self._band_click(idx))
             self.band_buttons.append(btn)
         self._update_band_visibility()
 
         # Кнопки выделения пиков (маркеров) по диапазонам
-        plt.figtext(0.415, 0.932, 'Peaks:', fontsize=11, fontweight='bold')
+        plt.figtext(0.415, 0.932, 'Peaks:', fontsize=10, fontweight='bold',
+                    color=UI['accent'])
         for i, name in enumerate(self.band_names):
-            rect = [0.442 + i*0.034, 0.894, 0.030, btn_h]
-            col = '#FF9800' if self.show_peaks[i] else '#666666'
-            btn = self._make_button(rect, name, col, '#FFB74D', fontsize=8)
-            btn.label.set_color('white')
-            btn.label.set_weight('bold')
+            rect = [0.442 + i*0.034, 0.894, 0.033, btn_h]
+            active = self.show_peaks[i]
+            col = UI['btn_on'] if active else UI['btn']
+            hover = UI['btn_on_hover'] if active else UI['btn_hover']
+            btn = self._make_button(rect, name, col, hover, fontsize=8)
+            btn.label.set_color('white' if active else UI['fg'])
             btn.on_clicked(lambda e, idx=i: self._peak_click(idx))
             self.peak_buttons.append(btn)
 
         # Отображение оси Y: ускорение (g) / виброскорость (мм/с)
-        plt.figtext(0.544, 0.932, 'Y:', fontsize=11, fontweight='bold')
-        self.y_btn = self._make_button([0.562, 0.894, 0.030, btn_h], 'g', '#00897B', '#4DB6AC', fontsize=8)
-        self.y_btn.label.set_color('white')
-        self.y_btn.label.set_weight('bold')
+        plt.figtext(0.544, 0.932, 'Y:', fontsize=10, fontweight='bold',
+                    color=UI['accent'])
+        self.y_btn = self._make_button([0.562, 0.894, 0.032, btn_h], 'g',
+                                       UI['btn'], UI['btn_hover'], fontsize=8)
         self.y_btn.on_clicked(self._y_mode_click)
 
         # Логарифмическая шкала
-        self.db_btn = self._make_button([0.594, 0.894, 0.026, btn_h], 'dB', '#00897B', '#4DB6AC', fontsize=7.5)
-        self.db_btn.label.set_color('white')
-        self.db_btn.label.set_weight('bold')
+        self.db_btn = self._make_button([0.594, 0.894, 0.028, btn_h], 'dB',
+                                        UI['btn'], UI['btn_hover'], fontsize=7.5)
         self.db_btn.on_clicked(self._db_click)
 
         # Характерные частоты парка
-        freq_col = '#00897B' if self.show_char_freqs else '#455A64'
-        self.freq_btn = self._make_button([0.622, 0.894, 0.026, btn_h], 'Hz', freq_col, '#4DB6AC', fontsize=7.5)
-        self.freq_btn.label.set_color('white')
-        self.freq_btn.label.set_weight('bold')
+        freq_on = self.show_char_freqs
+        self.freq_btn = self._make_button([0.622, 0.894, 0.028, btn_h], 'Hz',
+                                          UI['btn_on'] if freq_on else UI['btn'],
+                                          UI['btn_on_hover'] if freq_on else UI['btn_hover'],
+                                          fontsize=7.5)
+        self.freq_btn.label.set_color('white' if freq_on else UI['fg'])
         self.freq_btn.on_clicked(self._char_freq_click)
 
         # Спектр огибающей (2D; для датчиков 4/7/8 — полоса 5–10 кГц)
         self.env_btn = self._make_button([0.650, 0.894, 0.030, btn_h], 'Огиб.',
-                                         '#455A64', '#4DB6AC', fontsize=6.5)
-        self.env_btn.label.set_color('white')
-        self.env_btn.label.set_weight('bold')
+                                         UI['btn_ghost'], UI['btn_ghost_hover'], fontsize=6.5)
         self.env_btn.on_clicked(self._envelope_click)
 
         # Кепстр (2D): периоды повторения импульсов, 0–50 мс
         self.cep_btn = self._make_button([0.682, 0.894, 0.034, btn_h], 'Кепстр',
-                                         '#455A64', '#4DB6AC', fontsize=6)
-        self.cep_btn.label.set_color('white')
-        self.cep_btn.label.set_weight('bold')
+                                         UI['btn_ghost'], UI['btn_ghost_hover'], fontsize=6)
         self.cep_btn.on_clicked(self._cepstrum_click)
 
         # Начальная раскраска датчиков: в 3D — нейтральная
@@ -1097,7 +1193,7 @@ class CascadeSpectrumViewer:
         strip.set_visible(True)
 
     def _update_sensor_buttons(self):
-        """Кнопки датчиков: 2D — полоса зоны, 3D — нейтральные цвета."""
+        """Кнопки датчиков: 2D — бирюзовый активный + полоса зоны, 3D — нейтральные серые."""
         record = None
         if self.analysis_mode == '2D' and len(self.selected_indices) == 1:
             index = next(iter(self.selected_indices))
@@ -1107,103 +1203,109 @@ class CascadeSpectrumViewer:
             sid = i + 1
             active = (sid == self.current_sensor)
             if self.analysis_mode == '2D':
-                color = '#4CAF50' if active else '#E0E0E0'
-                hover = '#8BC34A'
+                color = UI['btn_on'] if active else UI['btn']
+                hover = UI['btn_on_hover'] if active else UI['btn_hover']
             else:
-                color = '#212121' if active else '#BDBDBD'
-                hover = '#616161'
+                color = UI['btn_ghost'] if active else UI['btn']
+                hover = UI['btn_ghost_hover'] if active else UI['btn_hover']
             btn.color = color
             btn.hovercolor = hover
             btn.ax.patch.set_facecolor(color)
-            btn.label.set_color('white' if active else 'black')
+            btn.label.set_color('white' if active else UI['fg'])
             self._update_sensor_strip(btn, sid, record)
 
     # ─── ПРАВАЯ ПАНЕЛЬ ───
 
     def _add_right_panel(self):
+        # Фон правой панели и волосяной разделитель с графиком
+        self.panel_bg = Rectangle((0.712, 0.0), 0.288, 1.0,
+                                  transform=self.fig.transFigure,
+                                  facecolor=UI['panel'], edgecolor='none',
+                                  zorder=-10)
+        self.fig.add_artist(self.panel_bg)
+        self.panel_divider = plt.Line2D([0.712, 0.712], [0.02, 0.98],
+                                        transform=self.fig.transFigure,
+                                        color=UI['border'], linewidth=1.0,
+                                        zorder=-9)
+        self.fig.add_artist(self.panel_divider)
+
         # Верхняя строка панели: 3 равные по ширине кнопки
         # «Выбрать архивы» | «Retrospective» | «Monitor»
         gap = 0.004
         btn_w = (0.26 - 2 * gap) / 3.0
         top_y, top_h = 0.90, 0.03
-        self.select_btn = self._make_button([0.72, top_y, btn_w, top_h], 'Выбрать архивы', '#2196F3', '#64B5F6', fontsize=8)
-        self.select_btn.label.set_color('white')
+        self.select_btn = self._make_button([0.72, top_y, btn_w, top_h], 'Выбрать архивы',
+                                            UI['btn_on'], UI['btn_on_hover'], fontsize=8)
         self.select_btn.label.set_weight('bold')
         self.select_btn.on_clicked(self._select_archives)
 
         # Retrospective — ретроспектива виброскорости по ВЭУ из локальной БД
-        self.retrospective_btn = self._make_button([0.72 + btn_w + gap, top_y, btn_w, top_h], 'Retrospective', '#455A64', '#78909C', fontsize=7.5)
-        self.retrospective_btn.label.set_color('white')
-        self.retrospective_btn.label.set_weight('bold')
+        self.retrospective_btn = self._make_button([0.72 + btn_w + gap, top_y, btn_w, top_h],
+                                                   'Retrospective', UI['btn_ghost'],
+                                                   UI['btn_ghost_hover'], fontsize=7.5)
         self.retrospective_btn.on_clicked(self._show_retrospective)
 
         # Monitor — оперативный мониторинг 57 ВЭУ (дежурный персонал 24/7)
-        self.monitor_btn = self._make_button([0.72 + 2 * (btn_w + gap), top_y, btn_w, top_h], 'Monitor', '#00897B', '#4DB6AC', fontsize=8)
-        self.monitor_btn.label.set_color('white')
-        self.monitor_btn.label.set_weight('bold')
+        self.monitor_btn = self._make_button([0.72 + 2 * (btn_w + gap), top_y, btn_w, top_h],
+                                             'Monitor', UI['btn_ghost'],
+                                             UI['btn_ghost_hover'], fontsize=8)
         self.monitor_btn.on_clicked(self._show_monitor)
 
         # Две кнопки режима анализа 50/50: 2D (1 запись) / 3D (4-7 записей)
-        self.mode_2d_btn = self._make_button([0.72, 0.86, 0.127, 0.03],
-                                             '2D анализ (0/1)', '#546E7A', '#90A4AE',
+        self.mode_2d_btn = self._make_button([0.72, 0.86, 0.13, 0.03],
+                                             '2D анализ (0/1)', UI['btn'], UI['btn_hover'],
                                              fontsize=8)
-        self.mode_2d_btn.label.set_color('white')
-        self.mode_2d_btn.label.set_weight('bold')
         self.mode_2d_btn.on_clicked(lambda e: self._set_mode('2D'))
 
-        self.mode_3d_btn = self._make_button([0.853, 0.86, 0.127, 0.03],
-                                             '3D анализ (0/7)', '#546E7A', '#90A4AE',
+        self.mode_3d_btn = self._make_button([0.85, 0.86, 0.13, 0.03],
+                                             '3D анализ (0/7)', UI['btn_on'], UI['btn_on_hover'],
                                              fontsize=8)
-        self.mode_3d_btn.label.set_color('white')
-        self.mode_3d_btn.label.set_weight('bold')
         self.mode_3d_btn.on_clicked(lambda e: self._set_mode('3D'))
 
-        self.clear_btn = self._make_button([0.72, 0.82, 0.26, 0.03], 'Очистить список', '#F44336', '#EF9A9A', fontsize=9)
-        self.clear_btn.label.set_color('white')
-        self.clear_btn.label.set_weight('bold')
+        self.clear_btn = self._make_button([0.72, 0.82, 0.26, 0.03], 'Очистить список',
+                                           UI['btn_ghost'], UI['btn_ghost_hover'], fontsize=9)
         self.clear_btn.on_clicked(self._clear_archives)
 
         # Канал: HIGH / FILTER / BOTH
-        plt.figtext(0.72, 0.782, 'Канал:', fontsize=10, fontweight='bold')
+        plt.figtext(0.72, 0.782, 'Канал:', fontsize=10, fontweight='bold',
+                    color=UI['accent'])
         self.channel_buttons = {}
         channel_rects = {
-            'HIGH': [0.775, 0.772, 0.055, 0.026],
-            'FILTER': [0.833, 0.772, 0.060, 0.026],
-            'BOTH': [0.896, 0.772, 0.052, 0.026],
+            'HIGH': [0.775, 0.772, 0.057, 0.026],
+            'FILTER': [0.832, 0.772, 0.062, 0.026],
+            'BOTH': [0.894, 0.772, 0.056, 0.026],
         }
         for mode in CHANNELS:
-            btn = self._make_button(channel_rects[mode], mode, '#455A64', '#4DB6AC', fontsize=8)
-            btn.label.set_color('white')
-            btn.label.set_weight('bold')
+            btn = self._make_button(channel_rects[mode], mode, UI['btn_ghost'],
+                                    UI['btn_ghost_hover'], fontsize=8)
             btn.on_clicked(lambda e, m=mode: self._channel_click(m))
             self.channel_buttons[mode] = btn
         self._update_channel_buttons()
 
         # Наблюдаемость ШИМ 2–4 кГц (датчики генератора 6–8)
-        self.pwm_note = plt.figtext(0.72, 0.800, '', fontsize=6.5, color='#555555')
+        self.pwm_note = plt.figtext(0.72, 0.800, '', fontsize=6.5, color=UI['muted'])
         self._update_pwm_note()
 
         # Качество данных выбранной записи (M1): режим, гейты, запреты.
         # Внизу правой панели, под легендой, в две строки: длинный текст
         # (гейты + запрещённые методы) не помещается в строку над «Канал:».
         self.quality_note = plt.figtext(0.72, 0.030, '', fontsize=6.0,
-                                        color='#555555', va='top',
+                                        color=UI['muted'], va='top',
                                         linespacing=1.15)
         self._update_quality_note()
 
         # Заголовок списка архивов + сортировка; прокрутка — колесом мыши
         self.archives_header = plt.figtext(0.72, 0.740, 'Архивы:',
-                                           fontsize=9, fontweight='bold')
+                                           fontsize=9, fontweight='bold',
+                                           color=UI['fg'])
         self.sort_btn = self._make_button([0.895, 0.733, 0.085, 0.024],
-                                          'дата', '#546E7A', '#78909C', fontsize=7)
-        self.sort_btn.label.set_color('white')
-        self.sort_btn.label.set_weight('bold')
+                                          'дата', UI['btn'], UI['btn_hover'], fontsize=7)
         self.sort_btn.on_clicked(self._sort_click)
         self._scroll_cid = self.fig.canvas.mpl_connect(
             'scroll_event', self._on_archive_scroll)
 
         self.check_axes = plt.axes([0.72, 0.45, 0.245, 0.275])
-        self.check_axes.set_facecolor('#F5F5F5')
+        self.check_axes.set_facecolor(UI['panel'])
         self.check_axes.set_xticks([])
         self.check_axes.set_yticks([])
         self.check_axes.set_xlim(0, 1)
@@ -1211,14 +1313,14 @@ class CascadeSpectrumViewer:
 
         # Скролл-лента списка архивов
         self.scroll_ax = plt.axes([0.968, 0.45, 0.010, 0.275])
-        self.scroll_ax.set_facecolor('#E0E0E0')
+        self.scroll_ax.set_facecolor(UI['panel'])
         self.scroll_ax.set_xticks([])
         self.scroll_ax.set_yticks([])
         self.scroll_ax.set_xlim(0, 1)
         self.scroll_ax.set_ylim(0, 1)
         self.scroll_thumb = Rectangle((0.0, 0.0), 1.0, 1.0,
                                       transform=self.scroll_ax.transAxes,
-                                      facecolor='#90A4AE', edgecolor='none')
+                                      facecolor='#546E7A', edgecolor='none')
         self.scroll_ax.add_patch(self.scroll_thumb)
         self.scroll_ax.set_visible(False)
         self.fig.canvas.mpl_connect('button_press_event', self._on_scroll_press)
@@ -1226,16 +1328,16 @@ class CascadeSpectrumViewer:
         self.fig.canvas.mpl_connect('button_release_event', self._on_scroll_release)
         self.fig.canvas.mpl_connect('motion_notify_event', self._on_archive_hover)
 
-        self.process_btn = self._make_button([0.72, 0.41, 0.26, 0.03], 'Обработать (0%)', '#666666', '#8BC34A', fontsize=10)
-        self.process_btn.label.set_color('white')
+        self.process_btn = self._make_button([0.72, 0.41, 0.26, 0.03], 'Обработать (0%)',
+                                             UI['btn_disabled'], UI['btn_disabled_hover'],
+                                             fontsize=10)
         self.process_btn.label.set_weight('bold')
         self.process_btn.on_clicked(self._process_archives)
 
         # Заключение: методы, сигнатуры, прогноз
         self.conclusion_btn = self._make_button([0.72, 0.37, 0.26, 0.03],
-                                                'Заключение и прогноз', '#6A1B9A', '#AB47BC', fontsize=9)
-        self.conclusion_btn.label.set_color('white')
-        self.conclusion_btn.label.set_weight('bold')
+                                                'Заключение и прогноз', UI['btn_ghost'],
+                                                UI['btn_ghost_hover'], fontsize=9)
         self.conclusion_btn.on_clicked(self._show_conclusion)
 
         # Индикатор ISO: уровень виброскорости и запас до зоны D
@@ -1248,14 +1350,13 @@ class CascadeSpectrumViewer:
         self.legend_ax = plt.axes([0.72, 0.035, 0.26, 0.11])
         self.legend_ax.set_xticks([])
         self.legend_ax.set_yticks([])
-        self.legend_ax.set_facecolor('white')
+        self.legend_ax.set_facecolor(UI['panel'])
 
         # Чекбоксы семейств частот: что рисовать поверх 2D-спектра
         self._rebuild_freq_checks()
 
-        self.help_btn = self._make_button([0.955, 0.955, 0.03, 0.028], '?', '#FF9800', '#FFB74D', fontsize=12)
-        self.help_btn.label.set_color('white')
-        self.help_btn.label.set_weight('bold')
+        self.help_btn = self._make_button([0.955, 0.955, 0.03, 0.028], '?',
+                                          UI['btn_ghost'], UI['btn_ghost_hover'], fontsize=12)
         self.help_btn.on_clicked(self._show_help)
 
         # Начальные hover-цвета: серые, пока условия не выполнены
@@ -1369,23 +1470,37 @@ class CascadeSpectrumViewer:
                       if f in FAMILY_ORDER else len(FAMILY_ORDER))
         if not families:
             return
-        self.freq_checks_title = self.fig.text(0.72, 0.246, 'Частоты (2D):',
-                                               fontsize=8, fontweight='bold', va='top')
+        self.freq_checks_title = self.fig.text(0.72, 0.244, 'Частоты (2D):',
+                                               fontsize=9, fontweight='bold', va='top',
+                                               color=UI['accent'])
         half = (len(families) + 1) // 2
         cols = [families[:half], families[half:]]
         rows = max(len(c) for c in cols)
-        height = min(0.080, 0.026 * rows + 0.004)
+        # Крупные маркеры (как в списке архивов) требуют больше места по
+        # высоте: шаг строки ~0.028 фигуры, потолок — до заголовка.
+        height = min(0.082, 0.028 * rows + 0.004)
         rects = [[0.72, 0.148, 0.125, height], [0.85, 0.148, 0.125, height]]
         for fams, rect in zip(cols, rects):
             if not fams:
                 continue
             ax = plt.axes(rect)
-            ax.set_facecolor('#FAFAFA')
+            ax.set_facecolor(UI['panel'])
             labels = [FAMILY_LABELS.get(f, f) for f in fams]
             actives = [self.freq_family_state.get(f, True) for f in fams]
-            chk = CheckButtons(ax, labels, actives)
+            chk = CheckButtons(
+                ax, labels, actives,
+                label_props={'fontsize': [FREQ_CHECK_FONT_SIZE],
+                             'color': [UI['fg']]},
+                frame_props={'s': FREQ_CHECK_MARKER_SIZE,
+                             'linewidth': FREQ_CHECK_FRAME_LINE_WIDTH,
+                             'edgecolor': UI['muted']},
+                check_props={'s': FREQ_CHECK_MARKER_SIZE,
+                             'linewidth': FREQ_CHECK_CHECK_LINE_WIDTH,
+                             'facecolor': UI['btn_on']},
+            )
             for lbl in chk.labels:
-                lbl.set_fontsize(7)
+                lbl.set_fontsize(FREQ_CHECK_FONT_SIZE)
+                lbl.set_color(UI['fg'])
             for fam, lbl in zip(fams, labels):
                 self._freq_label_family[lbl] = fam
             chk.on_clicked(self._freq_family_click)
@@ -1413,16 +1528,57 @@ class CascadeSpectrumViewer:
                    and not self.show_envelope and not self.show_cepstrum)
         for ax in self.freq_check_axes:
             ax.set_visible(visible)
+        # Оси CheckButtons иногда продолжают рисовать маркеры/подписи,
+        # если их просто скрыть: дополнительно гасим сами artists.
+        # Маркеры в matplotlib 3.11 — PathCollection (scatter), не список.
+        def _artists(obj):
+            if obj is None:
+                return []
+            if hasattr(obj, 'set_visible'):
+                return [obj]
+            try:
+                return list(obj)
+            except TypeError:
+                return []
+
+        for chk in self.freq_check_widgets:
+            labels = list(getattr(chk, 'labels', []) or [])
+            frames = _artists(getattr(chk, '_frames', None))
+            marks = _artists(getattr(chk, '_buttons', None)
+                             or getattr(chk, '_checks', None))
+            if not visible:
+                for artist in labels + frames + marks:
+                    try:
+                        artist.set_visible(False)
+                    except Exception:
+                        pass
+                continue
+            # При показе галочки снова рисует сам CheckButtons (их состояние
+            # хранится в цветах PathCollection), поэтому коллекцию маркеров
+            # просто включаем, а не трогаем по индексам.
+            for artist in labels + frames + marks:
+                try:
+                    artist.set_visible(True)
+                except Exception:
+                    pass
         if self.freq_checks_title is not None:
             self.freq_checks_title.set_visible(visible)
+        # Когда чекбоксы частот скрыты (3D, огибающая, кепстр), легенде
+        # доступна вся высота панели до индикатора ISO — крупный шрифт.
+        if self.legend_ax is not None:
+            height = 0.11 if visible else 0.14
+            self.legend_ax.set_position([0.72, 0.035, 0.26, height])
 
     def _update_channel_buttons(self):
         """Подсветить активный канал."""
         for mode, btn in self.channel_buttons.items():
             active = (mode == self.channel_mode)
-            col = '#00897B' if active else '#455A64'
+            col = UI['btn_on'] if active else UI['btn_ghost']
+            hover = UI['btn_on_hover'] if active else UI['btn_ghost_hover']
             btn.color = col
+            btn.hovercolor = hover
             btn.ax.patch.set_facecolor(col)
+            btn.label.set_color('white' if active else UI['fg'])
 
     def _current_fs(self):
         """Fs текущего загруженного канала (None — данных нет)."""
@@ -1440,7 +1596,7 @@ class CascadeSpectrumViewer:
         fs = self._current_fs()
         if fs is None:
             self.pwm_note.set_text('ШИМ 2–4 кГц: нет данных')
-            self.pwm_note.set_color('#777777')
+            self.pwm_note.set_color(UI['dim'])
             return
         try:
             config = self._frequency_model().config
@@ -1450,15 +1606,15 @@ class CascadeSpectrumViewer:
         low, high = result.band_hz
         if result.observable:
             text = f'ШИМ {low / 1000:g}–{high / 1000:g} кГц: видна целиком'
-            color = '#2E7D32'
+            color = STATUS_COLORS['ok']
         elif result.overlap_fraction > 0:
             text = (f'ШИМ {low / 1000:g}–{high / 1000:g} кГц: частично '
                     f'{result.overlap_fraction * 100:.0f} % (Nyq {result.nyquist_hz / 1000:g} кГц)')
-            color = '#EF6C00'
+            color = STATUS_COLORS['warn']
         else:
             text = (f'ШИМ {low / 1000:g}–{high / 1000:g} кГц: не видна '
                     f'(Nyq {result.nyquist_hz / 1000:g} кГц)')
-            color = '#C62828'
+            color = STATUS_COLORS['err']
         self.pwm_note.set_text(text)
         self.pwm_note.set_color(color)
 
@@ -2056,6 +2212,11 @@ class CascadeSpectrumViewer:
             return f'{label[:10]} {time_str}{label[10:]}'
         return label
 
+    def _archive_list_label(self, arch):
+        """Короткая метка строки списка (без rpm/kW) под крупный шрифт."""
+        label = self._archive_row_label(arch)
+        return re.sub(r'\s+\d+rpm/\d+kW$', '', label)
+
     def _archives_header_text(self, total):
         """Заголовок списка: «Архивов: N» либо «Архивы [limit: M]: N»."""
         if ARCHIVE_LIMIT:
@@ -2168,7 +2329,7 @@ class CascadeSpectrumViewer:
                 continue
             rect = Rectangle((0.0, y - step / 2.0), 1.0, step,
                              transform=self.check_axes.transAxes,
-                             facecolor='#BBDEFB', edgecolor='none',
+                             facecolor=UI['selected'], edgecolor='none',
                              zorder=0.5, clip_on=True)
             self.check_axes.add_patch(rect)
             self._row_highlights.append(rect)
@@ -2203,7 +2364,7 @@ class CascadeSpectrumViewer:
         if self._hover_rect is None:
             self._hover_rect = Rectangle((0.0, row_y - step / 2.0), 1.0, step,
                                          transform=self.check_axes.transAxes,
-                                         facecolor='#CFE8FB', edgecolor='none',
+                                         facecolor=UI['row_hover'], edgecolor='none',
                                          zorder=0.4, clip_on=True)
             self.check_axes.add_patch(self._hover_rect)
         else:
@@ -2274,7 +2435,12 @@ class CascadeSpectrumViewer:
             label.set_va('center')
         offsets = np.column_stack([np.full(count, 0.018), ys])
         self.check_buttons._frames.set_offsets(offsets)
-        self.check_buttons._checks.set_offsets(offsets)
+        # matplotlib 3.11 переименовал _checks -> _buttons
+        checks = getattr(self.check_buttons, '_checks', None)
+        if checks is None:
+            checks = getattr(self.check_buttons, '_buttons', None)
+        if checks is not None:
+            checks.set_offsets(offsets)
         for arch, y in zip(window, ys):
             info = self._quality_info(arch)
             if info and info['severity'] in QUALITY_SEVERITY_COLORS:
@@ -2282,7 +2448,7 @@ class CascadeSpectrumViewer:
                 self.check_axes.text(
                     0.590, y, '⚠',
                     transform=self.check_axes.transAxes,
-                    fontsize=7.0, fontweight='bold',
+                    fontsize=8.5, fontweight='bold',
                     color=QUALITY_SEVERITY_COLORS[info['severity']],
                     ha='center', va='center', zorder=3)
             for sid in range(1, 9):
@@ -2290,19 +2456,19 @@ class CascadeSpectrumViewer:
                 x = 0.61 + (sid - 1) * 0.021
                 self.check_axes.text(x, y, zone or '·',
                                      transform=self.check_axes.transAxes,
-                                     fontsize=6.5, fontweight='bold',
-                                     color=ZONE_COLORS.get(zone, '#B0BEC5'),
+                                     fontsize=8.0, fontweight='bold',
+                                     color=ZONE_COLORS.get(zone, UI['dim']),
                                      ha='center', va='center', zorder=3)
             record_num = str(arch.get('record_num') or '')
             if record_num:
-                self.check_axes.text(0.785, y, f'#{record_num}',
+                self.check_axes.text(0.775, y, f'#{record_num}',
                                      transform=self.check_axes.transAxes,
-                                     fontsize=6.0, color='#455A64',
+                                     fontsize=7.0, color=UI['muted'],
                                      ha='left', va='center', zorder=3)
             level, _zone = self._iso_for(arch['label'])
             self.check_axes.text(0.998, y, f'{level:.1f} мм/с',
                                  transform=self.check_axes.transAxes,
-                                 fontsize=6.0, color='#333333',
+                                 fontsize=7.0, color=UI['fg'],
                                  ha='right', va='center', zorder=3)
         self._refresh_row_highlights()
 
@@ -2320,7 +2486,7 @@ class CascadeSpectrumViewer:
         self._hover_label = None
         self._row_highlights = []
         self._row_ys = {}
-        self.check_axes.set_facecolor('#F5F5F5')
+        self.check_axes.set_facecolor(UI['panel'])
         self.check_axes.set_xticks([])
         self.check_axes.set_yticks([])
         self.check_axes.set_xlim(0, 1)
@@ -2328,7 +2494,7 @@ class CascadeSpectrumViewer:
         if not self.archives:
             self.archives_header.set_text(self._archives_header_text(0))
             self.check_axes.text(0.5, 0.5, 'Нет данных', transform=self.check_axes.transAxes,
-                                 fontsize=9, color='#999', ha='center', va='center')
+                                 fontsize=9, color=UI['dim'], ha='center', va='center')
             self._update_scrollbar(0, ARCHIVE_ROWS)
             self._update_process_btn()
             self._update_mode_btn()
@@ -2343,15 +2509,18 @@ class CascadeSpectrumViewer:
         self.archive_scroll = min(max(0, self.archive_scroll), max_offset)
         window = ordered[self.archive_scroll:self.archive_scroll + visible]
         self.archives_header.set_text(self._archives_header_text(total))
-        labels = [self._archive_row_label(a) for a in window]
+        labels = [self._archive_list_label(a) for a in window]
         active = [a['label'] in self._selected_labels() for a in window]
         self.check_buttons = CheckButtons(
             self.check_axes, labels, active,
-            label_props={'fontsize': [CHECKBOX_FONT_SIZE]},
+            label_props={'fontsize': [CHECKBOX_FONT_SIZE],
+                         'color': [UI['fg']]},
             frame_props={'s': CHECKBOX_MARKER_SIZE,
-                         'linewidth': CHECKBOX_FRAME_LINE_WIDTH},
+                         'linewidth': CHECKBOX_FRAME_LINE_WIDTH,
+                         'edgecolor': UI['muted']},
             check_props={'s': CHECKBOX_MARKER_SIZE,
-                         'linewidth': CHECKBOX_CHECK_LINE_WIDTH},
+                         'linewidth': CHECKBOX_CHECK_LINE_WIDTH,
+                         'facecolor': UI['btn_on']},
         )
         self.check_buttons.on_clicked(self._on_checkbox_change)
         self._layout_archive_rows(window)
@@ -2392,6 +2561,14 @@ class CascadeSpectrumViewer:
         count = len(self.selected_indices)
         print(f'Выбрано: {count} архивов')
         self._refresh_row_highlights()
+        if self.analysis_mode == '2D':
+            # В 2D выбранная запись сразу строится, без кнопки «Обработать»
+            if count == 1:
+                self._load_selected()
+            else:
+                self._show_empty_state()
+                self._update_sensor_buttons()
+                self._update_quality_note()
         self._update_process_btn()
         self._update_mode_btn()
         self._update_sensor_buttons()
@@ -2402,21 +2579,28 @@ class CascadeSpectrumViewer:
     def _update_process_btn(self):
         count = len(self.selected_indices)
         if self.analysis_mode == '2D':
-            pct = 100 if count == 1 else 0
-            ready = count == 1
-        else:
-            pct = min(int(count / 4 * 100), 100)
-            ready = 4 <= count <= 7
+            # В 2D график строится автоматически при выборе одной записи
+            self.process_btn.eventson = False
+            self.process_btn.color = UI['btn_disabled']
+            self.process_btn.hovercolor = UI['btn_disabled_hover']
+            self.process_btn.label.set_text('Обработать (не требуется в 2D)')
+            self.process_btn.ax.patch.set_facecolor(self.process_btn.color)
+            self.process_btn.label.set_color(UI['dim'])
+            return
+        self.process_btn.eventson = True
+        pct = min(int(count / 4 * 100), 100)
+        ready = 4 <= count <= 7
         if ready:
-            self.process_btn.color = '#4CAF50'
-            self.process_btn.hovercolor = '#8BC34A'
+            self.process_btn.color = UI['btn_on']
+            self.process_btn.hovercolor = UI['btn_on_hover']
             self.process_btn.label.set_text(f'Обработать ({pct}% ✓)')
         else:
-            self.process_btn.color = '#666666'
-            self.process_btn.hovercolor = '#8A8A8A'
+            self.process_btn.color = UI['btn_disabled']
+            self.process_btn.hovercolor = UI['btn_disabled_hover']
             self.process_btn.label.set_text(f'Обработать ({pct}%)')
         # Обновляем цвет фона кнопки
         self.process_btn.ax.patch.set_facecolor(self.process_btn.color)
+        self.process_btn.label.set_color(UI['fg'] if not ready else 'white')
 
     def _update_mode_btn(self):
         """Подсветить активный режим и показать число выбранных записей."""
@@ -2426,10 +2610,11 @@ class CascadeSpectrumViewer:
             if btn is None:
                 continue
             active = (self.analysis_mode == mode)
-            col = '#2196F3' if active else '#546E7A'
+            col = UI['btn_on'] if active else UI['btn']
             btn.color = col
-            btn.hovercolor = '#64B5F6' if active else '#90A4AE'
+            btn.hovercolor = UI['btn_on_hover'] if active else UI['btn_hover']
             btn.ax.patch.set_facecolor(col)
+            btn.label.set_color('white' if active else UI['fg'])
             btn.label.set_text(f'{mode} анализ ({count}/{limit})')
 
     def _update_band_visibility(self):
@@ -2464,6 +2649,9 @@ class CascadeSpectrumViewer:
             self._set_cepstrum_off()
         self._rebuild_axes(target)
         self._show_empty_state()
+        if target == '2D' and count == 1:
+            # В 2D график строится сразу после выбора одной записи
+            self._load_selected()
         self._update_band_visibility()
         self._update_sensor_buttons()
         self._update_freq_checks_visibility()
@@ -2515,8 +2703,10 @@ class CascadeSpectrumViewer:
         self._setup_empty_axes()
         self._update_legend()
         self._draw_iso_gauge()
+        self._update_freq_checks_visibility()
         self.fig.suptitle(f'{APP_NAME} — Выберите архивы для анализа',
-                          fontsize=14, fontweight='bold', y=0.995)
+                          fontsize=14, fontweight='bold', y=0.995,
+                          color=UI['fg'])
 
     def _clear_archives(self, event):
         if self.is_loading: return
@@ -2538,29 +2728,10 @@ class CascadeSpectrumViewer:
         self.fig.canvas.draw_idle()
         print('Список архивов очищен')
 
-    def _process_archives(self, event):
+    def _load_selected(self):
+        """Загрузить спектры выбранных записей и построить график."""
         count = len(self.selected_indices)
-        if self.analysis_mode == '2D':
-            if count != 1:
-                print(f'Для 2D анализа нужен ровно 1 архив (выбрано: {count})')
-                return
-        else:
-            if count < 4:
-                print(f'Нужно минимум 4 архива (выбрано: {count})')
-                return
-            if count > 7:
-                print(f'Максимум 7 архивов (выбрано: {count})')
-                return
-        # Блокировка UI
-        self.is_loading = True
-        self.process_btn.label.set_text('Обработка...')
-        self.process_btn.color = '#FF9800'
-        self.process_btn.ax.patch.set_facecolor('#FF9800')
-        self.fig.canvas.draw_idle()
-        self.fig.canvas.flush_events()
-        
         self.use_archives = True
-        print(f'Processing {count} archives...')
         self._set_envelope_off()
         self._set_cepstrum_off()
         self._hf_cache.clear()
@@ -2572,7 +2743,29 @@ class CascadeSpectrumViewer:
             self._has_data = True
             self._show_sensor_missing(self.current_sensor)
             print(f'Датчик {self.current_sensor}: записей нет')
-        
+        self._update_sensor_buttons()
+        self._update_quality_note()
+
+    def _process_archives(self, event):
+        if self.analysis_mode == '2D':
+            # В 2D график строится автоматически при выборе одной записи
+            return
+        count = len(self.selected_indices)
+        if count < 4:
+            print(f'Нужно минимум 4 архива (выбрано: {count})')
+            return
+        if count > 7:
+            print(f'Максимум 7 архивов (выбрано: {count})')
+            return
+        # Блокировка UI
+        self.is_loading = True
+        self.process_btn.label.set_text('Обработка...')
+        self.process_btn.color = '#EF6C00'
+        self.process_btn.ax.patch.set_facecolor('#EF6C00')
+        self.fig.canvas.draw_idle()
+        self.fig.canvas.flush_events()
+        print(f'Processing {count} archives...')
+        self._load_selected()
         # Разблокировка UI
         self.is_loading = False
         self._update_process_btn()
@@ -2586,9 +2779,10 @@ class CascadeSpectrumViewer:
         win = tk.Tk()
         win.title(f'{APP_NAME} — Справка')
         win.geometry('750x650')
-        win.configure(bg='#2B2B2B')
+        win.configure(bg=UI['bg'])
         text = scrolledtext.ScrolledText(win, wrap=tk.WORD, font=('Consolas', 10),
-                                        bg='#2B2B2B', fg='#E0E0E0', insertbackground='white')
+                                        bg=UI['panel'], fg=UI['fg'],
+                                        insertbackground=UI['fg'])
         text.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
         text.insert(tk.END, self._get_help_text())
         text.config(state=tk.DISABLED)
@@ -2700,17 +2894,17 @@ class CascadeSpectrumViewer:
         win = tk.Tk()
         win.title(f'{APP_NAME} — Заключение и прогноз')
         win.geometry('920x780')
-        win.configure(bg='#2B2B2B')
+        win.configure(bg=UI['bg'])
         self.conclusion_win = win
 
-        top = tk.Frame(win, bg='#2B2B2B')
+        top = tk.Frame(win, bg=UI['bg'])
         top.pack(fill=tk.X, padx=8, pady=6)
-        tk.Label(top, text='Методы:', bg='#2B2B2B', fg='#E0E0E0',
+        tk.Label(top, text='Методы:', bg=UI['bg'], fg=UI['fg'],
                  font=('Segoe UI', 10, 'bold')).pack(side=tk.LEFT)
 
         text = scrolledtext.ScrolledText(win, wrap=tk.WORD, font=('Consolas', 10),
-                                         bg='#1E1E1E', fg='#E0E0E0',
-                                         insertbackground='white')
+                                         bg=UI['panel'], fg=UI['fg'],
+                                         insertbackground=UI['fg'])
         text.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 6))
 
         vars_ = {}
@@ -2728,21 +2922,26 @@ class CascadeSpectrumViewer:
             var = tk.BooleanVar(value=code in self.methods_enabled)
             vars_[code] = var
             tk.Checkbutton(top, text=name, variable=var, command=refresh,
-                           bg='#2B2B2B', fg='#E0E0E0', selectcolor='#455A64',
-                           activebackground='#2B2B2B', activeforeground='white',
+                           bg=UI['bg'], fg=UI['fg'], selectcolor=UI['btn_ghost'],
+                           activebackground=UI['bg'], activeforeground=UI['fg'],
                            font=('Segoe UI', 9)).pack(side=tk.LEFT, padx=3)
 
-        bottom = tk.Frame(win, bg='#2B2B2B')
+        bottom = tk.Frame(win, bg=UI['bg'])
         bottom.pack(fill=tk.X, padx=8, pady=(0, 8))
         tk.Button(bottom, text='Экспорт .md', command=self._export_conclusion,
-                  bg='#6A1B9A', fg='white',
+                  bg=UI['btn_on'], fg='white', activebackground=UI['btn_on_hover'],
+                  activeforeground='white', relief=tk.FLAT,
                   font=('Segoe UI', 9, 'bold')).pack(side=tk.LEFT)
         tk.Button(bottom, text='Копировать',
                   command=lambda: self._copy_conclusion(win),
-                  bg='#455A64', fg='white',
+                  bg=UI['btn_ghost'], fg='white',
+                  activebackground=UI['btn_ghost_hover'],
+                  activeforeground='white', relief=tk.FLAT,
                   font=('Segoe UI', 9)).pack(side=tk.LEFT, padx=6)
         tk.Button(bottom, text='Закрыть', command=win.destroy,
-                  bg='#C62828', fg='white',
+                  bg=UI['btn'], fg='white',
+                  activebackground=UI['btn_hover'],
+                  activeforeground='white', relief=tk.FLAT,
                   font=('Segoe UI', 9)).pack(side=tk.RIGHT)
 
         refresh()
@@ -3159,28 +3358,36 @@ class CascadeSpectrumViewer:
         self.band_line_objects = [None, None, None]
         self._remove_empty_text()
         # Оси без данных
-        self.ax.set_xlabel('Frequency (Hz)', fontsize=12, fontweight='bold', labelpad=15)
+        self.ax.set_xlabel('Frequency (Hz)', fontsize=12, fontweight='bold',
+                           labelpad=15, color=UI['muted'])
         if self.analysis_mode == '2D':
-            self.ax.set_ylabel('Amplitude', fontsize=12, fontweight='bold', labelpad=15)
+            self.ax.set_ylabel('Amplitude', fontsize=12, fontweight='bold',
+                               labelpad=15, color=UI['muted'])
+            self.ax.set_facecolor(UI['bg'])
             self.ax.set_xticks([])
             self.ax.set_yticks([])
         else:
-            self.ax.set_ylabel('Records (by date)', fontsize=12, fontweight='bold', labelpad=30)
-            self.ax.set_zlabel('Amplitude', fontsize=12, fontweight='bold', labelpad=15)
+            self.ax.set_ylabel('Records (by date)', fontsize=12, fontweight='bold',
+                               labelpad=30, color=UI['muted'])
+            self.ax.set_zlabel('Amplitude', fontsize=12, fontweight='bold',
+                               labelpad=15, color=UI['muted'])
             self.ax.set_xticks([])
             self.ax.set_yticks([])
             self.ax.set_zticks([])
             self.ax.view_init(elev=25, azim=-60)
+            self._style_3d_axes()
         self.ax.grid(False)
         self.empty_text = self.fig.text(
             0.42, 0.55,
             f'Датчик {sid}\n\nЗапись по этому датчику отсутствует',
-            fontsize=13, ha='center', va='center', color='#C62828',
+            fontsize=13, ha='center', va='center', color=STATUS_COLORS['err'],
             linespacing=1.6, fontweight='bold')
         self.fig.suptitle(f'Sensor {sid} ({self.channel_mode}) - нет данных',
-                          fontsize=14, fontweight='bold', y=0.995)
+                          fontsize=14, fontweight='bold', y=0.995,
+                          color=UI['fg'])
         self._update_legend()
         self._draw_iso_gauge()
+        self._update_freq_checks_visibility()
         print(f'Датчик {sid}: запись отсутствует')
 
     def _band_click(self, band_idx):
@@ -3188,9 +3395,13 @@ class CascadeSpectrumViewer:
         if self.analysis_mode == '2D': return
         self.show_band_lines[band_idx] = not self.show_band_lines[band_idx]
         name = self.band_names[band_idx]
-        col = self.band_colors[band_idx] if self.show_band_lines[band_idx] else '#666666'
+        active = self.show_band_lines[band_idx]
+        col = UI['btn_on'] if active else UI['btn']
         self.band_buttons[band_idx].color = col
+        self.band_buttons[band_idx].hovercolor = (UI['btn_on_hover'] if active
+                                                  else UI['btn_hover'])
         self.band_buttons[band_idx].ax.patch.set_facecolor(col)
+        self.band_buttons[band_idx].label.set_color('white' if active else UI['fg'])
         print(f'Band {name}: {"SHOW" if self.show_band_lines[band_idx] else "HIDE"}')
         self._draw_lines()
         self._setup_axes()
@@ -3202,9 +3413,13 @@ class CascadeSpectrumViewer:
         if self.is_loading or not self._has_data: return
         self.show_peaks[band_idx] = not self.show_peaks[band_idx]
         name = self.band_names[band_idx]
-        col = '#FF9800' if self.show_peaks[band_idx] else '#666666'
+        active = self.show_peaks[band_idx]
+        col = UI['btn_on'] if active else UI['btn']
         self.peak_buttons[band_idx].color = col
+        self.peak_buttons[band_idx].hovercolor = (UI['btn_on_hover'] if active
+                                                  else UI['btn_hover'])
         self.peak_buttons[band_idx].ax.patch.set_facecolor(col)
+        self.peak_buttons[band_idx].label.set_color('white' if active else UI['fg'])
         for pt in self.peak_points_by_band[band_idx]:
             try:
                 pt.set_visible(self.show_peaks[band_idx] and self.blink_state)
@@ -3239,9 +3454,12 @@ class CascadeSpectrumViewer:
             print('Кепстр: шкала dB недоступна — амплитуда знакопеременная')
             return
         self.db_scale = not self.db_scale
-        col = '#00897B' if self.db_scale else '#455A64'
+        col = UI['btn_on'] if self.db_scale else UI['btn']
         self.db_btn.color = col
+        self.db_btn.hovercolor = (UI['btn_on_hover'] if self.db_scale
+                                  else UI['btn_hover'])
         self.db_btn.ax.patch.set_facecolor(col)
+        self.db_btn.label.set_color('white' if self.db_scale else UI['fg'])
         print(f'dB: {"ON" if self.db_scale else "OFF"}')
         self._draw_lines()
         self._setup_axes()
@@ -3252,9 +3470,12 @@ class CascadeSpectrumViewer:
         """Вкл/выкл линии характерных частот текущего датчика."""
         if self.is_loading or not self._has_data: return
         self.show_char_freqs = not self.show_char_freqs
-        col = '#00897B' if self.show_char_freqs else '#455A64'
+        col = UI['btn_on'] if self.show_char_freqs else UI['btn']
         self.freq_btn.color = col
+        self.freq_btn.hovercolor = (UI['btn_on_hover'] if self.show_char_freqs
+                                    else UI['btn_hover'])
         self.freq_btn.ax.patch.set_facecolor(col)
+        self.freq_btn.label.set_color('white' if self.show_char_freqs else UI['fg'])
         print(f'Char freqs: {"ON" if self.show_char_freqs else "OFF"}')
         if self.show_char_freqs:
             rpm = self.current_rpm or SG3X_BASE_RPM
@@ -3332,9 +3553,12 @@ class CascadeSpectrumViewer:
         if self.env_btn is None:
             return
         active = self.show_envelope and self.analysis_mode == '2D'
-        col = '#00897B' if active else '#455A64'
+        col = UI['btn_on'] if active else UI['btn_ghost']
         self.env_btn.color = col
+        self.env_btn.hovercolor = (UI['btn_on_hover'] if active
+                                   else UI['btn_ghost_hover'])
         self.env_btn.ax.patch.set_facecolor(col)
+        self.env_btn.label.set_color('white' if active else UI['fg'])
         self._update_freq_checks_visibility()
 
     def _envelope_click(self, event):
@@ -3360,7 +3584,7 @@ class CascadeSpectrumViewer:
 
     def _draw_envelope_series(self):
         """Отрисовать спектр(ы) огибающей с ISO-цветом записи."""
-        colors = {'A': '#2E7D32', 'B': '#F9A825', 'C': '#EF6C00', 'D': '#C62828'}
+        colors = ZONE_COLORS
         all_amp = []
         all_freq = []
         for label, (freq, amp) in sorted(self.envelope_data.items()):
@@ -3375,10 +3599,11 @@ class CascadeSpectrumViewer:
         self._apply_auto_ylim(all_amp, all_freq)
         if self.envelope_note:
             self.ax.text(0.99, 0.905, self.envelope_note,
-                         transform=self.ax.transAxes, fontsize=7.5, color='#B71C1C',
+                         transform=self.ax.transAxes, fontsize=7.5,
+                         color=STATUS_COLORS['warn'],
                          ha='right', va='top', zorder=12,
-                         bbox=dict(boxstyle='round,pad=0.3', fc='#FFEBEE',
-                                   ec='#EF9A9A', lw=0.8))
+                         bbox=dict(boxstyle='round,pad=0.3', fc=UI['panel'],
+                                   ec=STATUS_COLORS['warn'], lw=0.8))
 
     def _draw_bearing_lines(self):
         """Линии BPFO/BPFI и гармоник из модели M2 в спектре огибающей."""
@@ -3395,20 +3620,21 @@ class CascadeSpectrumViewer:
         if not features:
             self.ax.text(0.99, 0.965,
                          'подтверждённой геометрии подшипника нет — линии BPFO/BPFI не строятся',
-                         transform=self.ax.transAxes, fontsize=7.5, color='#555555',
+                         transform=self.ax.transAxes, fontsize=7.5, color=UI['muted'],
                          ha='right', va='top', zorder=12,
-                         bbox=dict(boxstyle='round,pad=0.3', fc='#FAFAFA',
-                                   ec='#BDBDBD', lw=0.7))
+                         bbox=dict(boxstyle='round,pad=0.3', fc=UI['panel'],
+                                   ec=UI['border'], lw=0.7))
             return
         assumed = self._assumed_bearing_sensors()
         if self.current_sensor in assumed:
             self.ax.text(0.005, 0.03,
                          'BPFO/BPFI — допущение по геометрии HSS '
                          '(геометрия генератора не подтверждена)',
-                         transform=self.ax.transAxes, fontsize=7.5, color='#6D4C41',
+                         transform=self.ax.transAxes, fontsize=7.5,
+                         color=STATUS_COLORS['warn'],
                          ha='left', va='bottom', zorder=12,
-                         bbox=dict(boxstyle='round,pad=0.3', fc='#FFF8E1',
-                                   ec='#FFCC80', lw=0.7))
+                         bbox=dict(boxstyle='round,pad=0.3', fc=UI['panel'],
+                                   ec=STATUS_COLORS['warn'], lw=0.7))
         placed = []
         for item in features:
             f_hz = item.frequency_hz
@@ -3426,8 +3652,8 @@ class CascadeSpectrumViewer:
             name = item.label.split(' ', 1)[-1]
             self.ax.text(f_hz, y_level, f'{name} {f_hz:.1f}', transform=self.ax.get_xaxis_transform(),
                          fontsize=7, color=color, ha='center', va='top', zorder=12,
-                         bbox=dict(boxstyle='square,pad=0.15', fc='white',
-                                   ec='none', alpha=0.8))
+                         bbox=dict(boxstyle='square,pad=0.15', fc=UI['panel'],
+                                   ec='none', alpha=0.85))
 
     def _assumed_bearing_sensors(self):
         """Датчики, где геометрия подшипника взята по допущению (HSS)."""
@@ -3467,10 +3693,11 @@ class CascadeSpectrumViewer:
         self.ax.text(0.99, 0.965,
                      f'ВЧ 5–10 кГц: HF/ref = {ratio:.2f} — включите «Огиб.» '
                      f'для проверки подшипников',
-                     transform=self.ax.transAxes, fontsize=7.5, color='#B71C1C',
+                     transform=self.ax.transAxes, fontsize=7.5,
+                     color=STATUS_COLORS['warn'],
                      ha='right', va='top', zorder=12,
-                     bbox=dict(boxstyle='round,pad=0.3', fc='#FFEBEE',
-                               ec='#EF9A9A', lw=0.8))
+                     bbox=dict(boxstyle='round,pad=0.3', fc=UI['panel'],
+                               ec=STATUS_COLORS['warn'], lw=0.8))
 
     # ─── КЕПСТР (2D) ───
 
@@ -3512,9 +3739,12 @@ class CascadeSpectrumViewer:
         if self.cep_btn is None:
             return
         active = self.show_cepstrum and self.analysis_mode == '2D'
-        col = '#00897B' if active else '#455A64'
+        col = UI['btn_on'] if active else UI['btn_ghost']
         self.cep_btn.color = col
+        self.cep_btn.hovercolor = (UI['btn_on_hover'] if active
+                                   else UI['btn_ghost_hover'])
         self.cep_btn.ax.patch.set_facecolor(col)
+        self.cep_btn.label.set_color('white' if active else UI['fg'])
         self._update_freq_checks_visibility()
 
     def _cepstrum_click(self, event):
@@ -3540,7 +3770,7 @@ class CascadeSpectrumViewer:
 
     def _draw_cepstrum_series(self):
         """Отрисовать кепстр(ы) с ISO-цветом записи."""
-        colors = {'A': '#2E7D32', 'B': '#F9A825', 'C': '#EF6C00', 'D': '#C62828'}
+        colors = ZONE_COLORS
         all_amp = []
         all_quef = []
         for label, (quefrency_ms, amp) in sorted(self.cepstrum_data.items()):
@@ -3586,8 +3816,8 @@ class CascadeSpectrumViewer:
             self.ax.text(period_ms, y_level, f'{name} {period_ms:.1f} мс',
                          transform=self.ax.get_xaxis_transform(),
                          fontsize=7, color=color, ha='center', va='top', zorder=12,
-                         bbox=dict(boxstyle='square,pad=0.15', fc='white',
-                                   ec='none', alpha=0.8))
+                         bbox=dict(boxstyle='square,pad=0.15', fc=UI['panel'],
+                                   ec='none', alpha=0.85))
 
     def _save_snapshot(self, event):
         """Сохранить текущий график в PNG (вызывается вручную/из кода)."""

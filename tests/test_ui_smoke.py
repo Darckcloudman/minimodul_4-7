@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+import main
 from parsers.rd2_parser import MultiSensorRD2Parser
 from analysis.sensor_map import sensor_frequencies
 
@@ -35,10 +36,10 @@ def test_plot_empty_creates_ui(viewer):
     assert viewer.mode_2d_btn.label.get_text() == '2D анализ (0/1)'
     assert viewer.mode_3d_btn.label.get_text() == '3D анализ (0/7)'
     assert viewer.process_btn.label.get_text() == 'Обработать (0%)'
-    assert viewer.process_btn.hovercolor == '#8A8A8A'
+    assert viewer.process_btn.hovercolor == main.UI['btn_disabled_hover']
     # Активен режим 3D по умолчанию
-    assert viewer.mode_3d_btn.color == '#2196F3'
-    assert viewer.mode_2d_btn.color == '#546E7A'
+    assert viewer.mode_3d_btn.color == main.UI['btn_on']
+    assert viewer.mode_2d_btn.color == main.UI['btn']
 
     # Версия не хардкодится в тесте: её сверяет test_version_consistency.py
     assert main.APP_TITLE == f'{main.APP_NAME} v{main.APP_VERSION}'
@@ -49,7 +50,7 @@ def test_plot_empty_creates_ui(viewer):
     assert viewer.db_btn is not None
     assert viewer.freq_btn is not None
     assert viewer.env_btn.label.get_text() == 'Огиб.'
-    assert viewer.env_btn.color == '#455A64'
+    assert viewer.env_btn.color == main.UI['btn_ghost']
     assert viewer.retrospective_btn is not None
     assert viewer.retrospective_btn.label.get_text() == 'Retrospective'
     assert viewer.monitor_btn is not None
@@ -140,7 +141,7 @@ def test_hidden_tools_work_after_reveal(viewer, sample_zip):
     viewer.current_sensor = 4
     viewer._envelope_click(None)
     assert viewer.show_envelope is True
-    assert viewer.env_btn.color == '#00897B'
+    assert viewer.env_btn.color == main.UI['btn_on']
     viewer._envelope_click(None)
     assert viewer.show_envelope is False
 
@@ -218,12 +219,16 @@ def test_archive_checkboxes_enlarged(viewer):
     # Прежний маркер при шрифте 6: s = (6/2)^2 = 9 pt^2; теперь >= 36
     old_area = (main.CHECKBOX_FONT_SIZE / 2) ** 2
     assert main.CHECKBOX_MARKER_SIZE >= 4 * old_area
+    # matplotlib 3.11 переименовал _checks -> _buttons
+    checks = getattr(cb, '_checks', None)
+    if checks is None:
+        checks = getattr(cb, '_buttons', None)
     assert all(size >= main.CHECKBOX_MARKER_SIZE
                for size in cb._frames.get_sizes())
     assert all(size >= main.CHECKBOX_MARKER_SIZE
-               for size in cb._checks.get_sizes())
+               for size in checks.get_sizes())
     assert all(lw >= 1.4 for lw in cb._frames.get_linewidths())
-    assert all(lw >= 1.8 for lw in cb._checks.get_linewidths())
+    assert all(lw >= 1.8 for lw in checks.get_linewidths())
     assert cb.labels[0].get_fontsize() == main.CHECKBOX_FONT_SIZE
     # Маркер слева, подпись правее маркера
     offset = cb._frames.get_offsets()[0]
@@ -248,14 +253,14 @@ def test_mode_buttons_switch(viewer, sample_zip):
 
     viewer._set_mode('2D')          # выбрана одна запись — можно
     assert viewer.analysis_mode == '2D'
-    assert viewer.mode_2d_btn.color == '#2196F3'
-    assert viewer.mode_3d_btn.color == '#546E7A'
+    assert viewer.mode_2d_btn.color == main.UI['btn_on']
+    assert viewer.mode_3d_btn.color == main.UI['btn']
     assert viewer.mode_2d_btn.label.get_text() == '2D анализ (1/1)'
 
     viewer._set_mode('3D')
     assert viewer.analysis_mode == '3D'
-    assert viewer.mode_3d_btn.color == '#2196F3'
-    assert viewer.mode_2d_btn.color == '#546E7A'
+    assert viewer.mode_3d_btn.color == main.UI['btn_on']
+    assert viewer.mode_2d_btn.color == main.UI['btn']
 
 
 def test_set_mode_2d_needs_one_record(viewer, sample_zip):
@@ -267,13 +272,89 @@ def test_set_mode_2d_needs_one_record(viewer, sample_zip):
     assert viewer.analysis_mode == '3D'
 
 
+def test_2d_builds_automatically_on_mode_switch(viewer, sample_zip):
+    """В 2D выбранная запись строится сразу при переключении режима."""
+    _add_archive(viewer, sample_zip)
+    viewer._update_checkboxes()
+    assert viewer.analysis_mode == '3D'
+    assert viewer.spectra_data == {}
+
+    viewer._set_mode('2D')
+
+    assert viewer.analysis_mode == '2D'
+    assert viewer._has_data is True
+    assert viewer.spectra_data
+    assert viewer.lines
+
+
+def test_process_btn_disabled_in_2d(viewer, sample_zip):
+    """В 2D кнопка «Обработать» неактивна; в 3D — снова активна."""
+    _add_archive(viewer, sample_zip)
+    viewer._update_checkboxes()
+
+    viewer._set_mode('2D')
+    assert viewer.process_btn.eventson is False
+    assert '2D' in viewer.process_btn.label.get_text()
+
+    viewer._set_mode('3D')
+    assert viewer.process_btn.eventson is True
+    assert '2D' not in viewer.process_btn.label.get_text()
+
+
+def test_2d_checkbox_change_auto_builds(viewer, sample_zip):
+    """В 2D выбор записи в списке сразу строит график, снятие — пустое состояние."""
+    _add_archive(viewer, sample_zip)
+    viewer._update_checkboxes()
+    viewer._set_mode('2D')
+    viewer.selected_indices = set()
+    viewer._show_empty_state()
+    assert viewer.spectra_data == {}
+
+    arch_label = viewer.archives[0]['label']
+    display = viewer._archive_list_label(viewer.archives[0])
+    viewer._on_checkbox_change(display)
+
+    assert viewer.selected_indices == {0}
+    assert viewer.spectra_data
+
+    viewer._on_checkbox_change(display)
+    assert viewer.selected_indices == set()
+    assert viewer.spectra_data == {}
+    assert viewer._has_data is False
+
+
+def test_3d_panes_are_light_gray(viewer):
+    """Плоскости 3D-графика — светло-серые, подписи на них тёмные."""
+    from matplotlib import colors as mcolors
+    import main
+
+    assert mcolors.to_rgb(main.UI['pane']) != (0.0, 0.0, 0.0)
+    assert sum(mcolors.to_rgb(main.UI['pane'])) > 1.2
+    pane = viewer.ax.xaxis.pane
+    face = pane.get_facecolor()
+    assert face[:3] == pytest.approx(mcolors.to_rgb(main.UI['pane']))
+    # Подписи осей снаружи куба — светлые (контраст с тёмным фоном окна)
+    assert viewer.ax.xaxis.label.get_color() == main.UI['fg']
+
+
+def test_archive_list_label_fits_large_font(viewer):
+    """Строка списка без rpm/kW и крупнее прежней (шрифт 8)."""
+    import main
+
+    archive = {'label': '03.10.2025 (WTG35) 1120rpm/3416kW #36106',
+               'time': '00:43:39', 'record_num': '36106'}
+    assert viewer._archive_list_label(archive) == '03.10.2025 00:43:39 (WTG35)'
+    assert main.CHECKBOX_FONT_SIZE >= 8.0
+    assert main.ARCHIVE_ROWS <= 11
+
+
 def test_hover_colors_follow_state(viewer):
     viewer.selected_indices = set(range(4))
     viewer._update_process_btn()
     viewer._update_mode_btn()
-    assert viewer.process_btn.hovercolor == '#8BC34A'
-    assert viewer.mode_2d_btn.hovercolor == '#90A4AE'   # неактивный режим
-    assert viewer.mode_3d_btn.hovercolor == '#64B5F6'   # активный режим
+    assert viewer.process_btn.hovercolor == main.UI['btn_on_hover']
+    assert viewer.mode_2d_btn.hovercolor == main.UI['btn_hover']   # неактивный режим
+    assert viewer.mode_3d_btn.hovercolor == main.UI['btn_on_hover']  # активный режим
 
 
 def test_checkboxes_recreated_without_crash(viewer, sample_zip):
@@ -360,8 +441,8 @@ def test_sensor_buttons_neutral_in_3d(viewer, sample_zip):
     _add_archive(viewer, sample_zip)
     viewer._update_checkboxes()
     assert viewer.analysis_mode == '3D'
-    assert viewer.buttons[1].color == '#212121'   # выбранный датчик 2
-    assert viewer.buttons[0].color == '#BDBDBD'
+    assert viewer.buttons[1].color == main.UI['btn_ghost']   # выбранный датчик 2
+    assert viewer.buttons[0].color == main.UI['btn']
     assert all(not strip.get_visible()
                for strip in viewer.sensor_zone_strips.values())
 
@@ -379,8 +460,7 @@ def test_sensor_zone_strips_in_2d(viewer, sample_zip):
     strips = viewer.sensor_zone_strips
     assert len(strips) == 8
     assert all(strip.get_visible() for strip in strips.values())
-    allowed = {mcolors.to_rgb(color) for color in
-               ('#2E7D32', '#F9A825', '#EF6C00', '#C62828')}
+    allowed = {mcolors.to_rgb(color) for color in main.ZONE_COLORS.values()}
     for strip in strips.values():
         assert tuple(strip.get_facecolor()[:3]) in allowed
 
@@ -537,9 +617,9 @@ def test_progress_window_widgets():
         assert btn_y + btn_h <= WINDOW_HEIGHT
         assert btn_y >= WINDOW_HEIGHT - 40
         assert btn_y > win._log_frame.winfo_y() + win._log_frame.winfo_height()
-        # Скроллбар журнала — как в UI Style Guide: фиолетовый ползунок
-        # (--a3) и стрелки ▲/▼, ширина 10 px
-        assert SCROLL_THUMB == '#7A5CFF'
+        # Скроллбар журнала — серый ползунок и стрелки ▲/▼ в палитре
+        # главного окна, ширина 10 px
+        assert SCROLL_THUMB == '#71838F'
         assert SCROLL_W == 10
         assert str(win._log_scroll.cget('width')) == str(SCROLL_W)
         # Скруглённая кнопка в стиле «Удалить» (картинки состояний, если PIL)
@@ -558,6 +638,24 @@ def test_progress_window_widgets():
             root.destroy()
         except tk.TclError:
             pass
+
+
+def test_progress_window_gray_palette():
+    """Окно прогресса — в тёмно-серой палитре главного окна, без «радуги»."""
+    import progress_window as pw
+
+    assert pw.BG == '#3C4043'
+    assert pw.PANEL_BG == '#2F3337'
+    assert pw.FG == '#ECEFF1'
+    assert pw.CANCEL_BG == '#56636A'
+    assert pw.CANCEL_HOVER == '#71838F'
+    assert pw.BAR_TRACK == '#262A2D'
+    # Перелив полосы — бирюзовый/голубой, без фиолетово-малинового Aurora
+    colors = [c.lower() for _, c in pw._AURORA_STOPS]
+    assert '#7A5CFF'.lower() not in colors
+    assert '#C45CE8'.lower() not in colors
+    assert '#00897b' in colors
+    assert pw.SCROLL_THUMB == '#71838F'
 
 
 def test_progress_window_reopens_each_load(viewer, monkeypatch):
@@ -749,6 +847,67 @@ def test_freq_checks_only_2d(viewer, sample_zip):
     assert all(not ax.get_visible() for ax in viewer.freq_check_axes)
 
 
+def test_freq_checks_enlarged(viewer, sample_zip):
+    """Чекбоксы «Частоты (2D)» крупные: шрифт и маркеры как в списке архивов."""
+    import main
+
+    _plot_2d(viewer, sample_zip)
+    assert viewer.freq_check_widgets
+    for chk in viewer.freq_check_widgets:
+        assert chk.labels
+        assert all(lbl.get_fontsize() >= main.FREQ_CHECK_FONT_SIZE
+                   for lbl in chk.labels)
+        frames = getattr(chk, '_frames', None)
+        assert frames is not None
+        assert frames.get_sizes()[0] >= main.FREQ_CHECK_MARKER_SIZE
+    assert viewer.freq_checks_title is not None
+    assert viewer.freq_checks_title.get_fontsize() >= 9
+
+
+def test_freq_checks_hidden_in_3d_with_artists(viewer, sample_zip):
+    """В 3D скрыты не только оси чекбоксов частот, но и маркеры/подписи."""
+    _plot_2d(viewer, sample_zip)
+    viewer._set_mode('3D')
+
+    assert all(not ax.get_visible() for ax in viewer.freq_check_axes)
+    for chk in viewer.freq_check_widgets:
+        assert all(not lbl.get_visible() for lbl in chk.labels)
+        assert not getattr(chk, '_frames').get_visible()
+        assert not getattr(chk, '_buttons').get_visible()
+
+    # Возврат в 2D (одна выбранная запись) — чекбоксы снова видны
+    viewer._set_mode('2D')
+    assert all(ax.get_visible() for ax in viewer.freq_check_axes)
+    for chk in viewer.freq_check_widgets:
+        assert all(lbl.get_visible() for lbl in chk.labels)
+
+
+def test_char_freq_labels_at_top(viewer, sample_zip):
+    """Подписи характерных частот — в верхней части 2D-графика, поверх спектра."""
+    _plot_2d(viewer, sample_zip)
+    labels = [t for t in viewer.ax.texts
+              if t.get_rotation() == 90 and t.get_text().strip()]
+    assert labels
+    assert all(t.get_position()[1] >= 0.35 for t in labels)
+    assert max(t.get_position()[1] for t in labels) >= 0.9
+    assert all(t.get_zorder() >= 5 for t in labels)
+
+
+def test_iso_gauge_labels_clear_of_bar(viewer, sample_zip):
+    """Подписи порогов ISO — крупные и расположены ниже цветной полосы."""
+    _plot_2d(viewer, sample_zip)
+    texts = [t for t in viewer.gauge_ax.texts
+             if t.get_text() in ('2.3', '4.5', '7.8')]
+    assert len(texts) == 3
+    for t in texts:
+        assert t.get_fontsize() >= 8
+        assert t.get_position()[1] < 0.5
+    bars = [p for p in viewer.gauge_ax.patches if p.get_y() > 0.4]
+    assert bars
+    bar_bottom = min(p.get_y() for p in bars)
+    assert bar_bottom > max(t.get_position()[1] for t in texts) + 0.15
+
+
 def test_envelope_toggle(viewer, sample_zip):
     """Кнопка «Огиб.»: демодуляция 5–10 кГц, пик BPFO и линии модели M2."""
     _plot_2d(viewer, sample_zip)
@@ -762,7 +921,7 @@ def test_envelope_toggle(viewer, sample_zip):
     viewer._envelope_click(None)
 
     assert viewer.show_envelope is True
-    assert viewer.env_btn.color == '#00897B'
+    assert viewer.env_btn.color == main.UI['btn_on']
     assert viewer.envelope_band == (5000.0, 10000.0)
     assert label in viewer.envelope_data
     freq, amp = viewer.envelope_data[label]
@@ -783,7 +942,7 @@ def test_envelope_toggle(viewer, sample_zip):
 
     viewer._envelope_click(None)
     assert viewer.show_envelope is False
-    assert viewer.env_btn.color == '#455A64'
+    assert viewer.env_btn.color == main.UI['btn_ghost']
     assert viewer.ax.get_xlabel() == 'Frequency (Hz)'
     assert all(ax.get_visible() for ax in viewer.freq_check_axes)
 
@@ -819,7 +978,7 @@ def test_cepstrum_toggle(viewer, sample_zip):
     viewer._cepstrum_click(None)
 
     assert viewer.show_cepstrum is True
-    assert viewer.cep_btn.color == '#00897B'
+    assert viewer.cep_btn.color == main.UI['btn_on']
     assert label in viewer.cepstrum_data
     quef, amp = viewer.cepstrum_data[label]
     peak_ms = float(quef[int(np.argmax(amp))])
@@ -836,7 +995,7 @@ def test_cepstrum_toggle(viewer, sample_zip):
 
     viewer._cepstrum_click(None)
     assert viewer.show_cepstrum is False
-    assert viewer.cep_btn.color == '#455A64'
+    assert viewer.cep_btn.color == main.UI['btn_ghost']
     assert viewer.ax.get_xlabel() == 'Frequency (Hz)'
     assert all(ax.get_visible() for ax in viewer.freq_check_axes)
 
@@ -904,17 +1063,17 @@ def test_pwm_note_generator_sensors(viewer, sample_zip):
     viewer.raw_values[label] = (np.zeros(4096), 25600.0)
     viewer._update_pwm_note()
     assert 'видна целиком' in viewer.pwm_note.get_text()
-    assert viewer.pwm_note.get_color() == '#2E7D32'
+    assert viewer.pwm_note.get_color() == main.STATUS_COLORS['ok']
 
     viewer.raw_values[label] = (np.zeros(5120), 5120.0)
     viewer._update_pwm_note()
     assert 'частично 28' in viewer.pwm_note.get_text()
-    assert viewer.pwm_note.get_color() == '#EF6C00'
+    assert viewer.pwm_note.get_color() == main.STATUS_COLORS['warn']
 
     viewer.raw_values[label] = (np.zeros(2560), 2560.0)
     viewer._update_pwm_note()
     assert 'не видна' in viewer.pwm_note.get_text()
-    assert viewer.pwm_note.get_color() == '#C62828'
+    assert viewer.pwm_note.get_color() == main.STATUS_COLORS['err']
 
     # Не генератор — строка скрыта
     viewer.current_sensor = 2
@@ -1026,8 +1185,8 @@ def test_channel_buttons_exist(viewer):
     """Три кнопки каналов; активен HIGH."""
     assert set(viewer.channel_buttons) == {'HIGH', 'FILTER', 'BOTH'}
     assert viewer.channel_mode == 'HIGH'
-    assert viewer.channel_buttons['HIGH'].color == '#00897B'
-    assert viewer.channel_buttons['FILTER'].color == '#455A64'
+    assert viewer.channel_buttons['HIGH'].color == main.UI['btn_on']
+    assert viewer.channel_buttons['FILTER'].color == main.UI['btn_ghost']
     assert viewer.conclusion_btn is not None
 
 
@@ -1078,7 +1237,9 @@ def _fake_archives(n=8):
 
 
 def test_archive_panel_scroll(viewer):
-    """Окно списка — 14 строк, прокрутка с клампингом, заголовок без диапазона."""
+    """Окно списка — ARCHIVE_ROWS строк, прокрутка с клампингом, заголовок без диапазона."""
+    import main
+
     viewer.archives = _fake_archives(20)
     viewer._update_checkboxes()
     assert viewer.archives_header.get_text() == 'Архивы [limit: 60]: 20'
@@ -1088,7 +1249,7 @@ def test_archive_panel_scroll(viewer):
     assert viewer.archives_header.get_text() == 'Архивы [limit: 60]: 20'
 
     viewer._scroll_archives(50)
-    assert viewer.archive_scroll == 6
+    assert viewer.archive_scroll == 20 - main.ARCHIVE_ROWS
 
     viewer._scroll_archives(-99)
     assert viewer.archive_scroll == 0
@@ -1143,13 +1304,16 @@ def test_archive_scroll_by_wheel(viewer):
 
 def test_archive_scrollbar_thumb(viewer):
     """Скролл-лента видна при переполнении, ползунок пропорционален окну."""
+    import main
+
     viewer.archives = _fake_archives(20)
     viewer._update_checkboxes()
     assert viewer.scroll_ax.get_visible() is True
-    assert abs(viewer.scroll_thumb.get_height() - 14 / 20) < 1e-9
-    assert abs(viewer.scroll_thumb.get_y() - (1 - 14 / 20)) < 1e-9
+    visible = main.ARCHIVE_ROWS
+    assert abs(viewer.scroll_thumb.get_height() - visible / 20) < 1e-9
+    assert abs(viewer.scroll_thumb.get_y() - (1 - visible / 20)) < 1e-9
 
-    viewer.archive_scroll = 6
+    viewer.archive_scroll = 20 - visible
     viewer._update_checkboxes()
     assert abs(viewer.scroll_thumb.get_y()) < 1e-9
 
@@ -1161,11 +1325,13 @@ def test_archive_scrollbar_thumb(viewer):
 
 def test_archive_scrollbar_drag(viewer):
     """Перетаскивание ползунка меняет позицию списка."""
+    import main
+
     viewer.archives = _fake_archives(20)
     viewer._update_checkboxes()
 
     viewer._scroll_to_y(0.0)      # низ ленты — конец списка
-    assert viewer.archive_scroll == 6
+    assert viewer.archive_scroll == 20 - main.ARCHIVE_ROWS
 
     viewer._scroll_to_y(1.0)      # верх ленты — начало списка
     assert viewer.archive_scroll == 0
@@ -1199,7 +1365,7 @@ def test_archive_zone_letters_colored(viewer):
     zone_texts = [t for t in viewer.check_axes.texts if t.get_text() == 'A']
     assert len(zone_texts) == 2 * 8
     assert zone_texts[0].get_fontweight() == 'bold'
-    assert zone_texts[0].get_color() == '#2E7D32'
+    assert zone_texts[0].get_color() == main.ZONE_COLORS['A']
 
 
 def test_selected_rows_are_highlighted(viewer):

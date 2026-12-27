@@ -47,18 +47,18 @@ from kubatron.monitor import (
 )
 from kubatron.store import Store, zone_thresholds
 
-# Тёмная палитра — как в окне Retrospective
-BG = '#2B2B2B'
-FG = '#E0E0E0'
-PANEL_BG = '#1E1E1E'
+# Светло-серая палитра — как в главном окне и окне Retrospective
+BG = '#3C4043'
+FG = '#ECEFF1'
+PANEL_BG = '#2F3337'
 
-ROW_BG_EVEN = '#2B2B2B'
-ROW_BG_ODD = '#262626'
-ROW_SELECTED = '#37474F'
-ROW_FRESH = '#2F3B40'
-HEADER_BG = '#37474F'
-BAR_BG = '#111111'
-BAR_BORDER = '#546E7A'
+ROW_BG_EVEN = '#3C4043'
+ROW_BG_ODD = '#363A3E'
+ROW_SELECTED = '#4C5A63'
+ROW_FRESH = '#454B50'
+HEADER_BG = '#4A565E'
+BAR_BG = '#2A2E31'
+BAR_BORDER = '#71838F'
 THRESHOLD_COLOR = '#CFD8DC'
 
 ZONE_TEXT_COLORS = {
