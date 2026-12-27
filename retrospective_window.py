@@ -52,6 +52,10 @@ from kubatron.store import (
     zone_for_velocity,
     zone_thresholds,
 )
+from progress_window import (
+    SCROLL_ARROW, SCROLL_ARROW_DIM, SCROLL_ARROW_H, SCROLL_ARROW_HOVER,
+    SCROLL_THUMB, SCROLL_THUMB_HOVER, SCROLL_THUMB_W, SCROLL_W,
+)
 
 # Цвета 8 датчиков: одинаковые на графике, в полосе под чекбоксом и в подписи
 SENSOR_COLORS = {
@@ -77,38 +81,41 @@ SENSOR_TEXT_COLORS = {
     8: '#BCAAA4',
 }
 
-# Цвета зон ISO — как в главном окне (main.ZONE_COLORS)
-ZONE_COLORS = {'A': '#2E7D32', 'B': '#F9A825', 'C': '#EF6C00', 'D': '#C62828'}
+# Цвета зон ISO — палитра индикатора зон окна Monitor (ZONE_BAR_COLORS)
+ZONE_COLORS = {'A': '#4CAF50', 'B': '#FDD835', 'C': '#FB8C00', 'D': '#E53935'}
 
 BG = '#3C4043'
 FG = '#ECEFF1'
 PANEL_BG = '#2F3337'
 
+# Гистограмма зон: тёмная палитра индикатора Monitor
+HIST_BG = PANEL_BG          # фон панели/графика
+HIST_AX_BG = '#2A2E31'      # фон поля шкал (BAR_BG монитора)
+HIST_GRID = '#5A6065'       # линии сетки и осей
+HIST_MUTED = '#9E9E9E'      # «н/д» (NOT_COMPUTED монитора)
+TABLE_BORDER = '#5A6065'    # рамка поля таблицы (как у списка архивов)
+
 # Файл настроек пользователя (общий с main.py: last_dir + ключи retro_*)
 SETTINGS_PATH = Path.home() / '.kubatron_settings.json'
 
-# Чекбоксы: ключ -> (ключ в JSON, значение по умолчанию)
+# Чекбоксы: ключ -> (ключ в JSON, значение по умолчанию).
+# Подсветка записи всегда включена и чекбоксом не управляется.
 SETTINGS_KEYS = {
     'order': 'retro_order',
     'window': 'retro_window',
-    'highlight': 'retro_highlight',
 }
 DEFAULT_OPTIONS = {
     'order': False,
     'window': False,
-    'highlight': True,
 }
 
 # Окно прокрутки в равномерном режиме, записей
 WINDOW_SIZE = 30
-# Период мигания маркеров выбранной записи, мс
-BLINK_MS = 400
 
 # Подсказки к чекбоксам
 OPTION_TOOLTIPS = {
     'order': 'X = 0…N−1 вместо дат, без временных провалов',
     'window': 'Окно 30 записей + горизонтальный скроллбар',
-    'highlight': 'Мигающие маркеры выбранной строки таблицы',
 }
 
 # Цвет и прозрачность линий границ годов на графике
@@ -282,6 +289,134 @@ class _Tooltip:
             self.tip = None
 
 
+class _PillScrollbar(tk.Canvas):
+    """Вертикальный скроллбар как в окне прогресса: ▲/▼ и ползунок-«пилюля»."""
+
+    def __init__(self, master: tk.Misc, command=None, **kwargs: Any) -> None:
+        kwargs.setdefault('width', SCROLL_W)
+        kwargs.setdefault('bg', PANEL_BG)
+        kwargs.setdefault('highlightthickness', 0)
+        kwargs.setdefault('bd', 0)
+        kwargs.setdefault('cursor', 'hand2')
+        super().__init__(master, **kwargs)
+        self._command = command
+        self._range = (0.0, 1.0)
+        self._hover = False
+        self._dragging = False
+        self.bind('<Configure>', lambda _e: self._draw())
+        self.bind('<Button-1>', self._press)
+        self.bind('<B1-Motion>', self._motion)
+        self.bind('<ButtonRelease-1>', self._release)
+        self.bind('<Enter>', self._enter)
+        self.bind('<Leave>', self._leave)
+        self.bind('<MouseWheel>', self._wheel)
+
+    def set(self, first: Any, last: Any) -> None:
+        """Вызывается Treeview через yscrollcommand."""
+        try:
+            self._range = (float(first), float(last))
+        except (TypeError, ValueError):
+            return
+        self._draw()
+
+    @staticmethod
+    def _track(height: int) -> Tuple[int, int]:
+        """Область трека между стрелками: (top, height)."""
+        top = SCROLL_ARROW_H + 1
+        return top, max(1, height - 2 * SCROLL_ARROW_H - 2)
+
+    def _draw(self) -> None:
+        try:
+            self.delete('all')
+            height = self.winfo_height()
+        except tk.TclError:
+            return
+        if height <= 2 * SCROLL_ARROW_H + 4:
+            return
+        cx = SCROLL_W / 2
+        first, last = self._range
+        scrollable = (last - first) < 0.999
+        color = SCROLL_ARROW_HOVER if self._hover else SCROLL_ARROW
+        if not scrollable:
+            color = SCROLL_ARROW_DIM
+        try:
+            self.create_polygon(
+                cx - 4, SCROLL_ARROW_H - 3, cx + 4, SCROLL_ARROW_H - 3,
+                cx, 2, fill=color, outline='', tags=('arrow', 'arrow_up'))
+            self.create_polygon(
+                cx - 4, height - SCROLL_ARROW_H + 3,
+                cx + 4, height - SCROLL_ARROW_H + 3,
+                cx, height - 2, fill=color, outline='',
+                tags=('arrow', 'arrow_down'))
+            if not scrollable:
+                return
+            top, track_h = self._track(height)
+            y0 = top + first * track_h
+            y1 = top + last * track_h
+            min_h = SCROLL_THUMB_W + 4
+            if y1 - y0 < min_h:
+                y1 = min(top + track_h, y0 + min_h)
+                y0 = max(top, y1 - min_h)
+            thumb_color = SCROLL_THUMB_HOVER if self._hover else SCROLL_THUMB
+            r = SCROLL_THUMB_W / 2
+            self.create_line(cx, y0 + r, cx, y1 - r, width=SCROLL_THUMB_W,
+                             fill=thumb_color, capstyle=tk.ROUND,
+                             tags='thumb')
+        except tk.TclError:
+            pass
+
+    def _scroll_by(self, steps: int) -> None:
+        if self._command:
+            self._command('scroll', steps, 'units')
+
+    def _press(self, event: Any) -> None:
+        try:
+            height = max(1, self.winfo_height())
+        except tk.TclError:
+            return
+        if event.y < SCROLL_ARROW_H:
+            self._scroll_by(-3)
+            return
+        if event.y > height - SCROLL_ARROW_H:
+            self._scroll_by(3)
+            return
+        self._dragging = True
+        self._drag_to(event.y)
+
+    def _motion(self, event: Any) -> None:
+        if self._dragging:
+            self._drag_to(event.y)
+
+    def _release(self, _event: Any = None) -> None:
+        self._dragging = False
+
+    def _drag_to(self, y: float) -> None:
+        try:
+            height = max(1, self.winfo_height())
+        except tk.TclError:
+            return
+        first, last = self._range
+        span = last - first
+        if span >= 0.999 or not self._command:
+            return
+        top, track_h = self._track(height)
+        frac = (y - top) / track_h - span / 2.0
+        frac = max(0.0, min(1.0 - span, frac))
+        self._command('moveto', frac)
+
+    def _enter(self, _event: Any = None) -> None:
+        self._hover = True
+        self._draw()
+
+    def _leave(self, _event: Any = None) -> None:
+        self._hover = False
+        self._draw()
+
+    def _wheel(self, event: Any) -> None:
+        steps = int(-event.delta / 120) or (-1 if event.delta > 0 else 1)
+        self._scroll_by(steps * 3)
+
+
 def attach_tooltip(widget: tk.Misc, text: str) -> tk.Misc:
     """Прикрепить подсказку к виджету и вернуть сам виджет."""
     widget._tooltip = _Tooltip(widget, text)  # type: ignore[attr-defined]
@@ -321,11 +456,10 @@ class RetrospectiveWindow:
         self._filter_from: Optional[date] = None
         self._filter_to: Optional[date] = None
 
-        # Подсветка выбранной записи
+        # Подсветка выбранной записи (всегда включена) и точка под курсором
         self._selected_record_id: Optional[int] = None
-        self._blink_job: Optional[str] = None
-        self._blink_state = True
         self._highlight = None
+        self._hover_marker = None
         self._vline = None
 
         # Прокрутка равномерной шкалы
@@ -529,7 +663,7 @@ class RetrospectiveWindow:
         )
         self.export_btn.pack(side=tk.LEFT)
 
-        # Полоса режимов: 3 чекбокса + фильтр по датам + сброс
+        # Полоса режимов: 2 чекбокса + фильтр по датам + сброс
         options = tk.Frame(self.root, bg=BG)
         options.pack(fill=tk.X, padx=10, pady=(0, 2))
 
@@ -537,16 +671,12 @@ class RetrospectiveWindow:
             master=self.root, value=bool(self._options_state['order']))
         self._window_var = tk.BooleanVar(
             master=self.root, value=bool(self._options_state['window']))
-        self._highlight_var = tk.BooleanVar(
-            master=self.root, value=bool(self._options_state['highlight']))
 
         self._option_check(options, 'order', 'По порядку записей',
                            self._order_var).pack(side=tk.LEFT, padx=(0, 6))
         window_check = self._option_check(
             options, 'window', 'Фикс. шаг + прокрутка', self._window_var)
-        window_check.pack(side=tk.LEFT, padx=(0, 6))
-        self._option_check(options, 'highlight', 'Подсветка записи',
-                           self._highlight_var).pack(side=tk.LEFT, padx=(0, 12))
+        window_check.pack(side=tk.LEFT, padx=(0, 12))
 
         tk.Label(options, text='Даты с', bg=BG, fg='#B0BEC5',
                  font=('Segoe UI', 8)).pack(side=tk.LEFT)
@@ -603,14 +733,33 @@ class RetrospectiveWindow:
 
         style.configure('Retro.Treeview', background=PANEL_BG,
                         fieldbackground=PANEL_BG, foreground=FG,
-                        rowheight=22, font=('Consolas', 9))
+                        rowheight=22, font=('Consolas', 9),
+                        borderwidth=0, relief='flat')
         style.configure('Retro.Treeview.Heading', background='#4A565E',
-                        foreground='white', font=('Segoe UI', 9, 'bold'))
+                        foreground='white', font=('Segoe UI', 9, 'bold'),
+                        borderwidth=0, relief='flat')
         style.map('Retro.Treeview',
-                  background=[('selected', '#1565C0')],
+                  background=[('selected', '#4C5A63')],
                   foreground=[('selected', 'white')])
+        # clam-тема подсвечивает заголовок при наведении светлым — гасим
+        style.map('Retro.Treeview.Heading',
+                  background=[('active', '#4A565E')],
+                  foreground=[('active', 'white')])
+        try:
+            style.layout('Retro.Treeview',
+                         [('Treeview.treearea', {'sticky': 'nswe'})])
+        except tk.TclError:
+            pass
 
-        columns = ('number', 'recorded_at', 'rpm', 'power', 'zones', 'velocities')
+        # Поле таблицы в рамке, как список архивов главного окна;
+        # колонки компактные, сгруппированы слева, stretch=False —
+        # свободное место справа остаётся под будущие тренды 01–08.
+        self.table_box = tk.Frame(
+            self.table_frame, bg=PANEL_BG,
+            highlightbackground=TABLE_BORDER, highlightthickness=1, bd=0)
+        self.table_box.pack(fill=tk.BOTH, expand=True)
+        columns = ('number', 'recorded_at', 'rpm', 'power', 'zones',
+                   'velocities', 'trends')
         headings = {
             'number': '№ записи',
             'recorded_at': 'Дата и время',
@@ -618,35 +767,47 @@ class RetrospectiveWindow:
             'power': 'кВт',
             'zones': 'Зоны 01–08',
             'velocities': 'Виброскорость 01–08, мм/с',
+            'trends': '',
         }
         widths = {
-            'number': 80, 'recorded_at': 150, 'rpm': 60, 'power': 60,
-            'zones': 150, 'velocities': 440,
+            'number': 64, 'recorded_at': 140, 'rpm': 48, 'power': 48,
+            'zones': 116, 'velocities': 336,
         }
         self.tree = ttk.Treeview(
-            self.table_frame, columns=columns, show='headings', height=8,
+            self.table_box, columns=columns, show='headings', height=8,
             style='Retro.Treeview',
         )
         for col in columns:
+            if col == 'trends':
+                self.tree.heading(col, text='')
+                self.tree.column(col, width=120, minwidth=80, anchor='w',
+                                 stretch=True)
+                continue
             self.tree.heading(col, text=headings[col],
                               command=lambda c=col: self._sort_by(c))
             anchor = 'w' if col in ('recorded_at', 'zones', 'velocities') else 'center'
-            self.tree.column(col, width=widths[col], anchor=anchor)
+            self.tree.column(col, width=widths[col], anchor=anchor,
+                             stretch=False)
 
-        scrollbar = ttk.Scrollbar(self.table_frame, orient=tk.VERTICAL,
-                                  command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scrollbar.set)
+        self.table_scrollbar = _PillScrollbar(
+            self.table_box, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=self.table_scrollbar.set)
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.table_scrollbar.pack(side=tk.RIGHT, fill=tk.Y,
+                                  padx=(0, 2), pady=2)
+        self.tree.bind('<MouseWheel>', self._on_tree_wheel)
         self.tree.tag_configure('zone_B', background='#3A3520')
         self.tree.tag_configure('zone_C', background='#4A2B12')
         self.tree.tag_configure('zone_D', background='#4A1818')
         self.tree.tag_configure('nodata', foreground='#9E9E9E')
         self.tree.bind('<<TreeviewSelect>>', self._on_tree_select)
 
-        self.hist_fig = Figure(figsize=(4.4, 2.4), dpi=100, facecolor='white')
+        self.hist_fig = Figure(figsize=(4.4, 2.4), dpi=100, facecolor=HIST_BG)
         self.hist_ax = self.hist_fig.add_subplot(111)
+        self.hist_ax.set_facecolor(HIST_AX_BG)
         self.hist_canvas = FigureCanvasTkAgg(self.hist_fig, master=self.hist_frame)
+        self.hist_canvas.get_tk_widget().configure(
+            bg=HIST_BG, highlightthickness=0, bd=0)
         self.hist_canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
         self.hist_canvas.mpl_connect('motion_notify_event', self._on_hist_motion)
         tk.Label(
@@ -719,23 +880,16 @@ class RetrospectiveWindow:
         return {
             'order': bool(self._order_var.get()),
             'window': bool(self._window_var.get()),
-            'highlight': bool(self._highlight_var.get()),
         }
 
     def _on_option_changed(self) -> None:
-        """Обработчик чекбоксов: шкала, прокрутка, подсветка."""
+        """Обработчик чекбоксов: шкала и прокрутка (подсветка всегда включена)."""
         order = bool(self._order_var.get())
         if not order:
             self._window_var.set(False)
             self._scroll_start = 0
         self._option_checks['window'].configure(
             state=tk.NORMAL if order else tk.DISABLED)
-        if not self._highlight_var.get():
-            self._stop_blink()
-            if self._highlight is not None:
-                self._highlight.set_visible(False)
-            if self._vline is not None:
-                self._vline.set_visible(False)
         save_retro_settings(self._options(), self.settings_path)
         self._redraw_chart()
 
@@ -966,7 +1120,7 @@ class RetrospectiveWindow:
             self._scan_service.stop()
         except Exception:
             pass
-        for job in (self._scan_events_job, self._scan_tick_job, self._blink_job):
+        for job in (self._scan_events_job, self._scan_tick_job):
             if job is not None:
                 try:
                     self.root.after_cancel(job)
@@ -974,7 +1128,6 @@ class RetrospectiveWindow:
                     pass
         self._scan_events_job = None
         self._scan_tick_job = None
-        self._blink_job = None
         try:
             self.store.close()
         except Exception:
@@ -1116,6 +1269,7 @@ class RetrospectiveWindow:
         ax = self.ax
         ax.clear()
         self._highlight = None
+        self._hover_marker = None
         self._vline = None
         self._gap_points = []
         self._year_lines = []
@@ -1168,7 +1322,6 @@ class RetrospectiveWindow:
         self._chart_points = []
         self._record_by_id = {int(rec.id): rec for rec in self._records}
         self._x_by_id = {}
-        markevery = markevery_for(len(self._records))
         plotted = False
 
         for sid in range(1, 9):
@@ -1190,7 +1343,7 @@ class RetrospectiveWindow:
                 if level is not None and level.velocity_mm_s is not None:
                     y = velocity_to_level(level.velocity_mm_s, thresholds=thresholds)
                 if y is None:
-                    # Разрыв линии: NOT_COMPUTED → nan + серый маркер × на 0
+                    # Разрыв линии: NOT_COMPUTED → nan (без маркеров на графике)
                     xs.append(x)
                     ys.append(np.nan)
                     gap_xs.append(x)
@@ -1201,19 +1354,13 @@ class RetrospectiveWindow:
                     'x': x, 'y': y, 'record': rec, 'level': level,
                 })
             if xs:
-                # Подпись линии — для тултипа; легенда в графике не нужна:
-                # цвета датчиков показаны полосами под чекбоксами.
+                # Чистые линии без точек: маркеры появляются только при
+                # наведении (hover) или клике (подсветка записи).
                 ax.plot(
-                    xs, ys, marker='o', ms=4, lw=1.6,
+                    xs, ys, lw=1.6,
                     color=SENSOR_COLORS[sid], label=f'{sid:02d}', zorder=3,
-                    markevery=markevery,
                 )
                 if gap_xs:
-                    ax.plot(
-                        gap_xs, [0.0] * len(gap_xs), linestyle='none',
-                        marker='x', ms=5, mew=1.2, color='#9E9E9E', zorder=2,
-                        markevery=markevery,
-                    )
                     self._gap_points.extend(gap_xs)
                 plotted = True
 
@@ -1456,16 +1603,21 @@ class RetrospectiveWindow:
         self.canvas.draw_idle()
 
     # ------------------------------------------------------------------
-    # Подсветка выбранной записи
+    # Подсветка выбранной записи и точка под курсором
     # ------------------------------------------------------------------
     def _create_highlight_artists(self) -> None:
-        """Создать маркеры подсветки и вертикальную линию после ax.clear()."""
+        """Создать маркеры подсветки, hover-точку и вертикальную линию."""
         if not self._records:
             self._highlight = None
+            self._hover_marker = None
             self._vline = None
             return
         self._highlight, = self.ax.plot(
             [], [], 'o', ms=9, mec='white', mew=1.5, zorder=10, ls='none')
+        # Точка под курсором: одна, цвет датчика, поверх линий
+        self._hover_marker, = self.ax.plot(
+            [], [], 'o', ms=8, mfc='white', mec='white', mew=1.2,
+            zorder=12, ls='none', visible=False)
         # x0 внутри диапазона данных: невидимая линия не должна растягивать
         # автошкалу дат до 1970 года
         x0 = next(iter(self._x_by_id.values()), 0.0)
@@ -1473,16 +1625,11 @@ class RetrospectiveWindow:
             x0, color='#1565C0', lw=1.2, ls='--', alpha=0.85, zorder=9,
             visible=False)
         self._highlight.set_visible(False)
-        if self._selected_record_id is not None and self._highlight_var.get():
+        if self._selected_record_id is not None:
             self._update_highlight_data()
-            self._highlight.set_visible(self._blink_state)
+            self._highlight.set_visible(True)
             if self._vline is not None:
                 self._vline.set_visible(True)
-            if self._blink_job is None:
-                try:
-                    self._blink_job = self.root.after(BLINK_MS, self._blink_tick)
-                except tk.TclError:
-                    self._blink_job = None
 
     def _update_highlight_data(self) -> None:
         """Собрать (x, y) включённых датчиков выбранной записи."""
@@ -1512,7 +1659,7 @@ class RetrospectiveWindow:
         self._highlight.set_data(xs, ys)
         if self._vline is not None:
             self._vline.set_xdata([x, x])
-            self._vline.set_visible(bool(self._highlight_var.get()))
+            self._vline.set_visible(True)
 
     def _on_tree_select(self, event=None) -> None:
         """Выбор строки таблицы → подсветка записи на графике."""
@@ -1531,56 +1678,19 @@ class RetrospectiveWindow:
         self._start_highlight()
 
     def _start_highlight(self) -> None:
-        """Показать маркеры/линию выбранной записи и запустить мигание."""
-        self._stop_blink()
-        if not self._highlight_var.get():
-            if self._highlight is not None:
-                self._highlight.set_visible(False)
-            if self._vline is not None:
-                self._vline.set_visible(False)
-            return
+        """Показать точки/линию выбранной записи (постоянно, без мигания)."""
+        self._hide_hover_marker()
         self._update_highlight_data()
         if self._highlight is not None:
-            self._blink_state = True
             self._highlight.set_visible(True)
             if self._vline is not None:
                 self._vline.set_visible(True)
             self.canvas.draw_idle()
-            try:
-                self._blink_job = self.root.after(BLINK_MS, self._blink_tick)
-            except tk.TclError:
-                self._blink_job = None
-
-    def _blink_tick(self) -> None:
-        """Переключить видимость маркеров (таймер 400 мс)."""
-        self._blink_job = None
-        if self._selected_record_id is None or not self._highlight_var.get():
-            if self._highlight is not None:
-                self._highlight.set_visible(False)
-            return
-        self._blink_state = not self._blink_state
-        if self._highlight is not None:
-            self._highlight.set_visible(self._blink_state)
-        self.canvas.draw_idle()
-        try:
-            self._blink_job = self.root.after(BLINK_MS, self._blink_tick)
-        except tk.TclError:
-            self._blink_job = None
-
-    def _stop_blink(self) -> None:
-        """Остановить таймер мигания."""
-        if self._blink_job is not None:
-            try:
-                self.root.after_cancel(self._blink_job)
-            except Exception:
-                pass
-            self._blink_job = None
 
     def _clear_highlight(self, reset_selection: bool = False) -> None:
-        """Снять подсветку и остановить мигание."""
-        self._stop_blink()
+        """Снять подсветку и скрыть hover-точку."""
         self._selected_record_id = None
-        self._blink_state = True
+        self._hide_hover_marker(draw=False)
         if self._highlight is not None:
             self._highlight.set_visible(False)
         if self._vline is not None:
@@ -1592,6 +1702,27 @@ class RetrospectiveWindow:
                     self.tree.selection_remove(*selection)
             except tk.TclError:
                 pass
+
+    def _hide_hover_marker(self, draw: bool = True) -> None:
+        """Скрыть точку под курсором."""
+        if self._hover_marker is None:
+            return
+        if self._hover_marker.get_visible():
+            self._hover_marker.set_visible(False)
+            if draw:
+                self.canvas.draw_idle()
+
+    def _show_hover_marker(self, point: Dict[str, Any]) -> None:
+        """Показать точку на ближайшей записи под курсором."""
+        if self._hover_marker is None:
+            return
+        level = point.get('level')
+        sid = int(getattr(level, 'sensor_id', 0) or 0)
+        self._hover_marker.set_data([point['x']], [point['y']])
+        self._hover_marker.set_markerfacecolor(SENSOR_COLORS.get(sid, '#FFFFFF'))
+        self._hover_marker.set_markeredgecolor('white')
+        self._hover_marker.set_visible(True)
+        self.canvas.draw_idle()
 
     def _reset_view(self) -> None:
         """Сброс выделения и масштаба (кнопка «Сброс» / двойной клик)."""
@@ -1621,9 +1752,16 @@ class RetrospectiveWindow:
     def _on_mouse_move(self, event) -> None:
         best = self._nearest_point(event)
         if best is None:
+            self._hide_hover_marker()
             return
         rec = best['record']
         level = best['level']
+        # Точка под курсором: если запись уже зафиксирована кликом,
+        # её маркеры и так видны — не дублируем.
+        if getattr(rec, 'id', None) != self._selected_record_id:
+            self._show_hover_marker(best)
+        else:
+            self._hide_hover_marker()
         rpm = f'{rec.rpm:.0f}' if rec.rpm is not None else '—'
         power = f'{rec.power_kw:.0f}' if rec.power_kw is not None else '—'
         velocity = (f'{level.velocity_mm_s:.2f}'
@@ -1647,7 +1785,11 @@ class RetrospectiveWindow:
         self._start_highlight()
 
     def _on_chart_click(self, event) -> None:
-        """Клик по точке графика → строка таблицы; двойной клик → сброс."""
+        """Клик по точке графика → строка таблицы; двойной клик → сброс.
+
+        Клик в пустом месте графика снимает подсветку: точка остаётся,
+        пока не кликнуть в другом месте.
+        """
         if event.inaxes is not self.ax:
             return
         if getattr(event, 'dblclick', False):
@@ -1655,6 +1797,9 @@ class RetrospectiveWindow:
             return
         best = self._nearest_point(event)
         if best is None:
+            if self._selected_record_id is not None:
+                self._clear_highlight(reset_selection=True)
+                self.canvas.draw_idle()
             return
         self._select_record_in_table(best['record'])
 
@@ -1710,6 +1855,14 @@ class RetrospectiveWindow:
         return '; '.join(
             '—' if v is None else f'{v:.2f}' for v in rec.velocities())
 
+    def _on_tree_wheel(self, event: Any) -> None:
+        """Прокрутка таблицы колесом мыши."""
+        try:
+            steps = int(-event.delta / 120) or (-1 if event.delta > 0 else 1)
+            self.tree.yview_scroll(steps * 3, 'units')
+        except tk.TclError:
+            pass
+
     def _fill_table(self) -> None:
         for item in self.tree.get_children():
             self.tree.delete(item)
@@ -1760,19 +1913,25 @@ class RetrospectiveWindow:
         self._draw_zone_histogram()
 
     def _draw_zone_histogram(self) -> None:
-        """Гистограмма: 8 групп × 4 столбца (доля записей, %) + «н/д N»."""
+        """Гистограмма: 8 групп × 4 столбца (доля записей, %) + «н/д N».
+
+        Тёмная палитра индикатора зон окна Monitor: фон панели, тёмное поле
+        шкал, белый шрифт, цвета зон A/B/C/D как ZONE_BAR_COLORS.
+        """
         ax = self.hist_ax
         ax.clear()
+        self.hist_fig.set_facecolor(HIST_BG)
+        ax.set_facecolor(HIST_AX_BG)
         self._hist_bars = {}
         total = self._zone_total
         if total <= 0:
             ax.text(0.5, 0.5, 'Нет записей для статистики зон',
                     transform=ax.transAxes, ha='center', va='center',
-                    color='#777777', fontsize=9)
+                    color=FG, fontsize=9)
             ax.set_xticks([])
             ax.set_yticks([])
             ax.set_title('Статистика зон A/B/C/D', fontsize=9,
-                         fontweight='bold', pad=6)
+                         fontweight='bold', pad=6, color=FG)
             self.hist_fig.subplots_adjust(left=0.10, right=0.98,
                                           top=0.86, bottom=0.30)
             self.hist_canvas.draw_idle()
@@ -1790,33 +1949,43 @@ class RetrospectiveWindow:
                 bars,
                 fmt=lambda v: (str(int(round(v * total / 100.0)))
                                if v > 0 else ''),
-                fontsize=7, padding=2, color='#212121',
+                fontsize=7, padding=2, color=FG,
             )
             for rect, sid in zip(bars, xs):
                 self._hist_bars[(sid, zone)] = rect
 
         ax.set_xticks(xs)
-        ax.set_xticklabels([f'{sid:02d}' for sid in xs], fontsize=8)
-        ax.set_ylabel('Доля записей, %', fontsize=8)
-        ax.set_xlabel('Датчики', fontsize=8, labelpad=2)
+        ax.set_xticklabels([f'{sid:02d}' for sid in xs], fontsize=8,
+                           color=FG)
+        ax.set_ylabel('Доля записей, %', fontsize=8, color=FG)
+        ax.set_xlabel('Датчики', fontsize=8, labelpad=2, color=FG)
         ax.set_ylim(0, 110)
         ax.set_title(f'Статистика зон A/B/C/D (записей: {total})',
-                     fontsize=9, fontweight='bold', pad=6)
-        ax.grid(True, axis='y', alpha=0.25)
-        ax.tick_params(axis='y', labelsize=7)
+                     fontsize=9, fontweight='bold', pad=6, color=FG)
+        ax.set_axisbelow(True)
+        ax.grid(True, axis='y', color=HIST_GRID, alpha=0.55)
+        ax.tick_params(axis='x', labelsize=8, colors=FG, labelcolor=FG)
+        ax.tick_params(axis='y', labelsize=7, colors=FG, labelcolor=FG)
+        for side in ('top', 'right'):
+            ax.spines[side].set_visible(False)
+        for side in ('left', 'bottom'):
+            ax.spines[side].set_color(HIST_GRID)
         for sid in xs:
             not_computed = self._zone_stats[sid].get('NOT_COMPUTED', 0)
             if not_computed > 0:
                 ax.annotate(
                     f'н/д {not_computed}', xy=(sid, 0), xytext=(0, -14),
                     textcoords='offset points', ha='center', va='top',
-                    fontsize=7, color='#9E9E9E', annotation_clip=False,
+                    fontsize=7, color=HIST_MUTED, annotation_clip=False,
                 )
         # Описание цветов — под словом «Датчики», вне области шкал,
         # чтобы не перекрывать подписи столбцов и верхнюю границу.
-        ax.legend(ncol=4, fontsize=7, loc='upper center', frameon=False,
-                  handlelength=1.0, columnspacing=0.8, borderaxespad=0.0,
-                  bbox_to_anchor=(0.5, -0.24))
+        legend = ax.legend(ncol=4, fontsize=7, loc='upper center',
+                           frameon=False, handlelength=1.0,
+                           columnspacing=0.8, borderaxespad=0.0,
+                           bbox_to_anchor=(0.5, -0.24))
+        for text in legend.get_texts():
+            text.set_color(FG)
         self.hist_fig.subplots_adjust(left=0.10, right=0.98,
                                       top=0.86, bottom=0.30)
         self.hist_canvas.draw_idle()
@@ -2045,7 +2214,6 @@ __all__ = [
     'SETTINGS_PATH',
     'DEFAULT_OPTIONS',
     'WINDOW_SIZE',
-    'BLINK_MS',
     'OPTION_TOOLTIPS',
     'YEAR_LINE_COLOR',
     'YEAR_LINE_ALPHA',

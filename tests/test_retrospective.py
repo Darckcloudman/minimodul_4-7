@@ -218,11 +218,12 @@ class TestOptions:
     def test_default_checkboxes(self, window):
         assert window._order_var.get() is False
         assert window._window_var.get() is False
-        assert window._highlight_var.get() is True
         assert str(window._option_checks['window'].cget('state')) == 'disabled'
-        # Чекбокса «Статистика зон» больше нет — статистика всегда включена
-        assert set(window._option_checks) == {'order', 'window', 'highlight'}
+        # Чекбокса «Статистика зон» больше нет — статистика всегда включена;
+        # чекбокса «Подсветка записи» тоже нет — подсветка всегда включена.
+        assert set(window._option_checks) == {'order', 'window'}
         assert not hasattr(window, '_zones_var')
+        assert not hasattr(window, '_highlight_var')
         assert window._hist_visible is True
         assert str(window.hist_frame) in tuple(
             str(p) for p in window.paned.panes())
@@ -357,18 +358,15 @@ class TestHighlight:
         assert len(xs) == 8
         assert len(ys) == 8
         assert window._vline.get_visible() is True
-        assert window._blink_job is not None
         assert window._highlight.get_visible() is True
-
-        window._blink_tick()
-        assert window._highlight.get_visible() is False
-        assert window._blink_job is not None
-        window._blink_tick()
+        # Подсветка постоянная (без мигания): остаётся видимой
+        assert not hasattr(window, '_blink_job')
+        window.canvas.draw()
         assert window._highlight.get_visible() is True
 
         window._clear_highlight(reset_selection=True)
         assert window._selected_record_id is None
-        assert window._blink_job is None
+        assert window._highlight.get_visible() is False
         assert window._vline.get_visible() is False
         assert window.tree.selection() == ()
 
@@ -382,19 +380,18 @@ class TestHighlight:
         xs, _ys = window._highlight.get_data()
         assert len(xs) == 7
         assert window._vline.get_visible() is True
-        assert window._blink_job is not None
+        assert window._highlight.get_visible() is True
 
-    def test_highlight_checkbox_off_hides(self, window):
+    def test_highlight_always_enabled_without_checkbox(self, window):
+        """Чекбокса подсветки нет, подсветка не отключается настройками."""
+        assert 'highlight' not in window._option_checks
         iid = window.tree.get_children()[0]
         window.tree.selection_set(iid)
         window._on_tree_select()
-        window._highlight_var.set(False)
         window._on_option_changed()
 
-        assert window._blink_job is None
-        assert window._highlight.get_visible() is False
-        assert window._vline.get_visible() is False
-        # выделение в таблице сохраняется
+        assert window._highlight.get_visible() is True
+        assert window._vline.get_visible() is True
         assert window.tree.selection() == (iid,)
 
     def test_chart_click_selects_table_row(self, window):
@@ -409,6 +406,51 @@ class TestHighlight:
         assert window.tree.selection() == (str(rec.id),)
         assert window._selected_record_id == rec.id
         assert window._highlight.get_visible() is True
+
+    def test_click_empty_area_clears_highlight(self, window):
+        """Клик в пустом месте графика снимает зафиксированную подсветку."""
+        window.canvas.draw()
+        point = window._chart_points[0]
+        px, py = window.ax.transData.transform((point['x'], point['y']))
+        window._on_chart_click(SimpleNamespace(
+            inaxes=window.ax, x=px, y=py, dblclick=False, button=1))
+        assert window._selected_record_id is not None
+
+        # Точка далеко от всех линий/записей
+        window._on_chart_click(SimpleNamespace(
+            inaxes=window.ax, x=1.0, y=1.0, dblclick=False, button=1))
+        assert window._selected_record_id is None
+        assert window._highlight.get_visible() is False
+        assert window._vline.get_visible() is False
+        assert window.tree.selection() == ()
+
+    def test_hover_shows_point_only_under_cursor(self, window):
+        """На графике нет точек; точка появляется при наведении на линию."""
+        window.canvas.draw()
+        # Основные линии — без маркеров
+        main_lines = [l for l in window.ax.lines
+                      if l.get_label() in {f'{sid:02d}' for sid in range(1, 9)}]
+        assert main_lines
+        assert all(l.get_marker() in ('', 'None', None) for l in main_lines)
+
+        assert window._hover_marker is not None
+        assert window._hover_marker.get_visible() is False
+
+        point = window._chart_points[0]
+        px, py = window.ax.transData.transform((point['x'], point['y']))
+        window._on_mouse_move(SimpleNamespace(inaxes=window.ax, x=px, y=py))
+
+        assert window._hover_marker.get_visible() is True
+        xs, ys = window._hover_marker.get_data()
+        assert list(xs) == [point['x']]
+        assert list(ys) == [point['y']]
+        assert mcolors.to_rgb(
+            window._hover_marker.get_markerfacecolor()) == pytest.approx(
+                mcolors.to_rgb(SENSOR_COLORS[point['level'].sensor_id]))
+
+        # Курсор ушёл с графика — точка скрыта
+        window._on_mouse_move(SimpleNamespace(inaxes=window.ax, x=1.0, y=1.0))
+        assert window._hover_marker.get_visible() is False
 
     def test_double_click_resets(self, window):
         iid = window.tree.get_children()[0]
@@ -518,8 +560,12 @@ class TestNotComputed:
         texts = [t.get_text() for t in window.hist_ax.texts]
         assert 'н/д 1' in texts
 
-        # серые маркеры × на уровне 0 и разрыв линии датчика 01
-        assert any(line.get_marker() == 'x' for line in window.ax.lines)
+        # На графике нет маркеров (ни «o», ни «×»): только разрыв линии 01
+        data_lines = [l for l in window.ax.lines
+                      if l.get_label() in {f'{sid:02d}' for sid in range(1, 9)}]
+        assert data_lines
+        assert all(l.get_marker() in ('', 'None', None) for l in data_lines)
+        assert not any(l.get_marker() in ('x', 'X') for l in window.ax.lines)
         line = [l for l in window.ax.lines if l.get_label() == '01'][0]
         assert any(np.isnan(v) for v in line.get_ydata())
         assert len(window._gap_points) == 1
@@ -578,26 +624,27 @@ class TestFilterExportSettings:
     def test_options_persist_in_settings(self, window):
         window._order_var.set(True)
         window._window_var.set(True)
-        window._highlight_var.set(False)
         window._on_option_changed()
 
         data = json.loads(window.settings_path.read_text(encoding='utf-8'))
         assert data['retro_order'] is True
         assert data['retro_window'] is True
-        assert data['retro_highlight'] is False
+        # Настройка подсветки больше не хранится: она всегда включена
+        assert 'retro_highlight' not in data
         assert 'retro_zones' not in data
         loaded = load_retro_settings(window.settings_path)
-        assert loaded == {'order': True, 'window': True,
-                          'highlight': False}
+        assert loaded == {'order': True, 'window': True}
 
-        # общий JSON: чужие ключи (last_dir) не затираются
+        # общий JSON: чужие ключи (last_dir) не затираются;
+        # старый retro_highlight игнорируется
         window.settings_path.write_text(json.dumps({
             'last_dir': 'D:/x', 'retro_order': True,
+            'retro_highlight': False,
         }), encoding='utf-8')
         loaded = load_retro_settings(window.settings_path)
         assert loaded['order'] is True
         assert loaded['window'] is False
-        assert loaded['highlight'] is True
+        assert 'highlight' not in loaded
 
     def test_markevery_thins_large_series(self):
         assert markevery_for(100) == 1
@@ -942,3 +989,52 @@ class TestToolbarAndSingleton:
             assert second.wtg_combo.get() == 'WTG2 (2)'
         finally:
             close_retrospective_window()
+
+
+class TestTableAndHistDesign:
+    def test_table_columns_compact_and_left_grouped(self, window):
+        """Колонки таблицы компактные, сгруппированы слева; справа место под тренды."""
+        columns = tuple(window.tree['columns'])
+        assert columns[-1] == 'trends'
+        total = 0
+        for col in columns[:-1]:
+            info = window.tree.column(col)
+            assert info['stretch'] in (False, 0)
+            total += int(info['width'])
+        # Прежние ширины давали 940 px; теперь узкие колонки идут подряд слева
+        assert total <= 800
+        assert window.tree.column('trends')['stretch'] in (True, 1)
+        assert window.tree.heading('trends')['text'] == ''
+        # Значения строк не изменились: 6 колонок данных
+        iid = window.tree.get_children()[0]
+        assert len(window.tree.item(iid)['values']) == 6
+
+    def test_table_has_pill_scrollbar(self, window):
+        """Скроллбар таблицы — как в окне прогресса (▲/▼ + ползунок-«пилюля»)."""
+        import retrospective_window as rw
+        assert isinstance(window.table_scrollbar, rw._PillScrollbar)
+        assert int(window.table_scrollbar.cget('width')) == rw.SCROLL_W
+        assert window.table_scrollbar.cget('bg') == rw.PANEL_BG
+        assert window.table_scrollbar._command == window.tree.yview
+        # Поле таблицы в рамке, как список архивов главного окна
+        assert window.table_box.cget('bg') == rw.PANEL_BG
+
+    def test_hist_dark_theme_matches_monitor(self, window):
+        """Гистограмма зон: тёмный фон, белый шрифт, палитра индикатора Monitor."""
+        import monitor_window as mw
+        import retrospective_window as rw
+        assert window.hist_fig.get_facecolor()[:3] == pytest.approx(
+            mcolors.to_rgb(rw.HIST_BG))
+        assert window.hist_ax.get_facecolor()[:3] == pytest.approx(
+            mcolors.to_rgb(rw.HIST_AX_BG))
+        assert window.hist_ax.title.get_color() == rw.FG
+        assert window.hist_ax.xaxis.label.get_color() == rw.FG
+        assert window.hist_ax.yaxis.label.get_color() == rw.FG
+        for t in window.hist_ax.get_xticklabels():
+            assert t.get_color() == rw.FG
+        legend = window.hist_ax.get_legend()
+        assert legend is not None
+        for t in legend.get_texts():
+            assert t.get_color() == rw.FG
+        for zone in ('A', 'B', 'C', 'D'):
+            assert rw.ZONE_COLORS[zone] == mw.ZONE_BAR_COLORS[zone]

@@ -39,7 +39,7 @@
 | M9 — UI на ядре `kubatron.*` | ✅ | `main.py`: M0 `ArchiveReader` + адаптер первым (старый парсер — fallback), `QualityReport`/режим M4 в UI; расчёты на M3 (`compute_spectrum`, `velocity_rms`, `zone_for_velocity`), пороги и полоса из конфига, `VibrationAnalyzer` — фасад; M2/M5, окно прогресса, окно Monitor | 72 + 22 + 14 |
 | M10 — карта SG3.X в UI | 🟡 | `analysis/sensor_map.py` | UI |
 
-Итого: 8 готово, 3 частично, 0 не начато. Число тестов — 519.
+Итого: 8 готово, 3 частично, 0 не начато. Число тестов — 546.
 
 ---
 

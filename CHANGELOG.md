@@ -6,6 +6,109 @@
 
 ## [Unreleased]
 
+### 🎨 UI/UX: зелёный 3D-каскад, Retrospective без точек, рамки и индикатор ISO
+
+- **3D-куб крупнее и по центру** (`_apply_layout`): для 3D-осей поля
+  уменьшены (`top=0.89, right=0.71, left=0.03, bottom=0.08`), сцена
+  масштабируется `ax.set_box_aspect(None, zoom=CASCADE_3D_ZOOM)` при
+  `CASCADE_3D_ZOOM = 1.10`; в 2D компоновка прежняя (`0.08/0.11`).
+- **Линии 3D-каскада** — единый ярко-зелёный `CASCADE_3D_COLOR = '#00FF66'`
+  (вместо `ZONE_LINE_COLORS` по зонам), включая вторую линию FILTER в
+  режиме BOTH и пунктирные тренды Bands; толщина `CASCADE_3D_LINEWIDTH = 0.9`,
+  прозрачность `CASCADE_3D_ALPHA = 0.95`. В 2D цвета по-прежнему по зонам ISO.
+- **Тултип 3D** (`_format_cube_tooltip`): только измерение и зона —
+  «частота (Hz) · значение (g / мм/с / dB) · зона ISO»; запись
+  (дата/WTG/номер) и канал FILTER убраны (они есть на оси Records).
+- **Кнопки навигации главного окна — прежние** (откат изометрических
+  `IsoButton` из резервной копии по замечанию пользователя): плоские
+  сегменты `Button` с тонкой рамкой `UI['border']` (`linewidth=0.8`),
+  палитра `UI['btn_on'] = '#00897B'`, `UI['btn_on_hover'] = '#4DB6AC'`,
+  `btn_ghost`/`btn_ghost_hover`; `_make_button` и ручные
+  `ax.patch.set_facecolor(...)` в обработчиках восстановлены;
+  `_set_ui_blocked` снова гасит `ax.patch` и `label`.
+- **Рамки**: легенда «Записи (ISO зоны)», индикатор ISO и чекбоксы
+  «Частоты (2D)» — светло-серая рамка `UI['border']` (`#5A6065`), как у
+  поля списка архивов (не чёрная). У индикатора ISO поджата нижняя рамка:
+  `ylim = (0.14, 1.02)` и высота `gauge_ax` 0.105 → 0.088 — пустое поле
+  под подписями порогов убрано.
+- **Retrospective**: с графика убраны все точки (`marker='o'` и серые `×`
+  разрывов) — линии чистые. Точка появляется при наведении на линию
+  (`_hover_marker`, цвет датчика, белая обводка) и скрывается при уходе
+  курсора. Клик по точке фиксирует подсветку записи (`_highlight` +
+  `_vline`) без мигания — она остаётся, пока не кликнуть в другом месте
+  (клик в пустом месте графика снимает выделение) или не сбросить двойным
+  кликом. Чекбокс «Подсветка записи» удалён: подсветка всегда включена;
+  `SETTINGS_KEYS`/`DEFAULT_OPTIONS`/`OPTION_TOOLTIPS` без `highlight`,
+  таймер мигания `BLINK_MS` удалён, старый ключ `retro_highlight` в JSON
+  игнорируется.
+- Тесты: `test_nav_buttons_are_flat_segments`,
+  `test_nav_button_click_calls_callback`, `test_3d_cube_larger_and_centered`,
+  `test_legend_and_gauge_frames_light_gray`,
+  `test_iso_gauge_bottom_frame_compact`, обновлены
+  `test_3d_tooltip_on_hover` (без даты/WTG/номера), `test_3d_lines_brighter_and_thinner`
+  (`#00FF66`, в 2D — по зонам); в Retrospective —
+  `test_highlight_always_enabled_without_checkbox`,
+  `test_click_empty_area_clears_highlight`,
+  `test_hover_shows_point_only_under_cursor`, обновлены `TestHighlight`,
+  `TestOptions`, `TestNotComputed`; 546 тестов.
+
+### 🎨 UI/UX: 3D-куб и тултип, список архивов, верхний ряд, Retrospective
+
+- **3D-куб** (`main.py`): плоскости светло-серые (`UI['pane'] = #B4BABF`),
+  разметочная сетка слегка серая (`UI['pane_grid'] = #8E9499`, толщина 0.6) —
+  цвета поменяны местами; тики и подписи осей Records/Frequency/Amplitude —
+  белые (`UI['pane_tick'] = #FFFFFF`, `axis.label.set_color(UI['fg'])`).
+  Линии каскада ярче (`ZONE_LINE_COLORS`: `#7CFF9B/#FFE566/#FFA94D/#FF6B6B`)
+  и тоньше (`CASCADE_3D_LINEWIDTH = 0.9`, `CASCADE_3D_ALPHA = 0.95`).
+- **Тултип 3D-каскада** (`_on_3d_motion`, `_project_3d_lines`,
+  `_format_cube_tooltip`, `_hide_cube_tooltip`): при наведении курсора на
+  линию (ближайшая точка проекции в радиусе 25 px) показывается плашка
+  «запись · частота (Hz) · значение (g / мм/с / dB) · FILTER · зона ISO»;
+  проекции кэшируются по матрице `ax.get_proj()`, тултип скрывается при
+  уходе курсора с линии/осей и при перерисовке.
+- **Список архивов**: ширина поля равна кнопке «Обработать» (`0.26`,
+  `ARCHIVE_LIST_RECT = (0.72, 0.45, 0.26, 0.275)`) с рамкой `UI['border']`;
+  колонки строк пересчитаны под новую ширину (метка x=0.045, `⚠` x=0.435,
+  8 зон x=0.47 + шаг 0.024, `#номер` x=0.665, `мм/с` x=0.945). Скроллбар —
+  как в окне прогресса: стрелки ▲/▼ (полигоны, `SCROLL_ARROW` / hover
+  `SCROLL_ARROW_HOVER` / приглушённые `SCROLL_ARROW_DIM`, если листать
+  нечего), серый ползунок-«пилюля» `SCROLL_THUMB` / hover
+  `SCROLL_THUMB_HOVER` (`_draw_archive_scrollbar`, `_scroll_axes_metrics`);
+  клик по стрелке листает на строку, трек — перетаскивание, колесо мыши
+  работает и над скроллбаром. `scroll_thumb` (`Rectangle`) по-прежнему
+  хранит геометрию ползунка для тестов.
+- **Верхний ряд**: надписи `Sensor:`, `Bands:`, `Peaks:`, `Y:` опущены на
+  уровень кнопок (`va='center'`, y = 0.910 = центр кнопок), кнопки идут
+  сразу справа от своей надписи; кнопки датчиков ужаты (шаг 0.0255),
+  Bands/Peaks — шаг 0.029, скрытые «Огиб.» и «Кепстр» умещаются до правой
+  панели (x1 = 0.697 < 0.712); «Заключение и прогноз» под списком той же
+  ширины 0.26.
+- **Правая панель**: единый шрифт кнопок (`rp_font = 8`, без bold):
+  «Выбрать архивы», «Retrospective», «Monitor», «2D/3D анализ», «Очистить
+  список», «Обработать», «Заключение и прогноз», «дата», HIGH/FILTER/BOTH;
+  пропорции и позиции не менялись.
+- **Retrospective, таблица**: поле в рамке как список архивов, тёмная тема
+  (`Retro.Treeview`), выделение `#4C5A63`; колонки компактные и сгруппированы
+  слева (`number 64`, `recorded_at 140`, `rpm 48`, `power 48`, `zones 116`,
+  `velocities 336`, `stretch=False`), справа — пустая колонка `trends`
+  (`stretch=True`) под будущие тренды по 8 датчикам. Скроллбар —
+  `_PillScrollbar` (tk.Canvas): стрелки ▲/▼, ползунок-«пилюля» и колесо
+  мыши как в окне прогресса.
+- **Retrospective, гистограмма зон**: тёмная палитра индикатора Monitor —
+  фон `HIST_BG = #2F3337`, поле шкал `HIST_AX_BG = #2A2E31`, сетка
+  `#5A6065`, белый шрифт `FG = #ECEFF1` (заголовок, подписи осей, тики,
+  значения столбцов, легенда), `ZONE_COLORS` = `ZONE_BAR_COLORS` Monitor
+  (`#4CAF50/#FDD835/#FB8C00/#E53935`), «н/д N» серым `#9E9E9E`.
+- Тесты: `test_3d_tooltip_on_hover`, `test_3d_axes_white_ticks_gray_grid`,
+  `test_3d_lines_brighter_and_thinner`,
+  `test_archive_list_width_matches_process_btn`,
+  `test_archive_scrollbar_has_arrows`,
+  `test_top_row_labels_level_with_buttons`,
+  `test_right_panel_buttons_same_font`,
+  `TestTableAndHistDesign` (компактные колонки, `_PillScrollbar`, тёмная
+  гистограмма); обновлён `test_quality_marker_between_label_and_zones`
+  (относительные проверки под компактную раскладку); 539 тестов.
+
 ### 🔧 Читаемость 2D: индикатор ISO, чекбоксы частот, подписи частот, окно прогресса
 
 - Индикатор зон ISO (`_draw_iso_gauge`): цветная полоса поднята (y = 0.55–0.81),

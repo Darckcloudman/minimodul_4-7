@@ -36,7 +36,7 @@ minimodul_4-7/
 ├── utils/
 │   ├── __init__.py
 │   └── conversions.py              # Преобразование единиц
-├── tests/                           # pytest: 519 тестов, backend Agg
+├── tests/                           # pytest: 546 тестов, backend Agg
 │   ├── conftest.py                  # Фикстуры: синтетические .rd2/ZIP, viewer
 │   ├── test_parser.py
 │   ├── test_analyzer.py
@@ -85,13 +85,15 @@ minimodul_4-7/
 
 - Загрузку данных из .rd2 файлов
 - Построение 3D графика
-- Интерактивное управление (кнопки)
-- Анимацию маркеров
+- Интерактивное управление (плоские кнопки-сегменты `Button` с рамкой `UI['border']`)
+- Тултип 3D-каскада (частота · значение · зона ISO)
 
 #### Ключевые методы
 
 | Метод | Назначение |
 |-------|------------|
+| `_make_button(rect, ...)` | Плоская кнопка-сегмент `Button`: цвет `color`, рамка `UI['border']` (0.8), спины скрыты, hover-цвет |
+| `_apply_layout()` | Компоновка: 2D — `left=0.08, right=0.71, bottom=0.11`; 3D — `left=0.03, bottom=0.08, top=0.89`, `zoom=CASCADE_3D_ZOOM=1.10` |
 | `plot_empty()` | Стартовое окно: пустые оси, инструкция, все панели |
 | `load_spectra(sensor_id, filter_type)` | Загрузка и FFT анализ данных |
 | `_load_from_archives(sensor_id, channel)` | Загрузка выбранных архивов; HIGH — всегда |
@@ -99,7 +101,7 @@ minimodul_4-7/
 | `_channel_click(mode)` | Переключение канала HIGH/FILTER/BOTH |
 | `_display_series(label)` | Ряды для отрисовки (BOTH → HIGH + FILTER) |
 | `_iso_for(label)` | ISO-уровень и зона — всегда по HIGH |
-| `_draw_lines()` | Отрисовка спектров и маркеров |
+| `_draw_lines()` | Отрисовка спектров и маркеров; в 3D — единый цвет `CASCADE_3D_COLOR = '#00FF66'`, в 2D — по зонам ISO |
 | `_setup_axes()` | Настройка осей и легенды |
 | `_add_buttons()` | Создание кнопок датчиков, Bands, Peaks, Y/dB/Hz/Огиб. |
 | `_add_right_panel()` | Верхняя строка из 3 равных кнопок («Выбрать архивы» / «Retrospective» / «Monitor»), каналы, список архивов, индикатор ISO, заключение |
@@ -314,16 +316,17 @@ peak_bands = [(0, 50), (50, 500), (500, 5000)]  # Гц
 ### UI элементы
 
 ```python
-# Кнопки
-'#4CAF50'  # Зелёный — активный датчик (2D)
-'#E0E0E0'  # Серый — неактивный датчик (2D)
-'#212121'  # Тёмный — активный датчик (3D, нейтральные)
-'#BDBDBD'  # Светло-серый — остальные датчики (3D)
-'#2196F3'  # Синий — активный режим анализа (2D/3D)
-'#546E7A'  # Серо-синий — неактивный режим
-'#666666'  # Тёмно-серый — неактивные диапазоны
-'#BBDEFB'  # Бледно-голубой — выбранная строка списка
-'#CFE8FB'  # Светлее — строка под курсором
+# Кнопки (плоские сегменты Button с рамкой UI['border'])
+'#00897B'  # Active (btn_on), hover '#4DB6AC' (btn_on_hover)
+'#465056'  # Inactive (btn), hover '#56636A' (btn_hover)
+'#56636A'  # Ghost (btn_ghost), hover '#71838F' (btn_ghost_hover)
+'#5A6065'  # UI['border'] — рамка кнопок, легенды, индикатора, чекбоксов
+
+# 3D-каскад
+CASCADE_3D_COLOR = '#00FF66'   # линии каскада в 3D (в т.ч. FILTER в BOTH, тренды)
+CASCADE_3D_LINEWIDTH = 0.9
+CASCADE_3D_ALPHA = 0.95
+CASCADE_3D_ZOOM = 1.10
 ```
 
 ---
@@ -338,7 +341,8 @@ filter_type = 'HIGH'        # Фильтр по умолчанию
 # График
 figsize = (16, 10)          # Размер фигуры
 view_init = (elev=25, azim=-60)  # Угол обзора
-layout = dict(left=0.08, right=0.71, top=0.872, bottom=0.11)
+layout_2d = dict(left=0.08, right=0.71, top=0.872, bottom=0.11)
+layout_3d = dict(left=0.03, right=0.71, top=0.89, bottom=0.08)  # + set_box_aspect(zoom=1.10)
 
 # Список архивов
 ARCHIVE_ROWS = 14           # Видимых строк в окне списка

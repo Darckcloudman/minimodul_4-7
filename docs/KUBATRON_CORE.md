@@ -319,7 +319,7 @@ cd D:\Coding\minimodul_4-7
 python -m pytest -q --no-header -p no:cacheprovider
 ```
 
-Полный набор проекта — 519 тестов. Реальная запись для проверки M2:
+Полный набор проекта — 546 тестов. Реальная запись для проверки M2:
 `test_data/m2_record/` (24 файла `.rd2`).
 
 ---

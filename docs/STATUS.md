@@ -22,7 +22,7 @@
 | Тег | `v1.21.0` |
 | Python | 3.8+ (разрабатывается и проверяется на **3.11.9**, Windows 11) |
 | Зависимости | `numpy`, `matplotlib` (TkAgg), `tkinter`. **Без scipy, pandas, PyQt** |
-| Тестов | **519** (18 файлов, включая тест согласованности версий) |
+| Тестов | **546** (18 файлов, включая тест согласованности версий) |
 
 ### ⚠️ Не путать с другим проектом
 
@@ -185,7 +185,7 @@ config/
   monitor.json               # Monitor: интервал 30 мин, 4 папки, 57 ВЭУ, шкала
 analysis/                    # старый слой диагностики (methods, diagnosis, report, sensor_map)
 parsers/rd2_parser.py        # старый парсер + VibrationAnalyzer для UI
-tests/                       # 519 тестов, backend Agg
+tests/                       # 546 тестов, backend Agg
 docs/
   STATUS.md                  # ЭТОТ ФАЙЛ — статус
   KUBATRON_CORE.md           # этапы M0–M10 и правила ядра

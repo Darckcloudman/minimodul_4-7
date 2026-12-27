@@ -134,13 +134,13 @@ pip install -r requirements-dev.txt
 python -m pytest -q --no-header -p no:cacheprovider
 ```
 
-Полный набор — 519 тестов, GUI не требуется (`Agg`; тесты окон Retrospective,
+Полный набор — 546 тестов, GUI не требуется (`Agg`; тесты окон Retrospective,
 Monitor и прогресс-окна создают Tk-корни и пропускаются, если Tk недоступен):
 - `tests/test_parser.py` — `RD2Parser`, `RD2ParserFromContent`, `MultiSensorRD2Parser` (ZIP, одиночный `.rd2`, неполный архив, ошибки);
 - `tests/test_analyzer.py` — FFT, RMS, зоны ISO, поиск пиков, единицы;
 - `tests/test_methods.py` — огибающая, кепстр, полосовые СКЗ, пик-фактор, эксцесс;
 - `tests/test_diagnosis.py` — частоты узлов, сигнатуры, прогноз, отчёт;
-- `tests/test_ui_smoke.py` — UI, режимы, три равные кнопки, крупные чекбоксы, Bands, `CheckButtons`, огибающая, кэш, фоновый парсинг, окно прогресса и журнал, отсутствующий датчик;
+- `tests/test_ui_smoke.py` — UI, режимы, три равные кнопки, плоские кнопки навигации с рамкой `UI['border']` (hover/клик), 3D-куб крупнее и по центру, зелёные линии `#00FF66`, тултип 3D без даты/WTG/номера, крупные чекбоксы, Bands, `CheckButtons`, огибающая, кэш, фоновый парсинг, окно прогресса и журнал, отсутствующий датчик;
 - `tests/test_monitor.py` — Monitor: конфиг, сканер папки, импорт, рейтинг 57 ВЭУ по общему вибросостоянию (средние по всем записям, доли %, тренд по половинам), статистика зон A/B/C/D по датчикам, перенос колонок влево, сортировка по клику на заголовки, панель зон в нижнем правом углу, поля baseline (`baseline_z`, `fleet_outlier`, `outlier_sensors`), бейджи `⚠Z`/`FLEET` и строка «выброс парка», батч-коммит сканера, автообновление по `change_token`, служба, окно (только БД) и singleton;
 - `tests/test_baseline.py` — M6 baseline: конфиг (`config/baseline.json`, env-override, валидация), `robust_stats`/`z_score`, границы фильтра (окно 56 суток, RPM ±1 %, мощность ±10 %, только `WORKING`, leave-one-out, без мощности), миграция v1→v2 с бэкфиллом `operating_mode`, `update_baselines` (идемпотентность, удаление устаревших, savepoint), `evaluate_record` (порог `|z| ≥ 3.0`, честные отказы при n < 8 / MAD=0 / не-WORKING / без RPM), `fleet_outliers` (`latest_only`/all), интеграция с импортом (`baseline_error` не роняет импорт, один пересчёт на ВЭУ в `import_paths`).
 
@@ -154,7 +154,7 @@ Monitor и прогресс-окна создают Tk-корни и пропу�
 - `tests/test_m9_core_ui.py` — M9: единый парсер (M0 `ArchiveReader` первым, fallback на старый `MultiSensorRD2Parser`, `KUBATRON_LEGACY_PARSER=1`), RWD и каталог, `ARCHIVE_CORRUPTED`, эквивалентность метаданных и отсчётов каналов, приоритет шапки записи над именем файла, `QualityReport`/режим M4 в воркере, маркер `⚠` в списке и строка «Качество: …» (две строки, позиция внизу правой панели, маркер не пересекает метку и зоны);
 - `tests/test_m9_m3_ui.py` — M9 (M3 в UI): `VibrationAnalyzer` как фасад над M3 (эквивалентность спектра кроме Nyquist-бина, golden ISO `5.093562397020037` мм/с, зоны на границах, синтетика 3 м/с² @ 50 Гц → 6.75 мм/с), `_spectrum_for`/`_iso_for`/`_sensor_zone` через M3, пороги и полоса из конфига, строгое `>` в индикаторе D;
 - `tests/test_store.py` — M6: зоны и кусочно-линейная шкала, SQLite-хранилище, импорт архивов, RWD-контейнеры, батч-коммиты и savepoint, пропуск DDL при актуальной схеме, пропуск FFT для полного дубля, `stats()` без `quick_check`, `change_token()`;
-- `tests/test_retrospective.py` — M6: окно Retrospective (выбор ВЭУ при двух Tk-корнях, цвета датчиков под чекбоксами, 3 чекбокса: равномерная шкала, окно 30 записей + скроллбар, подсветка/мигание; всегда включённая гистограмма зон с легендой под «Датчиками» и тултипом «N из M записей в БД»; хронологическая сортировка записей при смешанных форматах дат; границы годов 2022…2026; кнопки у датчиков; singleton окна; фильтр дат, CSV, настройки, `NOT_COMPUTED`; панель сканирования сетевой папки: путь, «Проверить сейчас», статус, окно журнала, завершение скана; автообновление по `change_token`).
+- `tests/test_retrospective.py` — M6: окно Retrospective (выбор ВЭУ при двух Tk-корнях, цвета датчиков под чекбоксами, 2 чекбокса: равномерная шкала, окно 30 записей + скроллбар; подсветка записи всегда включена — чекбокса нет, точки только при наведении и фиксируются кликом; всегда включённая гистограмма зон с легендой под «Датчиками» и тултипом «N из M записей в БД»; хронологическая сортировка записей при смешанных форматах дат; границы годов 2022…2026; кнопки у датчиков; singleton окна; фильтр дат, CSV, настройки, `NOT_COMPUTED`; панель сканирования сетевой папки: путь, «Проверить сейчас», статус, окно журнала, завершение скана; автообновление по `change_token`).
 
 ---
 
@@ -187,7 +187,9 @@ Monitor и прогресс-окна создают Tk-корни и пропу�
 | `_progress_window` / `_progress_total` / `_progress_done` | Окно `ParseProgressWindow` и счётчики прогресса |
 | `_tools_visible` / `_hidden_tool_buttons` / `_hotkey_bound` | Скрытые инструменты: флаг видимости, кнопки (`env_btn`, `cep_btn`, `conclusion_btn`), признак Tk-привязки Ctrl+Alt+Shift+Home |
 | `_progress_queue` / `_progress_log` | Очередь событий воркера (`queue.Queue`) и накопленный журнал разбора |
-| `scroll_ax` / `scroll_thumb` / `_scroll_drag` | Скролл-лента списка архивов и состояние перетаскивания |
+| `scroll_ax` / `scroll_thumb` / `scroll_thumb_pill` / `_scroll_drag` | Скроллбар списка архивов: `scroll_thumb` (`Rectangle`) хранит геометрию ползунка для тестов, `scroll_thumb_pill` (`Line2D`) — видимая «пилюля»; состояние перетаскивания |
+| `scroll_arrow_up` / `scroll_arrow_down` / `_scroll_scrollable` / `_scroll_hover` / `_scroll_thumb_range` | Стрелки ▲/▼ скроллбара списка, признак «есть что листать», hover и диапазон ползунка |
+| `_line_meta` / `_cube_tooltip` / `_cube_tip_text` / `_cube_proj_cache` | Тултип 3D-каскада: метаданные линий (запись, зона, канал), текст-плашка на figure, последний текст и кэш проекций по `ax.get_proj()` |
 | `_row_ys` / `_row_step` | `{label: y}` и шаг строк — геометрия окна списка |
 | `_row_highlights` / `_hover_rect` / `_hover_label` | Прямоугольники подсветки выбранных и наведённой строки |
 | `show_char_freqs` | Линии характерных частот (2D); по умолчанию `True` |
@@ -213,9 +215,9 @@ Monitor и прогресс-окна создают Tk-корни и пропу�
 | `plot_cascade(title)` | Построение/обновление графика в текущем режиме |
 | `_draw_lines()` | Отрисовка спектров, пиков-маркеров, трендов; перезапуск анимации |
 | `_setup_axes()` | Оси, подписи Y (2D) или трёхстрочные (3D), легенда внутри осей |
-| `_apply_layout()` | Единая компоновка: left=0.08, right=0.71 |
+| `_apply_layout()` | Единая компоновка: 2D — left=0.08, right=0.71, bottom=0.11; 3D — куб крупнее и по центру (`left=0.03, bottom=0.08, top=0.89`, `set_box_aspect(None, zoom=CASCADE_3D_ZOOM=1.10)`) |
 | `_remove_empty_text()` | Удаление инструкции «Нет данных…» с figure |
-| `_make_button(rect, ...)` | Кнопка с закруглёнными углами (`FancyBboxPatch`) и hover-цветом |
+| `_make_button(rect, ...)` | Плоская кнопка-сегмент `Button`: цвет `color`, тонкая рамка `UI['border']` (0.8), спины скрыты, hover-цвет |
 | `_add_buttons()` | Кнопки Sensor 1–8 и Bands Low/Med/High (компактные) |
 | `_add_right_panel()` | Правая панель: верхняя строка из 3 равных кнопок («Выбрать архивы» / «Retrospective» / «Monitor»), режимы, «Очистить список», «Архивов:», «Обработать», «?» |
 | `_show_monitor(event)` | Открыть окно `MonitorWindow` (`open_monitor_window(master=self._progress_master())`) |
@@ -227,7 +229,7 @@ Monitor и прогресс-окна создают Tk-корни и пропу�
 | `_parse_worker(paths)` | Поток: разбор архивов без обращения к UI (проверяет `_parse_cancel`, пишет события в `_progress_queue`); читает через `_read_records` (M0 первым), считает `QualityReport` (M1) и пишет в SQLite пакетами |
 | `_read_records(fp)` / `_read_m0(fp)` / `_legacy_parse(fp)` / `_legacy_parser_first()` | M9: единый вход чтения архива — M0 `ArchiveReader` + адаптер первым, старый `MultiSensorRD2Parser` — fallback; `KUBATRON_LEGACY_PARSER=1` разворачивает порядок; возвращает `(records, legacy, archive_result)` |
 | `_quality_info(arch)` / `_quality_marker(arch)` / `_quality_note_text(arch)` / `_update_quality_note()` | M1 в UI: сводка `QualityReport` (серьёзность, гейты, режим, запрещённые методы), маркер `⚠` в строке списка и строка «Качество: …» для выбранной записи |
-| `_set_ui_blocked(blocked)` | Погасить/включить все кнопки главного окна (alpha + `eventson`) |
+| `_set_ui_blocked(blocked)` | Погасить/включить все кнопки главного окна (alpha `ax.patch` и `label` + `eventson`) |
 | `_show_progress(total)` / `_hide_progress()` | Открыть/закрыть окно `ParseProgressWindow` (в Agg — `_progress_window = None`) |
 | `_update_progress(done, total)` | Обновить полосу и счётчик «N из M (P%)» в окне прогресса |
 | `_emit_progress(kind, ...)` / `_drain_progress_events()` | События воркера в очередь → журнал/счётчик в главном потоке |
@@ -236,17 +238,19 @@ Monitor и прогресс-окна создают Tk-корни и пропу�
 | `_update_sensor_buttons()` | Раскраска датчиков: 3D — нейтральная, 2D — активный + полосы зон |
 | `_sensor_zone(arch, sid)` | Зона ISO датчика по записи (HIGH), с кэшем `archive_iso` |
 | `_update_sensor_strip(btn, sid, record)` | Цветная полоса A/B/C/D внизу кнопки датчика |
-| `_on_archive_scroll(event)` | Прокрутка списка архивов колесом мыши |
-| `_update_scrollbar(total, visible)` | Показать ленту и ползунок пропорционально окну списка |
-| `_scroll_to_y(y)` | Перейти к позиции списка по координате Y внутри ленты |
-| `_on_scroll_press/_motion/_release(event)` | Перетаскивание ползунка скролл-ленты |
+| `_on_archive_scroll(event)` | Прокрутка списка архивов колесом мыши (над полем списка или скроллбаром) |
+| `_update_scrollbar(total, visible)` | Показать/скрыть скроллбар пропорционально окну списка; геометрия `scroll_thumb` (`Rectangle`) + отрисовка «пилюли» |
+| `_draw_archive_scrollbar()` / `_scroll_axes_metrics()` | Стрелки ▲/▼ (полигоны) и ползунок-«пилюля» как в окне прогресса (`SCROLL_*` из `progress_window.py`) |
+| `_scroll_to_y(y)` | Перейти к позиции списка по координате Y внутри трека скроллбара |
+| `_on_scroll_press/_motion/_release(event)` | Клик по стрелке листает на строку, трек — перетаскивание; hover подсвечивает ползунок и стрелки |
+| `_on_3d_motion(event)` / `_project_3d_lines()` / `_format_cube_tooltip(...)` / `_hide_cube_tooltip()` | Тултип 3D-каскада: ближайшая точка проекции линии (радиус 25 px) → «запись · частота (Hz) · значение (g / мм/с / dB) · FILTER · зона ISO» |
 | `_on_archive_hover(event)` | Подсветка строки под курсором (`#CFE8FB`) |
 | `_refresh_row_highlights()` | Бледная подсветка выбранных строк (`#BBDEFB`) |
 | `_selected_labels()` | Метки выбранных архивов для подсветки строк |
 | `_archive_row_label(arch)` | Метка строки: дата, время, WTG, режим (номер — отдельной колонкой) |
 | `_archives_header_text(total)` | «Архивов: N» или «Архивы [limit: M]: N» при `ARCHIVE_LIMIT` |
 | `_apply_archive_limit(paths)` | Обрезка выбора до `ARCHIVE_LIMIT` (60) файлов за разбор |
-| `_layout_archive_rows(window)` | Строки: крупный маркер (x=0.018), метка (x=0.045), 8 букв зон (x=0.60 + шаг 0.021), `#номер` (x=0.775), `мм/с` (x=0.998); шаг `1/ARCHIVE_ROWS` (11 строк, шрифт 8 pt) |
+| `_layout_archive_rows(window)` | Строки: крупный маркер (x=0.018), метка (x=0.045), `⚠` (x=0.435), 8 букв зон (x=0.47 + шаг 0.024), `#номер` (x=0.665), `мм/с` (x=0.945); шаг `1/ARCHIVE_ROWS` (11 строк, шрифт 8 pt); поле списка — `ARCHIVE_LIST_RECT` шириной 0.26 (как кнопка «Обработать») |
 | `_update_checkboxes()` | Перестройка списка `CheckButtons` (лимит 1 или 7); маркер `CHECKBOX_MARKER_SIZE = 42` pt² (×2 по стороне), рамка 1.5, галочка 2.0, шрифт 6 |
 | `_on_checkbox_change(label)` | Выбор записей, ограничение по режиму (1 / 4–7), обновление подсветки |
 | `_update_process_btn()` | Прогресс в % на кнопке «Обработать» с учётом режима |
@@ -389,24 +393,26 @@ Tk + matplotlib (`TkAgg`), открывается кнопкой «Retrospective
 |---------|------------|
 | `_order_var` — «По порядку записей» | равномерная шкала X = 0…N−1, тики `№43865 / 05.11 08:27` (`FuncFormatter`, `MultipleLocator`) |
 | `_window_var` — «Фикс. шаг + прокрутка» | окно 30 записей (`WINDOW_SIZE`), `ttk.Scrollbar` под графиком, колесо мыши по X; активен только при `_order_var` |
-| `_highlight_var` — «Подсветка записи» | маркеры `_highlight` по включённым датчикам + вертикальная линия `_vline`, мигание `BLINK_MS = 400` мс |
+| подсветка записи (всегда включена) | чекбокса нет; `_highlight` — маркеры по включённым датчикам выбранной записи + вертикальная линия `_vline`, без мигания; остаётся до клика в другом месте или сброса |
+| `_hover_marker` — точка под курсором | одна точка цвета датчика при наведении на линию (`_show_hover_marker`/`_hide_hover_marker`); скрывается при уходе с линии/осей |
 | `_draw_year_boundaries()` | полупрозрачный пунктир (`YEAR_LINE_COLOR`, `alpha=0.45`) с подписями годов на 1 января (в равномерном режиме — на первой записи года) |
 | `refresh_btn` / `export_btn` | кнопки «Обновить» и «Экспорт CSV» в строке датчиков сразу после чекбоксов 01–08 |
-| `_redraw_chart()` | линии с `nan`-разрывами при `NOT_COMPUTED`, серые `×` на 0, `markevery` при 500+ записях, ось Y `>7.8 (D)`, заголовок с периодом, `AutoDateLocator(minticks=3, maxticks=8)` |
+| `_redraw_chart()` | чистые линии без точек (`marker` не задаётся) с `nan`-разрывами при `NOT_COMPUTED`; ось Y `>7.8 (D)`, заголовок с периодом, `AutoDateLocator(minticks=3, maxticks=8)` |
 | `_apply_xlim()` | окно 30 записей или автошкала; `relim` + `autoscale_view(scalex=True)` в режиме дат (регрессия 1970 года); затем `_update_uniform_ticks()` и `_update_year_visibility()` — тики и подписи годов только внутри xlim (иначе `tight_layout` сжимает график в режиме окна) |
-| `_on_tree_select` / `_on_chart_click` | строка таблицы ⇄ график; двойной клик — сброс (`_reset_view`) |
-| `_compute_zone_stats()` / `_draw_zone_histogram()` | всегда включённая гистограмма A/B/C/D/NOT_COMPUTED по 01–08 от общего числа записей в `PanedWindow` 65/35; подписи количеств, «н/д N» серым; легенда цветов под словом «Датчики» (`bbox_to_anchor=(0.5, -0.24)`) |
+| `_on_tree_select` / `_on_chart_click` | строка таблицы ⇄ график; клик по точке фиксирует подсветку, клик в пустом месте снимает её, двойной клик — сброс (`_reset_view`) |
+| `_compute_zone_stats()` / `_draw_zone_histogram()` | всегда включённая гистограмма A/B/C/D/NOT_COMPUTED по 01–08 от общего числа записей в `PanedWindow` 65/35; тёмная палитра индикатора Monitor: фон `HIST_BG = #2F3337`, поле шкал `HIST_AX_BG = #2A2E31`, сетка `#5A6065`, белый шрифт `FG = #ECEFF1`, `ZONE_COLORS` = `ZONE_BAR_COLORS` Monitor (`#4CAF50/#FDD835/#FB8C00/#E53935`); «н/д N» серым `#9E9E9E`; легенда цветов под словом «Датчики» (`bbox_to_anchor=(0.5, -0.24)`) |
+| `table_box` / `table_scrollbar` (`_PillScrollbar`) | Таблица в рамке, как список архивов; колонки компактные и сгруппированы слева (`number 64`, `recorded_at 140`, `rpm 48`, `power 48`, `zones 116`, `velocities 336`, `stretch=False`), справа — пустая колонка `trends` (`stretch=True`) под будущие тренды 01–08; скроллбар — `tk.Canvas` со стрелками ▲/▼ и ползунком-«пилюлей» (как в окне прогресса), колесо мыши — `_on_tree_wheel` |
 | `format_zone_tooltip()` | тултип гистограммы: «Датчик 06 | Зона B: 12 из 51 записей в БД (23.5 %)» |
 | `_apply_date_filter()` | фильтр записей «с / по» (ДД.ММ.ГГГГ) |
 | `_export_csv(path)` | таблица + статистика зон (`;`, utf-8-sig) |
-| `load_retro_settings` / `save_retro_settings` | ключи `retro_order/window/highlight` в `~/.kubatron_settings.json` (не затирают `last_dir`; ключ `retro_zones` больше не используется) |
+| `load_retro_settings` / `save_retro_settings` | ключи `retro_order/window` в `~/.kubatron_settings.json` (не затирают `last_dir`; ключи `retro_zones` и `retro_highlight` больше не используются) |
 | `select_wtg(wtg_id)` / `initial_wtg` | выбор ВЭУ по точному id или номеру (`WTG5` = `WTG05`) при создании окна и в уже открытом singleton-окне — переход из Monitor (`open_retrospective_window(..., wtg_id=...)`) |
 | `path_btn` / `path_label` | панель сканирования (перенесена из Monitor в v1.17.0): «Путь к архивным записям» — диалог выбора папки, текущий путь с подсказкой (длинный сокращается с `…`) |
 | `check_btn` / `scan_status_label` | «Проверить сейчас» и статус «Последняя проверка: ЧЧ:ММ:СС · следующая через ММ:СС» (таймер `after(1000, _scan_tick)`) |
 | `scan_log_btn` / `scan_log_window` | «Журнал» — отдельное сворачиваемое окно (`Toplevel`, withdraw по умолчанию), теги `error/new/warn/time`, до 1000 строк |
 | `_scan_service` (`MonitorService`) | фоновая служба каждые 30 минут (`config/monitor.json`), `startup_date = date.today()` при старте/смене пути; события `log`/`scan_started`/`scan_finished` → `queue.Queue` → `root.after(150, _drain_scan_events)`; по завершении скана `refresh()` |
 | `set_scan_root()` / `_choose_scan_path()` / `_check_scan_now()` | установить папку (сохраняется в `monitor_path`), выбрать через диалог, запросить внеочередную проверку |
-| `close()` | остановить `MonitorService` и отменить таймеры (`_scan_events_job`, `_scan_tick_job`, `_blink_job`); вызывается из `close_retrospective_window`, `_on_close`, `mainloop` |
+| `close()` | остановить `MonitorService` и отменить таймеры (`_scan_events_job`, `_scan_tick_job`); вызывается из `close_retrospective_window`, `_on_close`, `mainloop` |
 
 ### progress_window.py — окно прогресса разбора
 
@@ -680,7 +686,7 @@ frequencies, amplitudes = frequencies[1:], amplitudes[1:]  # удаление DC
 14. **Прогресс — отдельное окно `ParseProgressWindow`.** `progress_window.py`: компактный `tk.Toplevel` (392×262, тема — серая палитра главного окна `BG = #3C4043` / `PANEL_BG = #2F3337` / акцент `#90CAF9` / бирюзовая полоса `#00897B → #4DB6AC → #90CAF9`) с `master` — Tk-окно главного приложения (`_progress_master()`), полоса `ttk.Progressbar`, счётчик «N из M (P%)», «Отмена» и журнал; окно центрируется относительно главного (`_center_on_parent`) и создаётся заново при каждой загрузке архивов. Фоновый поток не трогает Tk: события идут через `queue.Queue` (`_emit_progress`), главный поток забирает их в `_poll_parsing` (`_drain_progress_events`). В безголовом режиме (`Agg`) окно не создаётся — счётчики `_progress_total` / `_progress_done` обновляются без Tk. Верхней полосы на matplotlib в главном окне больше нет.
 15. **Цвет датчиков по режиму.** 3D — только нейтральные серые кнопки; зоны A/B/C/D показываются полосами под кнопками и только в 2D (`_update_sensor_buttons`).
 16. **Режим — две кнопки.** `mode_2d_btn` / `mode_3d_btn` 50/50; активная подсвечена `UI['btn_on']`, неактивная `UI['btn']` (`_update_mode_btn`). Переключение — `_set_mode`, переход в 2D требует ровно одну запись и сразу строит график; кнопка «Обработать» в 2D неактивна (`eventson=False`).
-17. **Список архивов — единая геометрия.** Позиции строк задаются в `_layout_archive_rows` (`_row_ys`, `_row_step`), подсветка — `_refresh_row_highlights` (выбранные) и `_on_archive_hover` (курсор). Скролл — колесо или ползунок `scroll_thumb` (`_update_scrollbar`, `_scroll_to_y`).
+17. **Список архивов — единая геометрия.** Поле списка — `ARCHIVE_LIST_RECT` (ширина 0.26, как у кнопки «Обработать»); позиции строк задаются в `_layout_archive_rows` (`_row_ys`, `_row_step`), подсветка — `_refresh_row_highlights` (выбранные) и `_on_archive_hover` (курсор). Скроллбар — стрелки ▲/▼ и ползунок-«пилюля» (`_draw_archive_scrollbar`, `_update_scrollbar`, `_scroll_to_y`), колесо мыши — `_on_archive_scroll`.
 18. **Лимит архивов.** `ARCHIVE_LIMIT = 60`: за один разбор принимается не более 60 файлов (`_apply_archive_limit`), в заголовке списка — «Архивы [limit: 60]: N». `0` отключает ограничение.
 19. **Автономия проекта.** KUBATRON не импортирует и не копирует код, данные и конфиги из других проектов (в частности, `D:\Coding\pyton_pro` / KWF Prometheus) без явного разрешения пользователя. В репозитории — только собственные модули и тестовые данные.
 20. **Частоты — только в `analysis/sensor_map.py`.** Кинематика SG3.X (опора 1125 об/мин, `K = rpm / 1125`), семейства и BPFO/BPFI HSS живут в одном модуле; в `main.py` и `diagnosis.py` числовых частот нет. Новый узел — строка в `_BASE_FREQS` с `family`, и он сам появится в чекбоксах и на графике.
@@ -699,7 +705,7 @@ frequencies, amplitudes = frequencies[1:], amplitudes[1:]  # удаление DC
 
 ## 9. Известные ограничения и TODO
 
-- UI построен на matplotlib-виджетах: стилизация ограничена (закругления — через `FancyBboxPatch`, hover — штатный `hovercolor`).
+- UI построен на matplotlib-виджетах: кнопки навигации — плоские сегменты `Button` с тонкой рамкой `UI['border']` и штатным `hovercolor`; остальные элементы — штатные `CheckButtons`.
 - **Кэш растёт неограниченно** в пределах сессии: 8 датчиков × 7 записей × N наборов архивов. При большом числе наборов стоит ограничить размер (LRU).
 - **Парсинг отменяется только между файлами**: текущий ZIP дочитывается до конца, затем поток останавливается.
 - **Ядро `kubatron/` подключено к UI (M9 закрыт, v1.20.0)**: чтение архивов — M0 `ArchiveReader` + адаптер (старый `MultiSensorRD2Parser` — fallback), `QualityReport` (M1) и режим (M4) — в фоновом воркере, спектр/виброскорость/зоны — M3 (`compute_spectrum`, `velocity_rms`, `zone_for_velocity`), пороги и полоса 10–1000 Гц — из `config/*.json`; `VibrationAnalyzer` оставлен фасадом для совместимости. Осталось вне M9: `ingest.py` дублирует rfft (`_velocity_from_signal`) — унифицировать отдельной задачей; `calculate_rms`/`find_spectrum_peaks` — исторические методы.
@@ -805,13 +811,31 @@ git checkout v1.21.0
   10–1000 Гц — из `config/*.json`;
 - эталоны UI: `docs/releases/v1.11/shots/` (18 кадров) + генератор
   `tools/save_reference_shots.py`;
+- UI/UX (второй пакет): кнопки навигации главного окна — прежние плоские
+  сегменты `Button` (рамка `UI['border']` 0.8, `UI['btn_on'] = '#00897B'`,
+  `UI['btn_on_hover'] = '#4DB6AC'`, inactive `#465056`/`#56636A`, ghost
+  `#56636A`/`#71838F`; изометрические `IsoButton` откачены по замечанию
+  пользователя);
+  3D-куб крупнее и по центру (`CASCADE_3D_ZOOM = 1.10`, поля 3D
+  `left=0.03, bottom=0.08, top=0.89`); линии 3D-каскада единого цвета
+  `CASCADE_3D_COLOR = '#00FF66'` (в т.ч. FILTER в BOTH и тренды Bands),
+  в 2D — по зонам ISO; тултип 3D — только «Hz · значение · зона ISO» (без
+  даты/WTG/номера и FILTER); рамки легенды, индикатора ISO и чекбоксов
+  «Частоты (2D)» — `UI['border']` `#5A6065`; у индикатора ISO поджат низ
+  (`ylim = (0.14, 1.02)`, высота 0.088); Retrospective: с графика убраны
+  все точки (`marker='o'` и серые `×`), точка появляется при наведении
+  (`_hover_marker`, цвет датчика) и фиксируется кликом (`_highlight` +
+  `_vline`, без мигания) до клика в другом месте; чекбокс «Подсветка
+  записи» удалён — подсветка всегда включена, `BLINK_MS` и ключ
+  `retro_highlight` убраны;
 - хранилище M6: локальная БД SQLite `data/kubatron.sqlite3` (схема v2:
   4 таблицы — `turbines`, `records` с `operating_mode`, `sensor_levels`,
   `baselines`), автозапись при открытии архивов (`_store_archive`), окно Retrospective
   (кнопка вместо «Снимок»): 8 датчиков, кусочно-линейная шкала A/B/C/D,
-  таблица, сводка динамики, строка состояния БД; 3 чекбокса (равномерная
-  шкала по порядку записей, окно 30 записей + горизонтальный скроллбар,
-  подсветка выбранной строки мигающими маркерами и вертикальной линией),
+  таблица, сводка динамики, строка состояния БД; 2 чекбокса (равномерная
+  шкала по порядку записей, окно 30 записей + горизонтальный скроллбар),
+  подсветка выбранной строки маркерами и вертикальной линией (всегда
+  включена; точки на графике только при наведении/клике),
   всегда включённая гистограмма зон A/B/C/D справа от таблицы 65/35 с
   легендой под «Датчиками» и тултипом «N из M записей в БД»,
   хронологическая сортировка записей (год, месяц, день, время),
@@ -868,7 +892,7 @@ git checkout v1.21.0
 - скрытые инструменты: «Огиб.», «Кепстр», «Заключение и прогноз» скрыты
   по умолчанию и показываются по Ctrl+Alt+Shift+Home (повторно — скрыть),
   работают после показа как положено;
-- тесты: 519, все зелёные (`python -m pytest`; 1 Tk-тест Retrospective
+- тесты: 546, все зелёные (`python -m pytest`; 1 Tk-тест Retrospective
   пропускается при недоступности второго Tk-корня).
 
 **Что осталось (приоритет):**

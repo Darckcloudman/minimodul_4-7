@@ -89,6 +89,7 @@ SCROLL_THUMB = '#71838F'
 SCROLL_THUMB_HOVER = '#90A4AE'
 SCROLL_ARROW = '#71838F'
 SCROLL_ARROW_HOVER = '#90A4AE'
+SCROLL_ARROW_DIM = '#4A5055'   # приглушённые стрелки, если листать нечего
 SCROLL_W = 10
 SCROLL_THUMB_W = 6
 SCROLL_ARROW_H = 12
@@ -632,7 +633,7 @@ class ParseProgressWindow:
         scrollable = (last - first) < 0.999
         arrow_color = SCROLL_ARROW_HOVER if self._scroll_hover else SCROLL_ARROW
         if not scrollable:
-            arrow_color = '#4A5055'   # приглушённые стрелки, если листать нечего
+            arrow_color = SCROLL_ARROW_DIM   # приглушённые стрелки, если листать нечего
         try:
             # ▲ вверху
             canvas.create_polygon(
@@ -1008,6 +1009,13 @@ __all__ = [
     'PLATE_WIDTH',
     'PLATE_HEIGHT',
     'SCROLL_THUMB',
+    'SCROLL_THUMB_HOVER',
+    'SCROLL_ARROW',
+    'SCROLL_ARROW_HOVER',
+    'SCROLL_ARROW_DIM',
+    'SCROLL_W',
+    'SCROLL_THUMB_W',
+    'SCROLL_ARROW_H',
     'detect_log_tag',
     'ParseProgressWindow',
 ]
