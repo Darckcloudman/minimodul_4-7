@@ -157,13 +157,15 @@ UI = {
     'btn_on_hover': '#4DB6AC',
     'btn_ghost': '#56636A',     # второстепенная кнопка
     'btn_ghost_hover': '#71838F',
+    'btn_danger': '#B5544A',    # деструктивное действие («Очистить список»)
+    'btn_danger_hover': '#C6685D',  # на тон светлее при наведении
     'btn_disabled': '#3A4045',  # недоступная кнопка
     'btn_disabled_hover': '#464C52',
     'border': '#5A6065',        # волосяные разделители
     'grid': '#565C61',          # сетка графика
-    'pane': '#B4BABF',          # плоскости 3D-графика (светлые)
+    'pane': '#C4CACF',          # плоскости 3D-графика (светлые, на тон светлее)
     'pane_fg': '#1F2326',       # текст инструкции на светлой плоскости
-    'pane_grid': '#8E9499',     # сетка 3D-графика (слегка серая)
+    'pane_grid': '#A3A9AE',     # сетка 3D-графика (светлее на тон)
     'pane_tick': '#FFFFFF',     # тики осей 3D снаружи куба (на тёмном фоне)
 }
 
@@ -711,8 +713,8 @@ class CascadeSpectrumViewer:
                 is_main = (k == 0)
                 if is_main:
                     if self.analysis_mode == '3D':
-                        # 3D-каскад: единый ярко-зелёный #00FF66, тоньше
-                        color = CASCADE_3D_COLOR
+                        # 3D-каскад: цвет зоны ISO (A/B/C/D), тоньше 2D-линий
+                        color = colors[zone]
                         alpha = CASCADE_3D_ALPHA
                         width = CASCADE_3D_LINEWIDTH
                     else:
@@ -721,9 +723,10 @@ class CascadeSpectrumViewer:
                     suffix = f' ({zone})'
                 else:
                     if self.analysis_mode == '3D':
-                        # В кубе и вторая линия (FILTER в режиме BOTH) — зелёная
-                        color, style, alpha, width = (CASCADE_3D_COLOR, '--',
-                                                      CASCADE_3D_ALPHA, 0.9)
+                        # Вторая линия (FILTER в режиме BOTH) — тоже цвет зоны
+                        color, style, alpha, width = (colors[zone], '--',
+                                                      CASCADE_3D_ALPHA,
+                                                      CASCADE_3D_LINEWIDTH)
                     else:
                         color, style, alpha, width = UI['dim'], '--', 0.75, 0.9
                     suffix = ' · FILTER'
@@ -937,6 +940,12 @@ class CascadeSpectrumViewer:
                 freq = np.concatenate([np.asarray(f, dtype=float) for f in freq_arrays])
                 mask = (freq >= band_lo) & (freq <= x_hi)
             band_max = float(np.max(amp[mask])) if np.any(mask) else 0.0
+            if self.db_scale:
+                # Логарифм в мм/с: 0 dB = 1e-3 мм/с; виден порог зоны D
+                top = max(band_max + 6.0,
+                          float(self._to_db(zone_thresholds()[2])) + 6.0)
+                self.ax.set_ylim(top - 100.0, top)
+                return
             top = max(band_max * 1.05, zone_thresholds()[2] * 1.1)
             self.ax.set_ylim(0, top)
             return
@@ -1279,7 +1288,9 @@ class CascadeSpectrumViewer:
             self.fig.subplots_adjust(top=0.89, right=0.71, left=0.03,
                                      bottom=0.08)
             try:
-                self.ax.set_box_aspect(None, zoom=CASCADE_3D_ZOOM)
+                # Равные рёбра куба (1:1:1) — основание не выглядит
+                # вытянутым прямоугольником; масштаб сцены — CASCADE_3D_ZOOM.
+                self.ax.set_box_aspect((1, 1, 1), zoom=CASCADE_3D_ZOOM)
             except Exception:
                 pass
         else:
@@ -1492,7 +1503,7 @@ class CascadeSpectrumViewer:
         self.mode_3d_btn.on_clicked(lambda e: self._set_mode('3D'))
 
         self.clear_btn = self._make_button([0.72, 0.82, 0.26, 0.03], 'Очистить список',
-                                           UI['btn_ghost'], UI['btn_ghost_hover'], fontsize=rp_font)
+                                           UI['btn_danger'], UI['btn_danger_hover'], fontsize=rp_font)
         self.clear_btn.on_clicked(self._clear_archives)
 
         # Канал: HIGH / FILTER / BOTH
@@ -2992,6 +3003,25 @@ class CascadeSpectrumViewer:
         target = '3D' if self.analysis_mode == '2D' else '2D'
         self._set_mode(target)
 
+    def _apply_2d_defaults(self):
+        """Стартовая конфигурация 2D: ось Y в мм/с, dB выкл., частоты (Hz) вкл."""
+        self.y_mode = 'velocity'
+        self.db_scale = False
+        self.show_char_freqs = True
+        if self.y_btn is not None:
+            self.y_btn.label.set_text('мм/с')
+            self.y_btn.label.set_fontsize(7)
+        if self.db_btn is not None:
+            self.db_btn.color = UI['btn']
+            self.db_btn.hovercolor = UI['btn_hover']
+            self.db_btn.ax.patch.set_facecolor(UI['btn'])
+            self.db_btn.label.set_color(UI['fg'])
+        if self.freq_btn is not None:
+            self.freq_btn.color = UI['btn_on']
+            self.freq_btn.hovercolor = UI['btn_on_hover']
+            self.freq_btn.ax.patch.set_facecolor(UI['btn_on'])
+            self.freq_btn.label.set_color('white')
+
     def _set_mode(self, target):
         """Включить режим 2D или 3D по нажатию кнопки режима."""
         if self.is_loading:
@@ -3006,6 +3036,9 @@ class CascadeSpectrumViewer:
         if target == '3D':
             self._set_envelope_off()
             self._set_cepstrum_off()
+        else:
+            # При переходе в 2D первым открывается мм/с и Hz
+            self._apply_2d_defaults()
         self._rebuild_axes(target)
         self._show_empty_state()
         if target == '2D' and count == 1:

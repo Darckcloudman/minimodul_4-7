@@ -14,8 +14,8 @@ KUBATRON — окно прогресса фонового разбора арх�
 - журнал ``tk.Text`` (Consolas 10 px): ✓ разобран, RWD → контейнер, ✗ ошибка,
   SQLite: +1 запись / дубль; скроллбар — серый ползунок-«пилюля»
   ``#71838F`` и стрелки ▲/▼;
-- кнопка «Отмена» внизу справа — скруглённая, серая (ghost) ``#56636A``,
-  hover ``#71838F``, как кнопки главного окна.
+- кнопка «Отмена» внизу справа — скруглённая, красная ``#B5544A``,
+  hover ``#C6685D`` (на тон светлее).
 
 Фоновый поток не обращается к Tk напрямую: события кладутся в
 ``queue.Queue``, а главный поток забирает их в ``_poll_parsing`` и
@@ -53,9 +53,9 @@ ACCENT_MAGENTA = '#00897B'
 BAR_TRACK = '#262A2D'
 LOG_BORDER = '#5A6065'
 SELECT_BG = '#4C5A63'
-CANCEL_BG = '#56636A'
-CANCEL_HOVER = '#71838F'
-CANCEL_ACTIVE = '#465056'
+CANCEL_BG = '#B5544A'
+CANCEL_HOVER = '#C6685D'      # на тон светлее при наведении
+CANCEL_ACTIVE = '#9C463D'
 CANCEL_DISABLED = '#3A4045'
 CANCEL_DISABLED_FG = '#78909C'
 WIN_BG = '#3C4043'
@@ -461,9 +461,8 @@ class ParseProgressWindow:
                 0, 0, 0, _BAR_H, fill=ACCENT_PURPLE, outline='')
             self._fill_item = None
 
-        # Кнопка «Отмена» — серая (ghost), как кнопки главного окна:
-        # скруглённая, без градиента. Скругление — картинкой (tk.Button
-        # не умеет border-radius).
+        # Кнопка «Отмена» — красная #B5544A, скруглённая, без градиента.
+        # Скругление — картинкой (tk.Button не умеет border-radius).
         btn_bg = self._bg(_BTN_X + _BTN_W // 2, _BTN_Y + _BTN_H // 2)
         self._btn_photos = {}
         if _HAS_PIL:
@@ -486,7 +485,8 @@ class ParseProgressWindow:
                     image, master=self.top)
         self.cancel_btn = tk.Button(
             self.top, text='Отмена', command=self._cancel,
-            bg=btn_bg, fg=FG, activebackground=btn_bg,
+            bg=(btn_bg if self._btn_photos else CANCEL_BG), fg=FG,
+            activebackground=(btn_bg if self._btn_photos else CANCEL_ACTIVE),
             activeforeground=FG, disabledforeground=CANCEL_DISABLED_FG,
             font=FONT_BTN, relief=tk.FLAT, bd=0, highlightthickness=0,
             padx=0, pady=0, cursor='hand2', takefocus=0,

@@ -320,6 +320,7 @@ peak_bands = [(0, 50), (50, 500), (500, 5000)]  # Гц
 '#00897B'  # Active (btn_on), hover '#4DB6AC' (btn_on_hover)
 '#465056'  # Inactive (btn), hover '#56636A' (btn_hover)
 '#56636A'  # Ghost (btn_ghost), hover '#71838F' (btn_ghost_hover)
+'#B5544A'  # Danger (btn_danger) — «Очистить список», hover '#C6685D'
 '#5A6065'  # UI['border'] — рамка кнопок, легенды, индикатора, чекбоксов
 
 # 3D-каскад

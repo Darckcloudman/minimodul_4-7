@@ -647,8 +647,9 @@ def test_progress_window_gray_palette():
     assert pw.BG == '#3C4043'
     assert pw.PANEL_BG == '#2F3337'
     assert pw.FG == '#ECEFF1'
-    assert pw.CANCEL_BG == '#56636A'
-    assert pw.CANCEL_HOVER == '#71838F'
+    # Кнопка «Отмена» — красная #B5544A, при наведении светлее
+    assert pw.CANCEL_BG == '#B5544A'
+    assert pw.CANCEL_HOVER == '#C6685D'
     assert pw.BAR_TRACK == '#262A2D'
     # Перелив полосы — бирюзовый/голубой, без фиолетово-малинового Aurora
     colors = [c.lower() for _, c in pw._AURORA_STOPS]
@@ -744,14 +745,26 @@ def _plot_2d(viewer, sample_zip):
 
 
 def test_y_mode_adds_iso_thresholds(viewer, sample_zip):
-    """В режиме мм/с появляются линии порогов и заливка зон."""
+    """В 2D по умолчанию мм/с: есть пороги и заливка зон; переключение — g ⇄ мм/с."""
+    # При переходе в 2D включается мм/с и Hz, логарифм dB выключается
+    _add_archive(viewer, sample_zip)
+    viewer._update_checkboxes()
+    viewer.selected_indices = {0}
+    viewer.y_mode = 'accel'
+    viewer.db_scale = True
+    viewer.show_char_freqs = False
+    viewer._set_mode('2D')
+    assert viewer.analysis_mode == '2D'
+    assert viewer.y_mode == 'velocity'
+    assert viewer.db_scale is False
+    assert viewer.show_char_freqs is True
+    assert viewer.y_btn.label.get_text() == 'мм/с'
+    assert viewer.db_btn.color == main.UI['btn']
+    assert viewer.freq_btn.color == main.UI['btn_on']
+
+    # Возвращаемся в 3D и снова в 2D — стартовая конфигурация та же
+    viewer._set_mode('3D')
     _plot_2d(viewer, sample_zip)
-    assert viewer.y_mode == 'accel'
-    assert viewer.threshold_lines == []
-    assert viewer.zone_spans == []
-
-    viewer._y_mode_click(None)
-
     assert viewer.y_mode == 'velocity'
     assert viewer.y_btn.label.get_text() == 'мм/с'
     assert len(viewer.threshold_lines) == 3
@@ -761,7 +774,13 @@ def test_y_mode_adds_iso_thresholds(viewer, sample_zip):
     viewer._y_mode_click(None)
     assert viewer.y_mode == 'accel'
     assert viewer.threshold_lines == []
+    assert viewer.zone_spans == []
     assert 'Acceleration (g)' == viewer.ax.get_ylabel()
+
+    viewer._y_mode_click(None)
+    assert viewer.y_mode == 'velocity'
+    assert viewer.y_btn.label.get_text() == 'мм/с'
+    assert len(viewer.threshold_lines) == 3
 
 
 def test_iso_gauge_shows_level_and_margin(viewer, sample_zip):
@@ -786,17 +805,28 @@ def test_iso_gauge_empty_state(viewer):
 
 
 def test_db_scale(viewer, sample_zip):
-    """Логарифмическая шкала: 0 dB = 1 mg."""
+    """Логарифмическая шкала: 0 dB = 1e-3 мм/с (мм/с) и 1 mg (g)."""
     _plot_2d(viewer, sample_zip)
+    assert viewer.y_mode == 'velocity'
     assert not viewer.db_scale
 
     viewer._db_click(None)
-
     assert viewer.db_scale is True
     assert 'dB' in viewer.ax.get_ylabel()
     y0, y1 = viewer.ax.get_ylim()
     assert y1 - y0 == pytest.approx(100.0, abs=1e-6)
+    viewer._db_click(None)
+    assert viewer.db_scale is False
+    assert 'Velocity (mm/s)' == viewer.ax.get_ylabel()
 
+    # Переключаем ось Y в g — логарифмическая шкала относительно 1 mg
+    viewer._y_mode_click(None)
+    assert viewer.y_mode == 'accel'
+    viewer._db_click(None)
+    assert viewer.db_scale is True
+    assert 'dB' in viewer.ax.get_ylabel()
+    y0, y1 = viewer.ax.get_ylim()
+    assert y1 - y0 == pytest.approx(100.0, abs=1e-6)
     viewer._db_click(None)
     assert viewer.db_scale is False
     assert 'Acceleration (g)' == viewer.ax.get_ylabel()
@@ -809,9 +839,9 @@ def test_char_freq_lines(viewer, sample_zip):
     assert viewer.char_lines
 
     rpm = viewer.current_rpm or 1125.0
-    x_hi = viewer.ax.get_xlim()[1]
+    x_lo, x_hi = viewer.ax.get_xlim()
     expected = sorted(e['freq'] for e in sensor_frequencies(2, rpm)
-                      if e['freq'] <= x_hi)
+                      if x_lo <= e['freq'] <= x_hi)
     xdata = sorted(line.get_xdata()[0] for line in viewer.char_lines)
     assert xdata == pytest.approx(expected)
     assert len(viewer.char_bands) == len(viewer.char_lines)
@@ -1035,7 +1065,7 @@ def test_cepstrum_blocks_db_and_velocity(viewer, sample_zip):
     viewer._db_click(None)
     assert viewer.db_scale is False
     viewer._y_mode_click(None)
-    assert viewer.y_mode == 'accel'
+    assert viewer.y_mode == 'velocity'
 
 
 def test_cepstrum_and_envelope_mutually_exclusive(viewer, sample_zip):
@@ -1544,21 +1574,20 @@ def test_3d_axes_white_ticks_gray_grid(viewer, sample_zip):
     assert all(t.get_color() == main.UI['pane_tick'] for t in labels)
 
 
-def test_3d_lines_brighter_and_thinner(viewer, sample_zip):
-    """Линии 3D-каскада — единый цвет #00FF66 и тоньше 2D-линий."""
+def test_3d_lines_zone_colors_and_thinner(viewer, sample_zip):
+    """Линии 3D-каскада — цвета зон ISO (A/B/C/D) и тоньше 2D-линий."""
     _plot_3d(viewer, sample_zip)
     assert viewer.lines
-    assert main.CASCADE_3D_COLOR == '#00FF66'
     for line in viewer.lines:
-        assert line.get_color() == main.CASCADE_3D_COLOR
+        zone = viewer._line_meta[line]['zone']
+        assert line.get_color() == main.ZONE_COLORS[zone]
         assert line.get_linewidth() == pytest.approx(main.CASCADE_3D_LINEWIDTH)
     assert main.CASCADE_3D_LINEWIDTH < 1.2
-    # В 2D линии по-прежнему цветные по зонам ISO
+    # В 2D линии по-прежнему цветные по зонам ISO и толще
     viewer._set_mode('2D')
     viewer.load_spectra(2, 'HIGH')
     viewer._has_data = True
     viewer.plot_cascade('2D test')
-    assert viewer.lines[0].get_color() != main.CASCADE_3D_COLOR
     assert viewer.lines[0].get_color() == main.ZONE_COLORS[
         viewer._line_meta[viewer.lines[0]]['zone']]
 
@@ -1659,6 +1688,9 @@ def test_right_panel_buttons_same_font(viewer):
     assert top.width == pytest.approx((0.26 - 2 * 0.004) / 3.0)
     assert viewer.mode_2d_btn.ax.get_position().width == pytest.approx(0.13)
     assert viewer.clear_btn.ax.get_position().width == pytest.approx(0.26)
+    # «Очистить список» — красная #B5544A, при наведении светлее
+    assert viewer.clear_btn.color == '#B5544A'
+    assert viewer.clear_btn.hovercolor == '#C6685D'
 
 
 # ─── Блок: кнопки навигации (плоские сегменты), рамки, 3D-куб ───
@@ -1737,11 +1769,13 @@ def test_3d_cube_larger_and_centered(viewer, sample_zip):
     active = viewer.ax.get_position()
     assert (active.x0 + active.x1) / 2.0 == pytest.approx(0.37, abs=0.01)
     assert (active.y0 + active.y1) / 2.0 == pytest.approx(0.485, abs=0.02)
-    # _apply_layout масштабирует сцену ровно в CASCADE_3D_ZOOM раз
-    viewer.ax.set_box_aspect(None, zoom=1.0)
+    # Куб равносторонний (1:1:1), сцена масштабируется ровно в CASCADE_3D_ZOOM раз
+    viewer.ax.set_box_aspect((1, 1, 1), zoom=1.0)
     base = np.linalg.norm(viewer.ax.get_box_aspect())
     viewer._apply_layout()
-    scaled = np.linalg.norm(viewer.ax.get_box_aspect())
+    scaled_aspect = viewer.ax.get_box_aspect()
+    assert np.ptp(scaled_aspect) == pytest.approx(0.0, abs=1e-9)
+    scaled = np.linalg.norm(scaled_aspect)
     assert scaled / base == pytest.approx(main.CASCADE_3D_ZOOM, rel=1e-6)
     # Подписи Records не выходят за левый край фигуры
     viewer.fig.canvas.draw()

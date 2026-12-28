@@ -201,6 +201,9 @@ class TestUiOnM3:
         viewer.show_cepstrum = False
         viewer.threshold_lines = []
         viewer.zone_spans = []
+        # Как при полной перерисовке (_draw_lines): убираем прежние подписи
+        for text in list(viewer.ax.texts):
+            text.remove()
         viewer.ax.set_ylim(0, 10)
         viewer._draw_iso_zones()
 

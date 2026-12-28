@@ -677,18 +677,42 @@ class MonitorWindow:
                                fill='#B0BEC5', font=legend_font)
             x += 12 + self._text_width(legend_font, label) + 10
 
-        bar_x0 = float(ZONE_BAR_X0)
-        bar_x1 = float(ZONE_BAR_X1)
-        bar_w = bar_x1 - bar_x0
         label_font = ('Segoe UI', 8)
         inner_font = ('Segoe UI', 7, 'bold')
         summary_font = ('Segoe UI', 7)
+
+        # Сначала собираем сводки и меряем их ширину: правая колонка
+        # резервируется под текст, чтобы он не наезжал на шкалу-полосу.
+        rows: List[Tuple[int, Dict[str, int], str]] = []
+        max_summary_w = 0
         for sid in range(1, 9):
+            counts = stats.by_sensor.get(sid, {})
+            parts: List[str] = []
+            for zone in ('A', 'B', 'C', 'D'):
+                count = int(counts.get(zone, 0))
+                if count > 0:
+                    parts.append(f'{zone}: {count}')
+            not_computed = int(counts.get('NOT_COMPUTED', 0))
+            if not_computed > 0:
+                parts.append(f'н/д: {not_computed}')
+            summary = ' | '.join(parts) if parts else '—'
+            max_summary_w = max(max_summary_w,
+                                self._text_width(summary_font, summary))
+            rows.append((sid, counts, summary))
+
+        summary_w = max_summary_w + 14
+        bar_x0 = float(ZONE_BAR_X0)
+        bar_x1 = min(float(ZONE_BAR_X1),
+                     float(ZONE_PANEL_WIDTH - summary_w - 6))
+        bar_x1 = max(bar_x0 + 80.0, bar_x1)
+        bar_w = bar_x1 - bar_x0
+        summary_x = bar_x1 + 8.0
+
+        for sid, counts, summary in rows:
             y0 = ZONE_FIRST_ROW_Y + (sid - 1) * ZONE_ROW_HEIGHT
             mid = y0 + ZONE_ROW_HEIGHT / 2.0
             top = y0 + 3
             bottom = y0 + ZONE_ROW_HEIGHT - 3
-            counts = stats.by_sensor.get(sid, {})
             canvas.create_text(8, mid, text=f'Датчик {sid:02d}', anchor='w',
                                fill=FG, font=label_font)
             canvas.create_rectangle(bar_x0, top, bar_x1, bottom,
@@ -710,18 +734,10 @@ class MonitorWindow:
                               else '#FFFFFF'),
                         font=inner_font)
                 cursor = x1
-            parts: List[str] = []
-            for zone in ('A', 'B', 'C', 'D'):
-                count = int(counts.get(zone, 0))
-                if count > 0:
-                    parts.append(f'{zone}: {count}')
-            not_computed = int(counts.get('NOT_COMPUTED', 0))
-            if not_computed > 0:
-                parts.append(f'н/д: {not_computed}')
+            # Сводка — в отдельной колонке справа от шкалы (не поверх неё)
             canvas.create_text(
-                ZONE_PANEL_WIDTH - 6, mid,
-                text=' | '.join(parts) if parts else '—',
-                anchor='e', fill='#CFD8DC', font=summary_font)
+                summary_x, mid, text=summary, anchor='w',
+                fill='#CFD8DC', font=summary_font)
 
         # Ось 0…100 %
         axis_y = ZONE_FIRST_ROW_Y + 8 * ZONE_ROW_HEIGHT + 4
