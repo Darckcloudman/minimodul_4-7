@@ -118,6 +118,19 @@ class MonitorService:
     # ------------------------------------------------------------------
     # Управление
     # ------------------------------------------------------------------
+    def set_db_path(self, db_path: Optional[Any]) -> None:
+        """Переключить БД службы: новый ``Store`` вместо прежнего.
+
+        Скан не запускается — следующий импорт (по таймеру или
+        «Обновить БД») пойдёт уже в новую базу.
+        """
+        old = self.store
+        self.store = Store(db_path)
+        try:
+            old.close()
+        except Exception:
+            pass
+
     def set_root(self, folder: Optional[Any]) -> None:
         """Задать папку архива, сохранить в настройках и запустить скан."""
         self.root_path = Path(folder) if folder else None

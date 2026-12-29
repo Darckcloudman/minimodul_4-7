@@ -14,8 +14,8 @@ KUBATRON — окно прогресса фонового разбора арх�
 - журнал ``tk.Text`` (Consolas 10 px): ✓ разобран, RWD → контейнер, ✗ ошибка,
   SQLite: +1 запись / дубль; скроллбар — серый ползунок-«пилюля»
   ``#71838F`` и стрелки ▲/▼;
-- кнопка «Отмена» внизу справа — скруглённая, красная ``#B5544A``,
-  hover ``#C6685D`` (на тон светлее).
+- кнопка «Отмена» внизу справа — прямоугольная (без скруглений,
+  border 0), красная ``#B5544A``, hover ``#C6685D`` (на тон светлее).
 
 Фоновый поток не обращается к Tk напрямую: события кладутся в
 ``queue.Queue``, а главный поток забирает их в ``_poll_parsing`` и
@@ -58,6 +58,7 @@ CANCEL_HOVER = '#C6685D'      # на тон светлее при наведен
 CANCEL_ACTIVE = '#9C463D'
 CANCEL_DISABLED = '#3A4045'
 CANCEL_DISABLED_FG = '#78909C'
+CANCEL_RADIUS = 0             # без скруглений (border 0, как у кнопок главного окна)
 WIN_BG = '#3C4043'
 
 # Окно 392×262: прямоугольная пластина на всё окно, border=0
@@ -461,8 +462,9 @@ class ParseProgressWindow:
                 0, 0, 0, _BAR_H, fill=ACCENT_PURPLE, outline='')
             self._fill_item = None
 
-        # Кнопка «Отмена» — красная #B5544A, скруглённая, без градиента.
-        # Скругление — картинкой (tk.Button не умеет border-radius).
+        # Кнопка «Отмена» — красная #B5544A, прямоугольная (без скруглений,
+        # border 0), без градиента. Картинки состояний — прямоугольники
+        # (CANCEL_RADIUS = 0) на фоне пластины; tk.Button не умеет border-radius.
         btn_bg = self._bg(_BTN_X + _BTN_W // 2, _BTN_Y + _BTN_H // 2)
         self._btn_photos = {}
         if _HAS_PIL:
@@ -477,10 +479,10 @@ class ParseProgressWindow:
                 ('disabled', CANCEL_DISABLED),
             ):
                 if btn_crop is not None:
-                    image = _build_rounded_on(btn_crop, color, 6)
+                    image = _build_rounded_on(btn_crop, color, CANCEL_RADIUS)
                 else:
-                    image = _build_rounded_image(_BTN_W, _BTN_H, color, 6,
-                                                 btn_bg)
+                    image = _build_rounded_image(_BTN_W, _BTN_H, color,
+                                                 CANCEL_RADIUS, btn_bg)
                 self._btn_photos[state] = ImageTk.PhotoImage(
                     image, master=self.top)
         self.cancel_btn = tk.Button(

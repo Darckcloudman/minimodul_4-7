@@ -815,12 +815,31 @@ class TestScanPanel:
     """Выбор сетевой папки и фоновая проверка перенесены в Retrospective."""
 
     def test_scan_controls_present(self, window):
-        assert window.path_btn.cget('text') == 'Путь к архивным записям'
-        assert window.check_btn.cget('text') == 'Проверить сейчас'
+        assert window.path_btn.cget('text') == 'Путь к архивам'
+        assert window.check_btn.cget('text') == 'Обновить БД'
+        assert window.gear_btn.cget('text') == '⚙'
         assert window.scan_log_btn.cget('text') == 'Журнал'
         assert window.path_label.cget('text') == 'Путь не выбран'
         assert 'Путь к архиву не выбран' in window.scan_status_label.cget('text')
         assert window.scan_log_window.state() == 'withdrawn'
+
+    def test_db_controls_compact_in_top_right(self, window):
+        """Кнопки работы с БД — компактно, прижаты вправо в верхней строке."""
+        row_buttons = (window.path_btn, window.gear_btn,
+                       window.check_btn, window.scan_log_btn)
+        for btn in row_buttons:
+            info = btn.pack_info()
+            assert info['side'] == 'right'
+            assert int(btn.cget('bd')) == 0
+            assert int(btn.cget('highlightthickness')) == 0
+        # Порядок справа налево: Журнал | Обновить БД | ⚙ | Путь к архивам
+        assert window.scan_log_btn.pack_info()['side'] == 'right'
+        # Статус — слева в той же строке (растягивается), путь — строкой ниже
+        assert window.scan_status_label.pack_info()['side'] == 'left'
+        assert window.path_label.pack_info()['side'] == 'top'
+        assert window.path_btn.master is window.check_btn.master
+        assert window.path_btn.master is window.gear_btn.master
+        assert window.path_btn.master is window.scan_status_label.master
 
     def test_set_scan_root_saves_path_and_status(self, window, tmp_path,
                                                   monkeypatch):
@@ -838,7 +857,7 @@ class TestScanPanel:
         assert window._scanning is True
         assert window.scan_status_label.cget('text') == 'Проверка…'
         log = window.scan_log_text.get('1.0', 'end')
-        assert 'Путь к архивным записям' in log
+        assert 'Путь к архивам' in log
 
     def test_status_countdown(self, window, tmp_path):
         service = window._scan_service
@@ -891,6 +910,213 @@ class TestScanPanel:
         values = window.wtg_combo['values']
         assert any(str(v).startswith('WTG3 ') for v in values)
         assert window._scanning is False
+
+
+class TestDbPanel:
+    """Панель БД: шестерёнка-индикатор, диалог выбора БД, сохранение пути."""
+
+    def test_gear_green_when_connected_red_when_not(self, window, monkeypatch):
+        import retrospective_window as rw
+
+        # В фикстуре БД подключена (tmp_path/kubatron.sqlite3) — шестерёнка серая
+        window._update_db_indicator()
+        assert window.gear_btn.cget('bg') == rw.GEAR_BG
+        assert window._gear_connected is True
+        assert 'БД подключена' in window.gear_btn._tooltip.text
+
+        # БД не подключена — шестерёнка красная, как кнопка «Отмена»
+        monkeypatch.setattr(
+            window.store, 'stats',
+            lambda: {'connected': False, 'error': 'нет связи'})
+        window._update_db_indicator()
+        assert window.gear_btn.cget('bg') == rw.GEAR_DISCONNECTED_BG
+        assert rw.GEAR_DISCONNECTED_BG == '#B5544A'
+        assert window._gear_connected is False
+        assert 'не подключена' in window.gear_btn._tooltip.text
+
+    def test_db_path_saved_without_overwriting_other_keys(self, tmp_path):
+        import retrospective_window as rw
+        from kubatron.monitor import save_monitor_path
+
+        settings = tmp_path / 'settings.json'
+        save_monitor_path(tmp_path / 'RAW_DATA', settings)
+        rw.save_retro_settings({'order': True, 'window': False}, settings)
+        db_file = tmp_path / 'my_base.sqlite3'
+        assert rw.save_db_path(db_file, settings) is True
+        assert rw.load_db_path(settings) == str(db_file)
+        # Прочие ключи общего JSON не затёрты
+        assert load_monitor_path(settings) == str(tmp_path / 'RAW_DATA')
+        assert rw.load_retro_settings(settings)['order'] is True
+        # Пустой путь удаляет ключ, а не ломает JSON
+        assert rw.save_db_path(None, settings) is True
+        assert rw.load_db_path(settings) is None
+        assert load_monitor_path(settings) == str(tmp_path / 'RAW_DATA')
+
+    def test_db_path_restored_from_settings(self, tk_roots, db_path,
+                                            settings_path):
+        """Сохранённый путь к БД подхватывается при новом открытии окна."""
+        _main_root, retro_root = tk_roots
+        import retrospective_window as rw
+
+        rw.save_db_path(db_path, settings_path)
+        other = RetrospectiveWindow(retro_root, settings_path=settings_path)
+        try:
+            assert other._db_path == db_path
+            assert str(other.store.path) == db_path
+            assert other._wtg == 'WTG1'
+        finally:
+            try:
+                other.close()
+            except Exception:
+                pass
+
+    def test_apply_db_path_switches_store_and_saves(self, window, tmp_path):
+        """Выбор другой БД: новый Store, путь сохранён, служба переключена."""
+        import retrospective_window as rw
+
+        other_path = tmp_path / 'other_base.sqlite3'
+        other = Store.open(other_path)
+        other.upsert_record(
+            wtg_id='WTG9', record_number='900',
+            recorded_at='2026-12-05 10:00:00', rpm=1000, power_kw=2000,
+            levels=_levels(1.5))
+        other.close()
+
+        assert window._apply_db_path(str(other_path)) is True
+        assert window._db_path == str(other_path)
+        assert str(window.store.path) == str(other_path)
+        assert rw.load_db_path(window.settings_path) == str(other_path)
+        assert str(window._scan_service.store.path) == str(other_path)
+        # Список ВЭУ перечитан из новой БД
+        values = [str(v) for v in window.wtg_combo['values']]
+        assert any(v.startswith('WTG9 ') for v in values)
+        assert window._wtg == 'WTG9'
+        # Шестерёнка подключённой БД — серая (не красная)
+        assert window.gear_btn.cget('bg') == rw.GEAR_BG
+
+    def test_apply_db_path_rejects_directory(self, window, tmp_path):
+        """Путь-папка не принимается как файл БД: Store не меняется."""
+        before = str(window.store.path)
+        assert window._apply_db_path(str(tmp_path)) is False
+        assert str(window.store.path) == before
+        assert 'указывает на папку' in window.scan_log_text.get('1.0', 'end')
+
+    def test_db_dialog_matches_progress_window(self, tk_roots, tmp_path):
+        """Диалог выбора БД: 392×262, без рамки, «Отмена» без скруглений."""
+        _main_root, retro_root = tk_roots
+        import progress_window as pw
+        from db_dialog import DbPathDialog
+
+        dialog = DbPathDialog(retro_root, current_path=str(tmp_path / 'a.db'))
+        try:
+            assert bool(dialog.top.overrideredirect()) is True
+            assert pw.WINDOW_WIDTH == 392 and pw.WINDOW_HEIGHT == 262
+            assert len(dialog._placement) == 2
+            assert all(isinstance(v, int) and v >= 0
+                       for v in dialog._placement)
+            assert dialog.path_var.get() == str(tmp_path / 'a.db')
+            assert int(dialog.accept_btn.cget('bd')) == 0
+            assert int(dialog.cancel_btn.cget('bd')) == 0
+            assert int(dialog.cancel_btn.cget('highlightthickness')) == 0
+            assert dialog.cancel_btn.cget('bg') == pw.CANCEL_BG
+            assert dialog.accept_btn.cget('bg') == pw.ACCENT_MAGENTA
+
+            # Пустой путь не принимается — окно остаётся открытым
+            dialog.path_var.set('   ')
+            dialog._accept()
+            assert dialog.result is None
+            assert dialog._closed is False
+            assert 'Укажите путь' in dialog.status_var.get()
+
+            # Непустой путь подтверждается и закрывает окно
+            target = tmp_path / 'chosen.sqlite3'
+            dialog.path_var.set(str(target))
+            dialog._accept()
+            assert dialog.result == str(target)
+            assert dialog._closed is True
+        finally:
+            try:
+                dialog._close()
+            except Exception:
+                pass
+
+    def test_db_dialog_cancel_returns_none(self, tk_roots):
+        _main_root, retro_root = tk_roots
+        from db_dialog import DbPathDialog
+
+        dialog = DbPathDialog(retro_root, current_path='')
+        try:
+            dialog._cancel()
+            assert dialog.result is None
+            assert dialog._closed is True
+        finally:
+            try:
+                dialog._close()
+            except Exception:
+                pass
+
+
+class TestHoverDim:
+    """При наведении на график датчика остальные линии приглушаются."""
+
+    def test_sensor_lines_collected_on_redraw(self, window):
+        assert set(window._sensor_lines) == set(range(1, 9))
+        assert window._hover_sensor_id is None
+
+    def test_apply_hover_dim_colors_and_widths(self, window):
+        import retrospective_window as rw
+
+        window._apply_hover_dim(3)
+        assert window._hover_sensor_id == 3
+        for sid, line in window._sensor_lines.items():
+            if sid == 3:
+                assert line.get_color() == SENSOR_COLORS[3]
+                assert line.get_linewidth() == pytest.approx(
+                    rw.HOVER_LINE_WIDTH)
+                assert line.get_zorder() == 5
+            else:
+                assert line.get_color() == rw.HOVER_DIM_COLOR
+                assert line.get_linewidth() == pytest.approx(
+                    rw.HOVER_DIM_LINE_WIDTH)
+                assert line.get_zorder() == 2
+
+        # Уход курсора — все линии снова своих цветов и обычной толщины
+        window._apply_hover_dim(None)
+        assert window._hover_sensor_id is None
+        for sid, line in window._sensor_lines.items():
+            assert line.get_color() == SENSOR_COLORS[sid]
+            assert line.get_linewidth() == pytest.approx(rw.BASE_LINE_WIDTH)
+            assert line.get_zorder() == 3
+
+    def test_mouse_move_dims_under_cursor(self, window):
+        import retrospective_window as rw
+
+        point = window._chart_points[0]
+        sid = int(point['level'].sensor_id)
+        px, py = window.ax.transData.transform((point['x'], point['y']))
+        window._on_mouse_move(
+            SimpleNamespace(inaxes=window.ax, x=float(px), y=float(py)))
+
+        assert window._hover_sensor_id == sid
+        for other, line in window._sensor_lines.items():
+            if other == sid:
+                assert line.get_color() == SENSOR_COLORS[other]
+            else:
+                assert line.get_color() == rw.HOVER_DIM_COLOR
+
+        # Курсор вне осей — приглушение снимается
+        window._on_mouse_move(SimpleNamespace(inaxes=None, x=0.0, y=0.0))
+        assert window._hover_sensor_id is None
+        for other, line in window._sensor_lines.items():
+            assert line.get_color() == SENSOR_COLORS[other]
+
+    def test_highlight_clears_hover_dim(self, window):
+        window._apply_hover_dim(2)
+        assert window._hover_sensor_id == 2
+        window._clear_highlight()
+        assert window._hover_sensor_id is None
+        for sid, line in window._sensor_lines.items():
+            assert line.get_color() == SENSOR_COLORS[sid]
 
 
 class TestAutoRefreshByToken:

@@ -15,12 +15,14 @@ KUBATRON — окно Retrospective (M6).
   (NOT_COMPUTED — серой подписью «н/д N» под группой);
 - фильтр по датам, экспорт текущей таблицы и статистики зон в CSV;
 - строка состояния БД, сводка динамики по датчикам;
-- выбор сетевой папки архивных записей («Путь к архивным записям»),
-  фоновая проверка каждые 30 минут (``MonitorService``), ручная проверка
-  «Проверить сейчас», статус и сворачиваемый журнал сканирования —
-  перенесено из окна Monitor (v1.16.0);
-- настройки чекбоксов и путь к архиву сохраняются в
-  ``~/.kubatron_settings.json``.
+- выбор сетевой папки архивных записей («Путь к архивам»),
+  фоновая проверка каждые 30 минут (``MonitorService``), ручное
+  «Обновить БД» (все найденные архивы вносятся в БД), статус и
+  сворачиваемый журнал сканирования — перенесено из окна Monitor;
+- выбор файла БД шестерёнкой (⚙) — окно 392×262, как окно прогресса;
+  шестерёнка красная, когда БД не подключена или не выбрана;
+- настройки чекбоксов, путь к архивам и путь к БД сохраняются в
+  ``~/.kubatron_settings.json`` и переживают перезапуск.
 
 Окно открывается кнопкой «Retrospective» на главной панели KUBATRON.
 """
@@ -47,6 +49,7 @@ from kubatron.monitor import MonitorService, format_scan_summary
 from kubatron.store import (
     ZONE_ORDER,
     Store,
+    default_db_path,
     format_db_stats,
     velocity_to_level,
     zone_for_velocity,
@@ -97,6 +100,15 @@ TABLE_BORDER = '#5A6065'    # рамка поля таблицы (как у сп
 
 # Файл настроек пользователя (общий с main.py: last_dir + ключи retro_*)
 SETTINGS_PATH = Path.home() / '.kubatron_settings.json'
+# Ключ пути к файлу БД в общем JSON настроек (переживает перезапуск)
+DB_PATH_SETTINGS_KEY = 'db_path'
+
+# Кнопка-шестерёнка выбора БД: обычная и красная (как «Отмена»), когда
+# БД не подключена или не выбрана
+GEAR_BG = '#56636A'
+GEAR_HOVER = '#71838F'
+GEAR_DISCONNECTED_BG = '#B5544A'
+GEAR_DISCONNECTED_HOVER = '#C6685D'
 
 # Чекбоксы: ключ -> (ключ в JSON, значение по умолчанию).
 # Подсветка записи всегда включена и чекбоксом не управляется.
@@ -121,6 +133,12 @@ OPTION_TOOLTIPS = {
 # Цвет и прозрачность линий границ годов на графике
 YEAR_LINE_COLOR = '#546E7A'
 YEAR_LINE_ALPHA = 0.45
+
+# Цвет «приглушённых» линий датчиков при наведении на один из графиков
+HOVER_DIM_COLOR = '#C5CCD0'
+HOVER_LINE_WIDTH = 2.2        # активная (наведённая) линия
+HOVER_DIM_LINE_WIDTH = 1.2    # остальные линии датчиков
+BASE_LINE_WIDTH = 1.6         # обычная толщина линии датчика
 
 
 def parse_recorded_at(value: Any) -> Optional[datetime]:
@@ -244,6 +262,45 @@ def save_retro_settings(options: Dict[str, bool],
                 data = {}
         for key, storage_key in SETTINGS_KEYS.items():
             data[storage_key] = bool(options.get(key, DEFAULT_OPTIONS[key]))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(data, ensure_ascii=False, indent=2),
+                          encoding='utf-8')
+        return True
+    except Exception:
+        return False
+
+
+def load_db_path(path: Optional[Any] = None) -> Optional[str]:
+    """Прочитать сохранённый путь к файлу БД из JSON настроек."""
+    target = Path(path) if path is not None else SETTINGS_PATH
+    try:
+        data = json.loads(target.read_text(encoding='utf-8'))
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    value = data.get(DB_PATH_SETTINGS_KEY)
+    if not value:
+        return None
+    return str(value)
+
+
+def save_db_path(db_path: Optional[Any], path: Optional[Any] = None) -> bool:
+    """Сохранить путь к файлу БД, не затирая прочие ключи JSON настроек."""
+    target = Path(path) if path is not None else SETTINGS_PATH
+    try:
+        data: Dict[str, Any] = {}
+        if target.exists():
+            try:
+                loaded = json.loads(target.read_text(encoding='utf-8'))
+                if isinstance(loaded, dict):
+                    data = loaded
+            except Exception:
+                data = {}
+        if db_path:
+            data[DB_PATH_SETTINGS_KEY] = str(db_path)
+        else:
+            data.pop(DB_PATH_SETTINGS_KEY, None)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(data, ensure_ascii=False, indent=2),
                           encoding='utf-8')
@@ -430,9 +487,15 @@ class RetrospectiveWindow:
                  settings_path: Optional[Any] = None,
                  initial_wtg: Optional[str] = None):
         self.root = root
-        self.store = Store(db_path)
         self.settings_path = (Path(settings_path) if settings_path is not None
                               else SETTINGS_PATH)
+        # Путь к БД: явный аргумент → сохранённый в настройках → по умолчанию.
+        # Сохранённый путь переживает перезапуск приложения.
+        saved_db = (db_path if db_path is not None
+                    else load_db_path(self.settings_path))
+        self._db_path = str(saved_db) if saved_db else str(default_db_path())
+        self.store = Store(self._db_path)
+        self._gear_connected: Optional[bool] = None
         self._options_state = load_retro_settings(self.settings_path)
         # ВЭУ, которую нужно выбрать при первом заполнении списка
         # (переход из окна Monitor по кнопке «Открыть в Retrospective»)
@@ -461,6 +524,9 @@ class RetrospectiveWindow:
         self._highlight = None
         self._hover_marker = None
         self._vline = None
+        # Линии датчиков на графике: sid -> Line2D; приглушение при наведении
+        self._sensor_lines: Dict[int, Any] = {}
+        self._hover_sensor_id: Optional[int] = None
 
         # Прокрутка равномерной шкалы
         self._scroll_start = 0
@@ -502,12 +568,13 @@ class RetrospectiveWindow:
         self._scanning = False
         self._closed = False
         self._scan_service = MonitorService(
-            db_path=db_path, settings_path=self.settings_path,
+            db_path=self._db_path, settings_path=self.settings_path,
             on_event=self._enqueue_scan_event,
         )
         self.path_btn: Optional[tk.Button] = None
         self.path_label: Optional[tk.Label] = None
         self.check_btn: Optional[tk.Button] = None
+        self.gear_btn: Optional[tk.Button] = None
         self.scan_log_btn: Optional[tk.Button] = None
         self.scan_status_label: Optional[tk.Label] = None
 
@@ -550,42 +617,65 @@ class RetrospectiveWindow:
         self.root.geometry('1360x960')
         self.root.configure(bg=BG)
 
-        # Панель сетевой папки архивных записей (перенесено из Monitor)
+        # Панель работы с БД — компактно в правом верхнем углу окна:
+        # строка 1 — статус слева + кнопки справа (Путь к архивам, ⚙,
+        # Обновить БД, Журнал); строка 2 — текущий путь к архивам.
         scan_bar = tk.Frame(self.root, bg=BG)
-        scan_bar.pack(fill=tk.X, padx=10, pady=(8, 2))
-        self.path_btn = tk.Button(
-            scan_bar, text='Путь к архивным записям',
-            command=self._choose_scan_path, bg='#2196F3', fg='white',
-            activebackground='#1976D2', activeforeground='white',
-            font=('Segoe UI', 9, 'bold'), relief=tk.FLAT, padx=12, pady=2,
+        scan_bar.pack(fill=tk.X, padx=10, pady=(6, 0))
+        buttons_row = tk.Frame(scan_bar, bg=BG)
+        buttons_row.pack(fill=tk.X)
+
+        compact_btn = dict(
+            fg='white', font=('Segoe UI', 8, 'bold'),
+            relief=tk.FLAT, bd=0, highlightthickness=0, padx=8, pady=1,
+            cursor='hand2', takefocus=0,
         )
-        self.path_btn.pack(side=tk.LEFT)
+        self.scan_log_btn = tk.Button(
+            buttons_row, text='Журнал', command=self._toggle_scan_log,
+            bg='#455A64', activebackground='#607D8B', activeforeground='white',
+            **compact_btn,
+        )
+        self.scan_log_btn.pack(side=tk.RIGHT, padx=(2, 0))
+        self.check_btn = tk.Button(
+            buttons_row, text='Обновить БД', command=self._check_scan_now,
+            bg='#00897B', activebackground='#4DB6AC', activeforeground='white',
+            **compact_btn,
+        )
+        self.check_btn.pack(side=tk.RIGHT, padx=(2, 0))
+        attach_tooltip(
+            self.check_btn,
+            'Найти архивы в папке «Путь к архивам» и внести новые в БД')
+        self.gear_btn = tk.Button(
+            buttons_row, text='⚙', command=self._open_db_dialog,
+            bg=GEAR_BG, activebackground=GEAR_HOVER, activeforeground='white',
+            fg='white', font=('Segoe UI', 10), relief=tk.FLAT, bd=0,
+            highlightthickness=0, padx=4, pady=0, cursor='hand2', takefocus=0,
+        )
+        self.gear_btn.pack(side=tk.RIGHT, padx=(2, 0))
+        attach_tooltip(self.gear_btn, 'Выбор файла базы данных SQLite')
+        self.path_btn = tk.Button(
+            buttons_row, text='Путь к архивам',
+            command=self._choose_scan_path, bg='#2196F3',
+            activebackground='#1976D2', activeforeground='white',
+            **compact_btn,
+        )
+        self.path_btn.pack(side=tk.RIGHT, padx=(2, 0))
+        attach_tooltip(
+            self.path_btn, 'Папка архивных записей сервера диагностики')
+
+        self.scan_status_label = tk.Label(
+            buttons_row, text='Ожидание проверки…', bg=BG, fg='#B0BEC5',
+            font=('Consolas', 8), anchor='w',
+        )
+        self.scan_status_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
         self.path_label = tk.Label(
             scan_bar, text='Путь не выбран', bg=BG, fg='#90CAF9',
-            font=('Consolas', 9), anchor='w',
+            font=('Consolas', 8), anchor='w',
         )
-        self.path_label.pack(side=tk.LEFT, padx=(10, 10), fill=tk.X, expand=True)
+        self.path_label.pack(fill=tk.X, pady=(1, 0))
         attach_tooltip(
             self.path_label, 'Папка архива сервера диагностики не выбрана')
-        self.check_btn = tk.Button(
-            scan_bar, text='Проверить сейчас', command=self._check_scan_now,
-            bg='#455A64', fg='white', activebackground='#607D8B',
-            activeforeground='white', font=('Segoe UI', 8, 'bold'),
-            relief=tk.FLAT, padx=10, pady=2,
-        )
-        self.check_btn.pack(side=tk.LEFT, padx=(0, 8))
-        self.scan_log_btn = tk.Button(
-            scan_bar, text='Журнал', command=self._toggle_scan_log,
-            bg='#455A64', fg='white', activebackground='#607D8B',
-            activeforeground='white', font=('Segoe UI', 8),
-            relief=tk.FLAT, padx=8, pady=2,
-        )
-        self.scan_log_btn.pack(side=tk.LEFT)
-        self.scan_status_label = tk.Label(
-            scan_bar, text='Ожидание проверки…', bg=BG, fg='#B0BEC5',
-            font=('Consolas', 9), anchor='e',
-        )
-        self.scan_status_label.pack(side=tk.RIGHT)
 
         self.db_label = tk.Label(
             self.root, text='SQLite: …', bg=BG, fg='#A5D6A7',
@@ -1027,7 +1117,7 @@ class RetrospectiveWindow:
             tooltip = 'Папка архива сервера диагностики не выбрана'
         else:
             text = str(path)
-            shown = text if len(text) <= 72 else '…' + text[-71:]
+            shown = text if len(text) <= 120 else '…' + text[-119:]
             self.path_label.config(text=shown, fg='#90CAF9')
             tooltip = text
         try:
@@ -1043,7 +1133,7 @@ class RetrospectiveWindow:
             initial = str(root_path)
         try:
             folder = filedialog.askdirectory(
-                title='Путь к архивным записям', initialdir=initial,
+                title='Путь к архивам', initialdir=initial,
                 parent=self.root,
             )
         except Exception as exc:  # noqa: BLE001
@@ -1057,18 +1147,89 @@ class RetrospectiveWindow:
         """Установить папку архива, сохранить в настройках и запустить скан."""
         self._scan_service.set_root(folder)
         self._refresh_path_label()
-        self._append_scan_log(f'Путь к архивным записям: {folder}')
+        self._append_scan_log(f'Путь к архивам: {folder}')
         self._scanning = True
         self._update_scan_status()
 
     def _check_scan_now(self) -> None:
         if self._scan_service.root_path is None:
-            self._append_scan_log('Сначала выберите путь к архивным записям', 'warn')
+            self._append_scan_log(
+                'Сначала выберите путь к архивам (кнопка «Путь к архивам»)',
+                'warn')
             return
-        self._append_scan_log('Проверка по запросу…')
+        self._append_scan_log('Обновление БД: проверка по запросу…')
         self._scan_service.check_now()
         self._scanning = True
         self._update_scan_status()
+
+    # ------------------------------------------------------------------
+    # База данных: выбор файла, индикатор, сохранение пути
+    # ------------------------------------------------------------------
+    def _update_db_indicator(self) -> None:
+        """Раскрасить шестерёнку: красная, если БД не подключена/не выбрана."""
+        if self.gear_btn is None:
+            return
+        try:
+            connected = bool(self.store.stats().get('connected'))
+        except Exception:
+            connected = False
+        self._gear_connected = connected
+        bg = GEAR_BG if connected else GEAR_DISCONNECTED_BG
+        hover = GEAR_HOVER if connected else GEAR_DISCONNECTED_HOVER
+        try:
+            self.gear_btn.configure(bg=bg, activebackground=hover)
+        except tk.TclError:
+            pass
+        tooltip = getattr(self.gear_btn, '_tooltip', None)
+        if tooltip is not None:
+            if connected:
+                tooltip.text = f'БД подключена: {self._db_path}'
+            else:
+                tooltip.text = ('БД не подключена или не выбрана — '
+                                'нажмите, чтобы выбрать файл БД')
+
+    def _open_db_dialog(self) -> None:
+        """Открыть окно выбора файла БД (392×262, как окно прогресса)."""
+        from db_dialog import DbPathDialog
+        dialog = DbPathDialog(self.root, current_path=self._db_path)
+        chosen = dialog.show()
+        if not chosen:
+            return
+        self._apply_db_path(chosen)
+
+    def _apply_db_path(self, db_path: Any) -> bool:
+        """Переключить окно и фоновую службу на другую БД, сохранить путь."""
+        target = Path(str(db_path)).expanduser()
+        if not target.is_absolute():
+            target = Path.cwd() / target
+        if target.exists() and target.is_dir():
+            self._append_scan_log(
+                f'✗ БД не выбрана: путь указывает на папку — {target}', 'error')
+            return False
+        try:
+            new_store = Store(target)
+            new_store.migrate()        # создаст файл и схему, если его нет
+        except Exception as exc:  # noqa: BLE001
+            self._append_scan_log(f'✗ Не удалось открыть БД: {exc}', 'error')
+            return False
+        old_store = self.store
+        self.store = new_store
+        self._db_path = str(target)
+        save_db_path(self._db_path, self.settings_path)
+        try:
+            old_store.close()
+        except Exception:
+            pass
+        try:
+            self._scan_service.set_db_path(target)
+        except Exception:
+            pass
+        self._wtg = None
+        self._last_change_token = None
+        self.refresh()
+        self._update_db_indicator()
+        self._append_scan_log(f'База данных: {target}')
+        return True
 
     def _update_scan_status(self) -> None:
         if self.scan_status_label is None:
@@ -1142,6 +1303,7 @@ class RetrospectiveWindow:
             text=format_db_stats(stats),
             fg='#A5D6A7' if stats.get('connected') else '#EF9A9A',
         )
+        self._update_db_indicator()
         items = stats.get('by_wtg', []) if stats.get('connected') else []
         labels = [f"{item['wtg_id']} ({item['count']})" for item in items]
         self.wtg_combo['values'] = labels
@@ -1271,6 +1433,8 @@ class RetrospectiveWindow:
         self._highlight = None
         self._hover_marker = None
         self._vline = None
+        self._sensor_lines = {}
+        self._hover_sensor_id = None
         self._gap_points = []
         self._year_lines = []
         self._year_labels = []
@@ -1356,10 +1520,11 @@ class RetrospectiveWindow:
             if xs:
                 # Чистые линии без точек: маркеры появляются только при
                 # наведении (hover) или клике (подсветка записи).
-                ax.plot(
-                    xs, ys, lw=1.6,
+                line, = ax.plot(
+                    xs, ys, lw=BASE_LINE_WIDTH,
                     color=SENSOR_COLORS[sid], label=f'{sid:02d}', zorder=3,
                 )
+                self._sensor_lines[sid] = line
                 if gap_xs:
                     self._gap_points.extend(gap_xs)
                 plotted = True
@@ -1680,6 +1845,7 @@ class RetrospectiveWindow:
     def _start_highlight(self) -> None:
         """Показать точки/линию выбранной записи (постоянно, без мигания)."""
         self._hide_hover_marker()
+        self._apply_hover_dim(None)
         self._update_highlight_data()
         if self._highlight is not None:
             self._highlight.set_visible(True)
@@ -1688,9 +1854,10 @@ class RetrospectiveWindow:
             self.canvas.draw_idle()
 
     def _clear_highlight(self, reset_selection: bool = False) -> None:
-        """Снять подсветку и скрыть hover-точку."""
+        """Снять подсветку, скрыть hover-точку и вернуть цвета линиям."""
         self._selected_record_id = None
         self._hide_hover_marker(draw=False)
+        self._apply_hover_dim(None)
         if self._highlight is not None:
             self._highlight.set_visible(False)
         if self._vline is not None:
@@ -1724,6 +1891,41 @@ class RetrospectiveWindow:
         self._hover_marker.set_visible(True)
         self.canvas.draw_idle()
 
+    def _apply_hover_dim(self, sensor_id: Optional[int]) -> None:
+        """Приглушить остальные линии датчиков при наведении на один из них.
+
+        В цвете остаётся только линия наведённого датчика (она чуть
+        толще), остальные — светло-серые (``HOVER_DIM_COLOR``). При уходе
+        курсора с точек (``sensor_id=None``) все линии возвращаются к своим
+        цветам. Перерисовка — только при смене наведённого датчика.
+        """
+        try:
+            sid = int(sensor_id) if sensor_id else None
+        except (TypeError, ValueError):
+            sid = None
+        if sid == self._hover_sensor_id:
+            return
+        self._hover_sensor_id = sid
+        if not self._sensor_lines:
+            return
+        for sensor, line in self._sensor_lines.items():
+            try:
+                if sid is None:
+                    line.set_color(SENSOR_COLORS[sensor])
+                    line.set_linewidth(BASE_LINE_WIDTH)
+                    line.set_zorder(3)
+                elif sensor == sid:
+                    line.set_color(SENSOR_COLORS[sensor])
+                    line.set_linewidth(HOVER_LINE_WIDTH)
+                    line.set_zorder(5)
+                else:
+                    line.set_color(HOVER_DIM_COLOR)
+                    line.set_linewidth(HOVER_DIM_LINE_WIDTH)
+                    line.set_zorder(2)
+            except Exception:
+                pass
+        self.canvas.draw_idle()
+
     def _reset_view(self) -> None:
         """Сброс выделения и масштаба (кнопка «Сброс» / двойной клик)."""
         self._clear_highlight(reset_selection=True)
@@ -1753,9 +1955,14 @@ class RetrospectiveWindow:
         best = self._nearest_point(event)
         if best is None:
             self._hide_hover_marker()
+            self._apply_hover_dim(None)
             return
         rec = best['record']
         level = best['level']
+        # Приглушение остальных графиков: в цвете остаётся только датчик
+        # под курсором (на нём появляется точка).
+        hover_sid = int(getattr(level, 'sensor_id', 0) or 0)
+        self._apply_hover_dim(hover_sid or None)
         # Точка под курсором: если запись уже зафиксирована кликом,
         # её маркеры и так видны — не дублируем.
         if getattr(rec, 'id', None) != self._selected_record_id:
@@ -2212,11 +2419,17 @@ __all__ = [
     'SENSOR_TEXT_COLORS',
     'ZONE_COLORS',
     'SETTINGS_PATH',
+    'DB_PATH_SETTINGS_KEY',
     'DEFAULT_OPTIONS',
     'WINDOW_SIZE',
     'OPTION_TOOLTIPS',
     'YEAR_LINE_COLOR',
     'YEAR_LINE_ALPHA',
+    'HOVER_DIM_COLOR',
+    'GEAR_BG',
+    'GEAR_HOVER',
+    'GEAR_DISCONNECTED_BG',
+    'GEAR_DISCONNECTED_HOVER',
     'parse_recorded_at',
     'chronological_key',
     'sort_records_chronologically',
@@ -2225,6 +2438,8 @@ __all__ = [
     'format_zone_tooltip',
     'load_retro_settings',
     'save_retro_settings',
+    'load_db_path',
+    'save_db_path',
     'RetrospectiveWindow',
     'open_retrospective_window',
     'close_retrospective_window',

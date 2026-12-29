@@ -323,18 +323,25 @@ def test_2d_checkbox_change_auto_builds(viewer, sample_zip):
     assert viewer._has_data is False
 
 
-def test_3d_panes_are_light_gray(viewer):
-    """Плоскости 3D-графика — светло-серые, подписи на них тёмные."""
+def test_3d_panes_are_white_like_retro(viewer):
+    """Грани 3D-куба — как фон графика Retrospective (белые), разметка светло-серая."""
     from matplotlib import colors as mcolors
     import main
 
-    assert mcolors.to_rgb(main.UI['pane']) != (0.0, 0.0, 0.0)
-    assert sum(mcolors.to_rgb(main.UI['pane'])) > 1.2
+    # Грани куба — белые, как фон 2D-графика и графика Retrospective
+    assert main.UI['pane'] == '#FFFFFF'
+    assert main.UI['pane'] == main.UI['plot_bg']
     pane = viewer.ax.xaxis.pane
     face = pane.get_facecolor()
     assert face[:3] == pytest.approx(mcolors.to_rgb(main.UI['pane']))
     # Подписи осей снаружи куба — светлые (контраст с тёмным фоном окна)
     assert viewer.ax.xaxis.label.get_color() == main.UI['fg']
+    # Разметка (сетка и рёбра куба) — светло-серая, не тёмная
+    grid_rgb = mcolors.to_rgb(main.UI['pane_grid'])
+    assert 0.75 < sum(grid_rgb) / 3.0 < 0.95
+    for axis in (viewer.ax.xaxis, viewer.ax.yaxis, viewer.ax.zaxis):
+        assert axis.line.get_color() == main.UI['pane_grid']
+        assert axis._axinfo['grid']['color'] == main.UI['pane_grid']
 
 
 def test_archive_list_label_fits_large_font(viewer):
@@ -657,6 +664,47 @@ def test_progress_window_gray_palette():
     assert '#C45CE8'.lower() not in colors
     assert '#00897b' in colors
     assert pw.SCROLL_THUMB == '#71838F'
+
+
+def test_progress_cancel_button_no_rounding():
+    """Кнопка «Отмена» — прямоугольная, без скруглений и рамки (border 0)."""
+    import progress_window as pw
+
+    assert pw.CANCEL_RADIUS == 0
+    # Картинка кнопки без скруглений: угловой пиксель залит цветом кнопки
+    image = pw._build_rounded_image(pw._BTN_W, pw._BTN_H, pw.CANCEL_BG,
+                                    pw.CANCEL_RADIUS, pw.BG)
+    assert image.getpixel((0, 0)) == pw._hex_rgb(pw.CANCEL_BG)
+    assert image.getpixel((pw._BTN_W - 1, pw._BTN_H - 1)) == pw._hex_rgb(
+        pw.CANCEL_BG)
+
+
+def test_progress_cancel_button_tk_borderless():
+    """Tk-кнопка «Отмена»: bd=0, highlightthickness=0, без скруглений."""
+    import tkinter as tk
+    import progress_window as pw
+
+    try:
+        root = tk.Tk()
+        root.withdraw()
+    except tk.TclError:
+        pytest.skip('Tk недоступен')
+    try:
+        win = pw.ParseProgressWindow(root)
+        try:
+            assert int(win.cancel_btn.cget('bd')) == 0
+            assert int(win.cancel_btn.cget('highlightthickness')) == 0
+            assert win.cancel_btn.cget('relief') == tk.FLAT
+            assert pw.CANCEL_RADIUS == 0
+            if win._btn_photos:
+                assert set(win._btn_photos) >= {'normal', 'hover', 'disabled'}
+        finally:
+            win.close()
+    finally:
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass
 
 
 def test_progress_window_reopens_each_load(viewer, monkeypatch):
@@ -1707,7 +1755,7 @@ def _all_nav_buttons(viewer):
 
 
 def test_nav_buttons_are_flat_segments(viewer):
-    """Кнопки навигации — прежние плоские сегменты с рамкой UI['border']."""
+    """Кнопки навигации — плоские сегменты без рамки (border 0)."""
     from matplotlib import colors as mcolors
     from matplotlib.widgets import Button as MplButton
 
@@ -1720,17 +1768,73 @@ def test_nav_buttons_are_flat_segments(viewer):
     assert main.UI['btn_on_hover'] == '#4DB6AC'
 
     btn = viewer.select_btn
-    # Фон кнопки — её цвет, тонкая рамка UI['border'], спины скрыты
+    # Фон кнопки — её цвет, рамки нет (border 0), спины скрыты
     assert mcolors.to_rgba(btn.ax.patch.get_facecolor()) == pytest.approx(
         mcolors.to_rgba(btn.color))
-    assert mcolors.to_rgb(btn.ax.patch.get_edgecolor()) == pytest.approx(
-        mcolors.to_rgb(main.UI['border']))
-    assert btn.ax.patch.get_linewidth() == pytest.approx(0.8)
+    assert btn.ax.patch.get_linewidth() == pytest.approx(0.0)
+    edge = btn.ax.patch.get_edgecolor()
+    assert edge[3] == pytest.approx(0.0)   # edgecolor 'none' → прозрачная
     for spine in btn.ax.spines.values():
         assert not spine.get_visible()
     # Активная кнопка — btn_on, hover — btn_on_hover
     assert btn.color == main.UI['btn_on']
     assert btn.hovercolor == main.UI['btn_on_hover']
+
+
+def test_all_buttons_borderless(viewer):
+    """Все кнопки главного окна (2D/3D, панель, датчики, Bands/Peaks/Y) — border 0."""
+    for btn in _all_nav_buttons(viewer):
+        assert btn.ax.patch.get_linewidth() == pytest.approx(0.0), (
+            btn.label.get_text())
+        assert btn.ax.patch.get_edgecolor()[3] == pytest.approx(0.0), (
+            btn.label.get_text())
+        for spine in btn.ax.spines.values():
+            assert not spine.get_visible()
+
+
+def test_2d_plot_white_background(viewer, sample_zip):
+    """Фон 2D-графика белый (как у куба и Retrospective), подписи читаемы."""
+    from matplotlib import colors as mcolors
+
+    _plot_2d(viewer, sample_zip)
+    assert viewer.analysis_mode == '2D'
+    assert main.UI['plot_bg'] == '#FFFFFF'
+    assert main.UI['pane'] == main.UI['plot_bg']       # куб — как фон 2D
+    assert mcolors.to_rgb(viewer.ax.get_facecolor()) == pytest.approx(
+        mcolors.to_rgb(main.UI['plot_bg']))
+    # Подписи осей и тики вынесены за белую область на тёмный фон окна —
+    # светлые; сетка светло-серая, рамка серая.
+    assert viewer.ax.xaxis.label.get_color() == main.UI['muted']
+    assert viewer.ax.yaxis.label.get_color() == main.UI['muted']
+    assert all(t.get_color() == main.UI['muted']
+               for t in viewer.ax.get_xticklabels())
+    for spine in viewer.ax.spines.values():
+        assert spine.get_edgecolor()[:3] == pytest.approx(
+            mcolors.to_rgb(main.UI['plot_axis']))
+    grid_color = main.UI['plot_grid']
+    assert mcolors.to_rgb(grid_color) == pytest.approx(
+        mcolors.to_rgb(main.UI['pane_grid']))
+    # Подписи порогов/зон на белом — тёмные (UI['plot_fg'])
+    assert main.UI['plot_fg'] == '#455A64'
+    # Фон фигуры и правая панель остаются тёмными
+    assert mcolors.to_rgb(viewer.fig.get_facecolor()) == pytest.approx(
+        mcolors.to_rgb(main.UI['bg']))
+    assert mcolors.to_rgb(viewer.panel_bg.get_facecolor()) == pytest.approx(
+        mcolors.to_rgb(main.UI['panel']))
+
+
+def test_2d_iso_zones_transparent_on_white(viewer, sample_zip):
+    """Заливка зон ISO на белом фоне прозрачная (alpha 0.10), подписи тёмные."""
+    _plot_2d(viewer, sample_zip)
+    viewer.y_mode = 'velocity'
+    viewer._draw_iso_zones()
+    assert viewer.zone_spans
+    for span in viewer.zone_spans:
+        assert span.get_alpha() == pytest.approx(0.10)
+    labels = [t for t in viewer.ax.texts if t.get_text().startswith('Зона ')]
+    assert labels
+    for t in labels:
+        assert t.get_color() in main.ISO_ZONE_TEXT_COLORS.values()
 
 
 def test_nav_button_click_calls_callback(viewer):
@@ -1754,22 +1858,27 @@ def test_nav_button_click_calls_callback(viewer):
     assert len(clicked) == 1
 
 
-def test_3d_cube_larger_and_centered(viewer, sample_zip):
-    """3D-куб крупнее и по центру: zoom сцены и расширенная область графика."""
+def test_3d_cube_larger_and_shifted_to_panel(viewer, sample_zip):
+    """3D-куб крупнее и сдвинут вправо, к панели навигации со списком архивов."""
     assert main.CASCADE_3D_ZOOM > 1.0
+    assert 100 <= main.CASCADE_3D_SHIFT_PX <= 120
     _plot_3d(viewer, sample_zip)
     assert viewer.ax.name == '3d'
-    # Поля 3D-области меньше 2D (0.08/0.11) — куб занимает больше места
+    # Сдвиг вправо на CASCADE_3D_SHIFT_PX пикселей фигуры (16×10 дюймов, 100 dpi)
+    width_px = viewer.fig.get_figwidth() * viewer.fig.dpi
+    shift = main.CASCADE_3D_SHIFT_PX / width_px
+    assert shift == pytest.approx(0.07, abs=1e-3)
     pos = viewer.ax.get_position(original=True)
-    assert pos.x0 <= 0.04
-    assert pos.y0 <= 0.09
-    assert pos.x1 == pytest.approx(0.71)
-    assert pos.y1 >= 0.88
-    # Куб по центру области графика (0.03…0.71)
+    assert pos.x0 == pytest.approx(0.03 + 2.0 * shift)
+    assert pos.y0 == pytest.approx(0.08)
+    assert pos.x1 == pytest.approx(0.71)   # правый край — у панели
+    assert pos.y1 == pytest.approx(0.89)
+    # Центр области сдвинут вправо к панели: 0.37 + shift (≈112 px)
     active = viewer.ax.get_position()
-    assert (active.x0 + active.x1) / 2.0 == pytest.approx(0.37, abs=0.01)
+    assert (active.x0 + active.x1) / 2.0 == pytest.approx(0.37 + shift, abs=0.01)
     assert (active.y0 + active.y1) / 2.0 == pytest.approx(0.485, abs=0.02)
-    # Куб равносторонний (1:1:1), сцена масштабируется ровно в CASCADE_3D_ZOOM раз
+    # Куб равносторонний (1:1:1), сцена масштабируется ровно в CASCADE_3D_ZOOM
+    # раз (при сдвиге куб не увеличивается — только смещается вправо)
     viewer.ax.set_box_aspect((1, 1, 1), zoom=1.0)
     base = np.linalg.norm(viewer.ax.get_box_aspect())
     viewer._apply_layout()
@@ -1782,6 +1891,28 @@ def test_3d_cube_larger_and_centered(viewer, sample_zip):
     renderer = viewer.fig.canvas.get_renderer()
     for label in viewer.ax.get_yticklabels():
         assert label.get_window_extent(renderer).x0 >= -1.0
+
+
+def test_3d_cube_pixels_shifted_right(viewer):
+    """Рендер 3D: белый куб сдвинут вправо на ~112 px и не уходит под панель."""
+    viewer.fig.canvas.draw()
+    img = np.asarray(viewer.fig.canvas.buffer_rgba())[:, :, :3]
+    h, w, _ = img.shape
+    white = (img > 240).all(axis=2)
+    white[:, int(0.712 * w):] = False     # исключаем правую панель
+    white[:int(0.11 * h), :] = False      # исключаем ряд кнопок сверху
+    cols = np.where(white.any(axis=0))[0]
+    assert cols.size > 0
+    center_frac = (cols.min() + cols.max()) / 2.0 / w
+    # Центр куба сдвинут вправо от центра области (0.37) на ~112 px / 1600
+    expected = 0.37 + main.CASCADE_3D_SHIFT_PX / w
+    assert center_frac == pytest.approx(expected, abs=0.01)
+    # Правый край куба не заходит под правую панель (0.712)
+    assert cols.max() / w < 0.712
+    # Грани куба — белые (как фон Retrospective)
+    from matplotlib import colors as mcolors
+    assert mcolors.to_rgb(main.UI['pane']) == pytest.approx(
+        mcolors.to_rgb(main.UI['plot_bg']))
 
 
 def test_legend_and_gauge_frames_light_gray(viewer, sample_zip):

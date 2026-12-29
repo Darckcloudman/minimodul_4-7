@@ -162,11 +162,15 @@ UI = {
     'btn_disabled': '#3A4045',  # недоступная кнопка
     'btn_disabled_hover': '#464C52',
     'border': '#5A6065',        # волосяные разделители
-    'grid': '#565C61',          # сетка графика
-    'pane': '#C4CACF',          # плоскости 3D-графика (светлые, на тон светлее)
+    'grid': '#565C61',          # сетка графика (тёмная тема: легенда, индикатор)
+    'plot_bg': '#FFFFFF',       # фон 2D-графика — как у куба и графика Retrospective
+    'plot_grid': '#CFD8DC',     # сетка 2D-графика (светло-серая на белом)
+    'plot_fg': '#455A64',       # подписи осей и тиков 2D на белом фоне
+    'plot_axis': '#90A4AE',     # рамка осей 2D на белом фоне
+    'pane': '#FFFFFF',          # плоскости 3D-куба (как фон графика Retrospective)
     'pane_fg': '#1F2326',       # текст инструкции на светлой плоскости
-    'pane_grid': '#A3A9AE',     # сетка 3D-графика (светлее на тон)
-    'pane_tick': '#FFFFFF',     # тики осей 3D снаружи куба (на тёмном фоне)
+    'pane_grid': '#CFD8DC',     # разметка 3D-куба: сетка и рёбра (светло-серая)
+    'pane_tick': '#FFFFFF',     # подписи тиков 3D снаружи куба (на тёмном фоне)
 }
 
 # Статусные цвета (плашки, строки состояния)
@@ -180,12 +184,18 @@ QUALITY_SEVERITY_COLORS = {'BLOCK': STATUS_COLORS['err'],
 ZONE_COLORS = {'A': STATUS_COLORS['ok'], 'B': '#FFD54F',
                'C': STATUS_COLORS['warn'], 'D': STATUS_COLORS['err']}
 
+# Цвета подписей зон ISO на белом фоне 2D-графика (читаемые оттенки)
+ISO_ZONE_TEXT_COLORS = {'A': '#2E7D32', 'B': '#B26A00',
+                        'C': '#E65100', 'D': '#C62828'}
+
 # Линии 3D-каскада: единый ярко-зелёный цвет на светлой плоскости
 CASCADE_3D_COLOR = '#00FF66'
 CASCADE_3D_LINEWIDTH = 0.9
 CASCADE_3D_ALPHA = 0.95
 # Масштаб 3D-сцены: куб крупнее и по центру области графика
 CASCADE_3D_ZOOM = 1.10
+# Сдвиг 3D-куба вправо к панели навигации (списку архивов), px фигуры
+CASCADE_3D_SHIFT_PX = 112
 
 # Файл настроек пользователя (запоминает последнюю папку выбора архивов)
 SETTINGS_PATH = Path.home() / '.kubatron_settings.json'
@@ -537,12 +547,17 @@ class CascadeSpectrumViewer:
     def _setup_empty_axes(self):
         """Настройка пустых осей (2D или 3D по текущему режиму)."""
         self._remove_empty_text()
+        # Подписи осей вынесены за белую область 2D (и за куб 3D) на
+        # тёмный фон окна — приглушённо-светлые.
+        axis_color = UI['muted']
         self.ax.set_xlabel('Frequency (Hz)', fontsize=12, fontweight='bold',
-                           labelpad=15, color=UI['muted'])
+                           labelpad=15, color=axis_color)
         if self.analysis_mode == '2D':
             self.ax.set_ylabel('Amplitude', fontsize=12, fontweight='bold',
-                               labelpad=15, color=UI['muted'])
-            self.ax.set_facecolor(UI['bg'])
+                               labelpad=15, color=axis_color)
+            self.ax.set_facecolor(UI['plot_bg'])
+            for spine in self.ax.spines.values():
+                spine.set_color(UI['plot_axis'])
             self.ax.set_xticks([])
             self.ax.set_yticks([])
         else:
@@ -556,9 +571,9 @@ class CascadeSpectrumViewer:
             self.ax.view_init(elev=25, azim=-60)
             self._style_3d_axes()
         # Инструкция поверх figure — не перекрывается плоскостью 3D.
-        # В 3D плоскости светло-серые, поэтому текст тёмный (pane_fg).
+        # В 3D плоскости белые, поэтому текст тёмный (pane_fg).
         need = '1 запись' if self.analysis_mode == '2D' else '4-7 записей'
-        hint_color = UI['dim'] if self.analysis_mode == '2D' else UI['pane_fg']
+        hint_color = UI['plot_fg'] if self.analysis_mode == '2D' else UI['pane_fg']
         self.empty_text = self.fig.text(0.42, 0.55,
                       'Нет данных\n\n'
                       '1. Нажмите «Выбрать архивы»\n'
@@ -570,20 +585,32 @@ class CascadeSpectrumViewer:
         self._apply_layout()
 
     def _style_3d_axes(self):
-        """Светлые плоскости 3D-осей, серая сетка, белые подписи тиков и осей."""
+        """Белые грани 3D-куба, светло-серая разметка, белые подписи тиков.
+
+        Грани куба — как фон графика Retrospective (``UI['plot_bg']``),
+        сетка и рёбра — светло-серые (``UI['pane_grid']``). Засечки и
+        подписи осей вынесены за куб на тёмный фон окна, поэтому светлые.
+        """
         try:
             pane = tuple(int(UI['pane'][i:i + 2], 16) / 255.0
                          for i in (1, 3, 5)) + (1.0,)
             for axis in (self.ax.xaxis, self.ax.yaxis, self.ax.zaxis):
                 axis.set_pane_color(pane)
+                # Рёбра куба — светло-серые, как разметка
+                try:
+                    axis.line.set_color(UI['pane_grid'])
+                except Exception:
+                    pass
                 # Тики (Records, Frequency, Amplitude) вынесены за куб на
-                # тёмный фон окна — белые; подписи осей тоже светлые.
+                # тёмный фон окна — подписи белые; подписи осей светлые.
                 axis.label.set_color(UI['fg'])
                 grid = axis._axinfo.get('grid')
                 if isinstance(grid, dict):
                     grid['color'] = UI['pane_grid']
                     grid['linewidth'] = 0.6
-            self.ax.tick_params(colors=UI['pane_grid'],
+            # Засечки на тёмном фоне окна — приглушённые светлые,
+            # подписи тиков — белые
+            self.ax.tick_params(colors=UI['muted'],
                                 labelcolor=UI['pane_tick'])
             self.ax.set_facecolor(UI['bg'])
         except Exception:
@@ -786,7 +813,12 @@ class CascadeSpectrumViewer:
         return 20.0 * np.log10(np.maximum(np.asarray(amp, dtype=float), 1e-9) / DB_REF)
 
     def _draw_iso_zones(self):
-        """Заливка зон ISO и линии порогов (только 2D в режиме мм/с)."""
+        """Заливка зон ISO и линии порогов (только 2D в режиме мм/с).
+
+        Фон 2D-графика белый (как в Retrospective), поэтому заливка зон
+        прозрачная (alpha 0.10, как у axhspan в Retrospective), линии
+        порогов серые, подписи — тёмные (``UI['plot_fg']``).
+        """
         if self.analysis_mode != '2D' or self.y_mode != 'velocity':
             return
         if self.show_envelope or self.show_cepstrum:
@@ -798,11 +830,11 @@ class CascadeSpectrumViewer:
             # В логарифме заливка зон нечитаема — только линии порогов
             for value in (a, b, c):
                 x = float(self._to_db(value))
-                line = self.ax.axhline(x, color=UI['dim'], linestyle='--',
+                line = self.ax.axhline(x, color='#90A4AE', linestyle='--',
                                        linewidth=0.8, alpha=0.7, zorder=1)
                 self.threshold_lines.append(line)
                 self.ax.text(0.005, x, f' {value:g} {unit}', transform=self.ax.get_yaxis_transform(),
-                             fontsize=7, color=UI['muted'], va='bottom', zorder=1)
+                             fontsize=7, color=UI['plot_fg'], va='bottom', zorder=1)
             return
         bounds = [0.0, a, b, c]
         zone_colors = [ZONE_COLORS['A'], ZONE_COLORS['B'], ZONE_COLORS['C'], ZONE_COLORS['D']]
@@ -813,18 +845,19 @@ class CascadeSpectrumViewer:
             if edges[i + 1] <= y_lo:
                 continue
             span = self.ax.axhspan(max(edges[i], y_lo), edges[i + 1], color=zone_colors[i],
-                                   alpha=0.12, zorder=0)
+                                   alpha=0.10, zorder=0)
             self.zone_spans.append(span)
             y_mid = (max(edges[i], y_lo) + edges[i + 1]) / 2
             self.ax.text(0.995, y_mid, f'Зона {zone_names[i]}', transform=self.ax.get_yaxis_transform(),
-                         fontsize=7, color=zone_colors[i], ha='right', va='center', alpha=0.9, zorder=1)
+                         fontsize=7, color=ISO_ZONE_TEXT_COLORS[zone_names[i]],
+                         ha='right', va='center', alpha=0.95, zorder=1)
         for x in bounds[1:]:
             if not (y_lo <= x <= y_hi):
                 continue
-            line = self.ax.axhline(x, color=UI['dim'], linestyle='--', linewidth=0.8, alpha=0.7, zorder=1)
+            line = self.ax.axhline(x, color='#666666', linestyle='--', linewidth=0.8, alpha=0.7, zorder=1)
             self.threshold_lines.append(line)
             self.ax.text(0.005, x, f' {x:g} {unit}', transform=self.ax.get_yaxis_transform(),
-                         fontsize=7, color=UI['muted'], va='bottom', zorder=1)
+                         fontsize=7, color=UI['plot_fg'], va='bottom', zorder=1)
 
 
     def _draw_char_freqs(self):
@@ -893,7 +926,7 @@ class CascadeSpectrumViewer:
                          transform=self.ax.get_xaxis_transform(),
                          fontsize=7.5, color=cluster[0]['color'], ha='left',
                          va='top', rotation=90, zorder=11,
-                         bbox=dict(boxstyle='square,pad=0.08', fc=UI['bg'],
+                         bbox=dict(boxstyle='square,pad=0.08', fc=UI['plot_bg'],
                                    ec='none', alpha=0.72))
 
     def _apply_auto_ylim(self, amp_arrays, freq_arrays=None):
@@ -963,7 +996,7 @@ class CascadeSpectrumViewer:
             top = max(p995 * 2.0, max_amp * 0.15)
             self.ax.set_ylim(0, top)
             self.ax.text(0.995, 0.975, f'▲ пик {max_amp:.3g} вне шкалы',
-                         transform=self.ax.transAxes, fontsize=7, color=UI['muted'],
+                         transform=self.ax.transAxes, fontsize=7, color=UI['plot_fg'],
                          ha='right', va='top')
         else:
             self.ax.set_ylim(0, max_amp * 1.05 if max_amp > 0 else 1.0)
@@ -1153,8 +1186,12 @@ class CascadeSpectrumViewer:
             xlabel = 'Envelope frequency (Hz)'
         else:
             xlabel = 'Frequency (Hz)'
+        # Подписи осей вынесены за белую область 2D (и за куб 3D) на
+        # тёмный фон окна — приглушённо-светлые; внутри белой области
+        # подписи зон/порогов тёмные (UI['plot_fg']).
+        axis_color = UI['muted']
         self.ax.set_xlabel(xlabel, fontsize=12, fontweight='bold', labelpad=15,
-                           color=UI['muted'])
+                           color=axis_color)
         if cepstrum:
             ylabel = 'Cepstrum'
         elif envelope:
@@ -1166,11 +1203,13 @@ class CascadeSpectrumViewer:
         if self.analysis_mode == '2D':
             self.ax.set_ylabel(ylabel, fontsize=12, fontweight='bold', labelpad=15,
                                color=UI['muted'])
-            self.ax.set_facecolor(UI['bg'])
-            self.ax.grid(True, color=UI['grid'], alpha=0.8)
-            self.ax.tick_params(colors=UI['muted'])
+            self.ax.set_facecolor(UI['plot_bg'])
+            self.ax.grid(True, color=UI['plot_grid'], alpha=0.8)
+            # Тики и подписи осей вынесены за белую область на тёмный фон
+            # окна — светлые; внутри белой области подписи тёмные (plot_fg).
+            self.ax.tick_params(colors=UI['muted'], labelcolor=UI['muted'])
             for spine in self.ax.spines.values():
-                spine.set_color(UI['border'])
+                spine.set_color(UI['plot_axis'])
         else:
             short_labels = []
             for d in dates:
@@ -1281,15 +1320,31 @@ class CascadeSpectrumViewer:
     def _apply_layout(self):
         """Единая компоновка: легенда внутри осей, поля минимальные.
 
-        В 3D куб крупнее и по центру: область графика шире/выше, а сама
-        сцена масштабируется через ``set_box_aspect(zoom=...)``.
+        В 3D куб крупнее и сдвинут вправо, к панели навигации со списком
+        архивов: правый край области остаётся на границе панели (0.71),
+        левый отодвигается на ``2 × CASCADE_3D_SHIFT_PX`` (центр — на
+        ``CASCADE_3D_SHIFT_PX``), а масштаб сцены компенсирует сужение
+        области через ``set_box_aspect(zoom=...)``.
         """
         if getattr(self.ax, 'name', '') == '3d':
-            self.fig.subplots_adjust(top=0.89, right=0.71, left=0.03,
+            left0, right0 = 0.03, 0.71
+            shift = 0.0
+            try:
+                width_px = float(self.fig.get_figwidth()) * float(self.fig.dpi)
+                if width_px > 0:
+                    shift = CASCADE_3D_SHIFT_PX / width_px
+            except Exception:
+                shift = 0.0
+            # Сдвиг не может «съесть» больше 45 % ширины области
+            shift = max(0.0, min(shift, (right0 - left0) * 0.45))
+            left = left0 + 2.0 * shift
+            self.fig.subplots_adjust(top=0.89, right=right0, left=left,
                                      bottom=0.08)
             try:
                 # Равные рёбра куба (1:1:1) — основание не выглядит
                 # вытянутым прямоугольником; масштаб сцены — CASCADE_3D_ZOOM.
+                # При сдвиге куб не увеличиваем: он просто смещается вправо
+                # вместе с областью (иначе вылезает за верх/низ окна).
                 self.ax.set_box_aspect((1, 1, 1), zoom=CASCADE_3D_ZOOM)
             except Exception:
                 pass
@@ -1298,7 +1353,7 @@ class CascadeSpectrumViewer:
                                      bottom=0.11)
 
     def _make_button(self, rect, label, color, hovercolor, fontsize=9):
-        """Плоская кнопка в серой теме (без скруглений и окантовки)."""
+        """Плоская кнопка в серой теме: без скруглений и без рамки (border 0)."""
         ax = plt.axes(rect)
         btn = Button(ax, label, color=color, hovercolor=hovercolor)
         ax.set_xticks([])
@@ -1306,8 +1361,9 @@ class CascadeSpectrumViewer:
         for spine in ax.spines.values():
             spine.set_visible(False)
         ax.patch.set_facecolor(color)
-        ax.patch.set_edgecolor(UI['border'])
-        ax.patch.set_linewidth(0.8)
+        # Безрамочные кнопки: border 0 px (и в 2D, и в 3D, и в правой панели)
+        ax.patch.set_edgecolor('none')
+        ax.patch.set_linewidth(0.0)
         if fontsize:
             btn.label.set_fontsize(fontsize)
         btn.label.set_color(UI['fg'])
@@ -3756,12 +3812,15 @@ class CascadeSpectrumViewer:
         self.band_line_objects = [None, None, None]
         self._remove_empty_text()
         # Оси без данных
+        axis_color = UI['muted']
         self.ax.set_xlabel('Frequency (Hz)', fontsize=12, fontweight='bold',
-                           labelpad=15, color=UI['muted'])
+                           labelpad=15, color=axis_color)
         if self.analysis_mode == '2D':
             self.ax.set_ylabel('Amplitude', fontsize=12, fontweight='bold',
-                               labelpad=15, color=UI['muted'])
-            self.ax.set_facecolor(UI['bg'])
+                               labelpad=15, color=axis_color)
+            self.ax.set_facecolor(UI['plot_bg'])
+            for spine in self.ax.spines.values():
+                spine.set_color(UI['plot_axis'])
             self.ax.set_xticks([])
             self.ax.set_yticks([])
         else:
@@ -4000,7 +4059,7 @@ class CascadeSpectrumViewer:
                          transform=self.ax.transAxes, fontsize=7.5,
                          color=STATUS_COLORS['warn'],
                          ha='right', va='top', zorder=12,
-                         bbox=dict(boxstyle='round,pad=0.3', fc=UI['panel'],
+                         bbox=dict(boxstyle='round,pad=0.3', fc=UI['plot_bg'],
                                    ec=STATUS_COLORS['warn'], lw=0.8))
 
     def _draw_bearing_lines(self):
@@ -4018,10 +4077,10 @@ class CascadeSpectrumViewer:
         if not features:
             self.ax.text(0.99, 0.965,
                          'подтверждённой геометрии подшипника нет — линии BPFO/BPFI не строятся',
-                         transform=self.ax.transAxes, fontsize=7.5, color=UI['muted'],
+                         transform=self.ax.transAxes, fontsize=7.5, color=UI['plot_fg'],
                          ha='right', va='top', zorder=12,
-                         bbox=dict(boxstyle='round,pad=0.3', fc=UI['panel'],
-                                   ec=UI['border'], lw=0.7))
+                         bbox=dict(boxstyle='round,pad=0.3', fc=UI['plot_bg'],
+                                   ec=UI['plot_axis'], lw=0.7))
             return
         assumed = self._assumed_bearing_sensors()
         if self.current_sensor in assumed:
@@ -4031,7 +4090,7 @@ class CascadeSpectrumViewer:
                          transform=self.ax.transAxes, fontsize=7.5,
                          color=STATUS_COLORS['warn'],
                          ha='left', va='bottom', zorder=12,
-                         bbox=dict(boxstyle='round,pad=0.3', fc=UI['panel'],
+                         bbox=dict(boxstyle='round,pad=0.3', fc=UI['plot_bg'],
                                    ec=STATUS_COLORS['warn'], lw=0.7))
         placed = []
         for item in features:
@@ -4050,7 +4109,7 @@ class CascadeSpectrumViewer:
             name = item.label.split(' ', 1)[-1]
             self.ax.text(f_hz, y_level, f'{name} {f_hz:.1f}', transform=self.ax.get_xaxis_transform(),
                          fontsize=7, color=color, ha='center', va='top', zorder=12,
-                         bbox=dict(boxstyle='square,pad=0.15', fc=UI['panel'],
+                         bbox=dict(boxstyle='square,pad=0.15', fc=UI['plot_bg'],
                                    ec='none', alpha=0.85))
 
     def _assumed_bearing_sensors(self):
@@ -4094,7 +4153,7 @@ class CascadeSpectrumViewer:
                      transform=self.ax.transAxes, fontsize=7.5,
                      color=STATUS_COLORS['warn'],
                      ha='right', va='top', zorder=12,
-                     bbox=dict(boxstyle='round,pad=0.3', fc=UI['panel'],
+                     bbox=dict(boxstyle='round,pad=0.3', fc=UI['plot_bg'],
                                ec=STATUS_COLORS['warn'], lw=0.8))
 
     # ─── КЕПСТР (2D) ───
@@ -4214,7 +4273,7 @@ class CascadeSpectrumViewer:
             self.ax.text(period_ms, y_level, f'{name} {period_ms:.1f} мс',
                          transform=self.ax.get_xaxis_transform(),
                          fontsize=7, color=color, ha='center', va='top', zorder=12,
-                         bbox=dict(boxstyle='square,pad=0.15', fc=UI['panel'],
+                         bbox=dict(boxstyle='square,pad=0.15', fc=UI['plot_bg'],
                                    ec='none', alpha=0.85))
 
     def _save_snapshot(self, event):
