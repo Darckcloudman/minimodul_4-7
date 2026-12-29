@@ -328,10 +328,10 @@ class TestMigrationV1ToV2:
     def test_migrates_v1_to_v2_and_backfills_modes(self, tmp_path):
         path = tmp_path / 'v1.sqlite3'
         self._make_v1(path)
-        assert SCHEMA_VERSION == 2
+        assert SCHEMA_VERSION == 3
         store = Store.open(path)
         with store.connection() as conn:
-            assert conn.execute('PRAGMA user_version').fetchone()[0] == 2
+            assert conn.execute('PRAGMA user_version').fetchone()[0] == 3
             modes = {
                 str(row['record_number']): row['operating_mode']
                 for row in conn.execute('SELECT record_number, operating_mode FROM records')
@@ -344,9 +344,29 @@ class TestMigrationV1ToV2:
                     "SELECT name FROM sqlite_master WHERE type = 'table'")
             }
             assert 'baselines' in tables
+            assert 'scan_runs' in tables
             assert conn.execute('SELECT COUNT(*) FROM sensor_levels').fetchone()[0] == 1
         assert store.check_connection()['integrity'] == 'ok'
         assert store.stats()['records_total'] == 4
+
+    def test_migrates_v2_to_v3_keeps_data(self, tmp_path):
+        """БД v2 (без scan_runs): после открытия таблица есть, записи целы."""
+        path = tmp_path / 'v2.sqlite3'
+        Store.open(path)
+        conn = sqlite3.connect(str(path))
+        try:
+            conn.execute('DROP TABLE scan_runs')
+            conn.execute('PRAGMA user_version = 2')
+            conn.commit()
+        finally:
+            conn.close()
+        store = Store.open(path)
+        with store.connection() as conn:
+            assert conn.execute('PRAGMA user_version').fetchone()[0] == 3
+            assert conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                "AND name = 'scan_runs'").fetchone() is not None
+        assert store.stats()['connected'] is True
 
     def test_second_open_does_not_run_ddl(self, tmp_path):
         path = tmp_path / 'v1.sqlite3'

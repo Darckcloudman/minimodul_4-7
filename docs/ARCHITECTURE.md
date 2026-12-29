@@ -36,7 +36,7 @@ minimodul_4-7/
 ├── utils/
 │   ├── __init__.py
 │   └── conversions.py              # Преобразование единиц
-├── tests/                           # pytest: 546 тестов, backend Agg
+├── tests/                           # pytest: 599 тестов, backend Agg
 │   ├── conftest.py                  # Фикстуры: синтетические .rd2/ZIP, viewer
 │   ├── test_parser.py
 │   ├── test_analyzer.py
@@ -409,6 +409,17 @@ zlabel_pad = 15
   `update_baselines(store, wtg_id)` — ~62 мс (вызывается при импорте),
   `build_ranking` — ~2.1 с (только по `change_token`, не каждые 2 с),
   `PRAGMA integrity_check` — ok.
+- **Схема БД v3 и журнал сканирования (v1.22.0)** — таблица `scan_runs`
+  (история сканов, `day` — локальная дата завершения) и индексы
+  `idx_records_created`, `idx_records_wtg_created`, `idx_scan_runs_day`;
+  `records.created_at` — UTC, отчётные сутки — локальные `[00:00, 00:00)`
+  (`local_day_bounds_utc`/`local_to_utc_str`, фильтр по индексу);
+  `probe_db_file` — read-only проба (`?mode=ro`, fallback `PRAGMA
+  query_only=ON`, файл не создаётся); `journal_stats`, `records_added_on`,
+  `scan_runs_on`, `count_added_last_hours`; `MonitorService._scan_once`
+  пишет `scan_runs`; окно «Журнал сканирования» (карточки СЕГОДНЯ/7/30 дней,
+  фильтр ВЭУ, график 30 суток с кликом и тултипом, детали дня, лог),
+  угловое меню Retrospective и диалог БД с инфоблоком.
 
 ---
 

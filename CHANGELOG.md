@@ -191,6 +191,134 @@
 
 ---
 
+## [1.22.0] — 2026-12-29
+
+### 📊 Журнал сканирования, угловое меню Retrospective, диалог БД и схема v3
+
+#### Схема БД v3 (`kubatron/store/store.py`)
+
+- `SCHEMA_VERSION = 3`; новая таблица `scan_runs` — история сканов папки
+  (`started_at`, `finished_at`, `day`, `root`, `files_seen`, `candidates`,
+  `new_files`, `added`, `duplicates`, `errors_count`, `elapsed_seconds`,
+  `errors_text` — первые 20 ошибок); `day` — локальная дата завершения
+  скана (скан, пересёкший полночь, относится к суткам завершения).
+- Новые индексы: `idx_records_created` (по `records.created_at`),
+  `idx_records_wtg_created` (по `turbine_id, created_at`),
+  `idx_scan_runs_day` (по `day`).
+- Миграция v1/v2 → v3 — существующим `ensure_schema`/`_apply_schema`
+  (таблицы `scan_runs` и индексы создаются без потери данных).
+- `records.created_at` — UTC; отчётные сутки — календарные локальные
+  `[00:00, 00:00)`, границы переводятся в UTC функциями
+  `local_to_utc_str(local_dt)` и `local_day_bounds_utc(day)` (через
+  `datetime.timestamp()`/`timezone.utc`, формат `'%Y-%m-%d %H:%M:%S'`);
+  фильтр по `created_at` использует индекс, группировка —
+  `date(created_at, 'localtime')`.
+- Новые функции/методы:
+  - `probe_db_file(path)` — read-only проба файла БД через
+    `sqlite3.connect('file:…?mode=ro', uri=True, timeout=5.0)` (fallback
+    `PRAGMA query_only=ON`), файл не создаётся; возвращает
+    `exists/connected/db_path/size_bytes/records_total/turbines_total/
+    schema_version/error`;
+  - `db_size_bytes(path)`, `Store.db_size_bytes()`, `Store.is_connected()`;
+  - `Store.record_scan_run(result)` — сохраняет итог скана (duck typing
+    `ScanResult`: `added_count` или `len(new_records)`);
+  - `Store.journal_stats(*, now=None, wtg_id=None)` — `today`, `today_date`,
+    `week`, `month`, `total`, `by_day` (30 точек `today-29…today`),
+    `range_7d`, `range_30d`, `today_span='00:00–00:00'`,
+    `scan_added_30d`, `scan_duplicates_30d`, `scan_errors_30d`; с фильтром
+    ВЭУ дубли/ошибки = 0;
+  - `Store.records_added_on(day, *, wtg_id=None, limit=500)` — детали дня
+    (`added_at` — локальное `HH:MM:SS` через `astimezone()`);
+  - `Store.scan_runs_on(day)` — `{runs, added, duplicates, errors}`;
+  - `Store.count_added_last_hours(hours=12.0, *, wtg_id=None, now=None)` —
+    скользящее окно «за 12 ч» (не календарные сутки).
+- `MonitorService._scan_once` сохраняет историю сканов
+  (`record_scan_run` в try/except до `scan_finished`); `set_root` сбрасывает
+  `last_check_at`, `next_check_at`, `last_result`.
+
+#### Диалог выбора БД (`db_dialog.py`)
+
+- Заголовок рамки — «База данных SQLite» (без «KUBATRON»).
+- Инфоблок (4 строки, Consolas 8, обновляется раз в секунду и при
+  `<FocusOut>`/выборе файла): статус проверки архива, сокращённый путь,
+  «SQLite: подключена • схема vN», «размер • записей: N • ВЭУ: M»;
+  зелёный `INFO_OK = '#A5D6A7'` когда всё в порядке, красный
+  `INFO_WARN = '#EF9A9A'` при проблеме (файл не найден/повреждён, скан
+  с ошибками, путь к архиву не выбран); текст «Файл будет создан при
+  подтверждении» для нового файла.
+- Провайдер `info_provider(path) -> (lines, ok)` (по умолчанию
+  `default_info_provider`), `shorten_path(path, limit=56)` — сокращение по
+  центру (`head…tail`); в Retrospective — `_db_dialog_info(path)` с кэшем
+  пробы 2 с по `(mtime_ns, size)`.
+- Широкая кнопка «Выбрать файл…» (164 px) над «ОК»/«Отмена»; таймер
+  `INFO_PERIOD_MS = 1000` отменяется в `_close()`; `<Return>` — принять,
+  `<Escape>` — отмена.
+
+#### Угловое меню Retrospective (`retrospective_window.py`)
+
+- `db_label` убран с главного окна; в правом верхнем углу — grid 3×3:
+  `gear_btn` (row 0, col 0), `check_btn` «Обновить БД» (row 0, col 1),
+  `path_btn` «Путь к архивам» (row 1, col 1), `scan_log_btn` «Журнал»
+  (row 2, col 1) — все шириной 16; справа (col 2) —
+  `scan_status_label` («обновление через: MM:SS», «проверка…»,
+  «путь не выбран», «последняя проверка: HH:MM:SS»),
+  `path_label` (путь, обрезка до 42 символов с ведущим «…»),
+  `added_label` («за 12 ч записей: N»).
+- `_db_panel_warning()` → `None`, если `store.is_connected()` и
+  `root_path is not None` и нет `last_result.errors`; иначе причина
+  (нет подключения к БД / не выбран путь к архивам / последний скан с
+  ошибками) — шестерёнка `GEAR_DISCONNECTED_BG = '#B5544A'` и тултип
+  «Предупреждение: … — нажмите, чтобы открыть окно БД».
+- `_scan_status_full()` — полный текст статуса (для тултипа).
+
+#### Окно «Журнал сканирования»
+
+- Toplevel 1180×640 (minsize 980×520), без «KUBATRON» в заголовке;
+  singleton-поведение как раньше (скрытие по `WM_DELETE_WINDOW`).
+- Карточки «СЕГОДНЯ» / «ЗА 7 ДНЕЙ» / «ЗА 30 ДНЕЙ» с датами-диапазонами,
+  подпись «Сутки 00:00–00:00 · ДД.ММ.ГГГГ — ДД.ММ.ГГГГ»; фильтр
+  «Все ВЭУ» / «WTG…» (активная кнопка `#00897B`/`#4DB6AC`, неактивная
+  `#455A64`/`#607D8B`; при включённом фильтре следует за выбранной ВЭУ).
+- Столбчатый график за 30 суток (`JOURNAL_BAR_COLOR = '#5C6BC0'`,
+  сегодня `JOURNAL_BAR_TODAY = '#26A69A'`, выбранный
+  `JOURNAL_BAR_SELECTED = '#FFB74D'`), заголовок «Занесения в БД по
+  суткам · range · 00:00–00:00», целочисленная ось Y, сетка, пустое
+  состояние «за 30 дней записей нет»; клик по столбцу выбирает день
+  (повторный — сброс), hover-тултип «DD.MM.YYYY (00:00–00:00): N записей».
+- Строка итогов: «За 30 дней (range, сутки 00:00–00:00): N занесено •
+  M дублей • K ошибок (по сканам)» + «Всего в БД: N записей» (с
+  фильтром ВЭУ — «дубли/ошибки: —» и «Всего в БД (WTG): N записей»);
+  подсказка «Клик по столбцу — подробности дня».
+- «Детали дня» (справа внизу): заголовок «Детали за DD.MM.YYYY
+  (00:00–00:00) · N записей · сканов: K (дублей D, ошибок E)», колонки
+  `Занесено`, `ВЭУ`, `№`, `Дата записи`, `Файл`; лог событий (слева
+  внизу) с тегами `time/new/warn/error`, лимит 1000 строк.
+- Кэш `_journal_cache` по `(change_token, wtg, today)`; обновление только
+  при показанном окне, автообновление раз в 60 с (`JOURNAL_REFRESH_MS`);
+  смена БД сбрасывает фильтр/выбранный день/кэш.
+
+#### Тесты
+
+- `tests/test_store.py` — 55 тестов (+13): `TestJournalAndProbe` —
+  read-only проба (ok/нет файла/каталог/битый файл/схема v2 без записи),
+  `local_day_bounds_utc`, границы суток в `journal_stats`, фильтр ВЭУ,
+  `scan_runs` за 30 дней, детали дня, `record_scan_run` (скан через
+  полночь), скользящее окно 12 ч, `is_connected`.
+- `tests/test_baseline.py` — 41 тест (+1): миграция v2→v3 с сохранением
+  данных; `SCHEMA_VERSION == 3`, `'scan_runs' in tables`.
+- `tests/test_monitor.py` — 63 теста (+1): `record_scan_run` в
+  `_scan_once`, сброс статуса в `set_root`.
+- `tests/test_retrospective.py` — 88 тестов (+35): `TestScanPanel` (угловое
+  меню 3×3, ширины, «за 12 ч записей», полный статус), `TestDbPanel`
+  (красная/зелёная шестерёнка по 4 причинам, инфоблок диалога 4 строки,
+  зелёный/красный, провайдер, таймер, `shorten_path`), `TestScanJournal`
+  (раскладка, карточки и итоги, 30 столбцов, пустое состояние, фильтр ВЭУ,
+  клик/сброс, тултип, обновление по скану/смене БД, скрытое окно не
+  запрашивает БД).
+- Всего — **599 тестов** (18 файлов).
+
+---
+
 ## [1.21.0] — 2026-12-22
 
 ### ✅ M6 закрыт: baseline по парку, схема БД v2 (`operating_mode`, `baselines`)

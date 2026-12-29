@@ -838,9 +838,35 @@ class TestMonitorService:
             assert result.added_count == 1
             assert load_monitor_path(settings) == str(root)
             assert service.store.stats()['records_total'] == 1
+            # История сканов для журнала: запись с итогом скана сохранена
+            runs = service.store.scan_runs_on(
+                result.finished_at.date().isoformat())
+            assert runs['runs'] == 1
+            assert runs['added'] == 1
         finally:
             service.stop()
         assert service._thread is None
+
+    def test_set_root_resets_last_status(self, tmp_path, monkeypatch):
+        """Смена папки сбрасывает статус прошлого скана (шестерёнка не красная)."""
+        folder = tmp_path / 'archive'
+        folder.mkdir()
+        service = MonitorService(
+            db_path=tmp_path / 'service.sqlite3',
+            settings_path=tmp_path / 'settings.json',
+            interval_seconds=60.0)
+        service.last_check_at = datetime.now()
+        service.last_result = ScanResult(
+            root='', started_at=datetime.now(), finished_at=datetime.now(),
+            startup_date=date.today())
+        monkeypatch.setattr(service, 'start', lambda: None)
+        try:
+            service.set_root(folder)
+            assert service.last_check_at is None
+            assert service.last_result is None
+            assert service.next_check_at is None
+        finally:
+            service.stop()
 
     def test_check_now_without_root(self, tmp_path):
         events = []

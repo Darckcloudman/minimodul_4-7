@@ -4,7 +4,8 @@
 import math
 import queue
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -14,12 +15,16 @@ from kubatron.store import (
     RecordRow,
     SensorLevel,
     Store,
+    db_size_bytes,
     default_db_path,
     extract_levels,
     format_db_stats,
     format_size,
     import_archive,
     import_paths,
+    local_day_bounds_utc,
+    local_to_utc_str,
+    probe_db_file,
     record_metadata,
     velocity_to_level,
     wtg_sort_key,
@@ -809,3 +814,206 @@ class TestRetrospectiveHelpers:
         assert slope_per_week(points) == pytest.approx(1.0)
         assert slope_per_week([(base, 1.0)]) is None
         assert slope_per_week([]) is None
+
+
+# ─── Журнал (сутки 00:00–00:00), история сканов, read-only проба БД ───
+
+class TestJournalAndProbe:
+    @staticmethod
+    def _seed(store, wtg='WTG1', number='1',
+              recorded_at='2026-12-26 10:00:00', created_local=None):
+        """Вставить запись и выставить локальное время занесения created_at."""
+        store.upsert_record(
+            wtg_id=wtg, record_number=number, recorded_at=recorded_at,
+            rpm=1000, power_kw=2000,
+            levels=[SensorLevel(1, 'A', 1.0)])
+        if created_local is not None:
+            with store.connection() as conn:
+                conn.execute(
+                    'UPDATE records SET created_at = ? '
+                    'WHERE wtg_id = ? AND record_number = ?',
+                    (local_to_utc_str(created_local), wtg, number))
+                conn.commit()
+
+    def test_probe_db_file_ok(self, tmp_path):
+        store = Store.open(tmp_path / 'probe.sqlite3')
+        self._seed(store)
+        result = probe_db_file(store.path)
+        assert result['exists'] is True
+        assert result['connected'] is True
+        assert result['records_total'] == 1
+        assert result['turbines_total'] == 1
+        assert result['schema_version'] == SCHEMA_VERSION
+        assert result['size_bytes'] > 0
+        assert result['error'] is None
+        assert db_size_bytes(store.path) > 0
+
+    def test_probe_db_file_missing_does_not_create(self, tmp_path):
+        target = tmp_path / 'missing.sqlite3'
+        result = probe_db_file(target)
+        assert result['exists'] is False
+        assert result['connected'] is False
+        assert 'не найден' in result['error']
+        assert not target.exists()
+
+    def test_probe_db_file_directory(self, tmp_path):
+        result = probe_db_file(tmp_path)
+        assert result['connected'] is False
+        assert 'папку' in result['error']
+
+    def test_probe_db_file_corrupt(self, tmp_path):
+        target = tmp_path / 'bad.sqlite3'
+        target.write_bytes(b'not a sqlite database' * 10)
+        result = probe_db_file(target)
+        assert result['exists'] is True
+        assert result['connected'] is False
+        assert result['error']
+
+    def test_probe_db_file_is_read_only_and_reports_schema(self, tmp_path):
+        """Старая БД v2: проба показывает schema_version=2 и не мигрирует её."""
+        path = tmp_path / 'v2.sqlite3'
+        Store.open(path)
+        conn = sqlite3.connect(str(path))
+        try:
+            conn.execute('DROP TABLE scan_runs')
+            conn.execute('PRAGMA user_version = 2')
+            conn.commit()
+        finally:
+            conn.close()
+        result = probe_db_file(path)
+        assert result['connected'] is True
+        assert result['schema_version'] == 2
+        conn = sqlite3.connect(str(path))
+        try:
+            assert conn.execute('PRAGMA user_version').fetchone()[0] == 2
+        finally:
+            conn.close()
+
+    def test_local_day_bounds_utc_roundtrip(self):
+        start, end = local_day_bounds_utc(datetime(2026, 12, 26, 15, 0))
+        fmt = '%Y-%m-%d %H:%M:%S'
+        local_start = datetime.strptime(start, fmt).replace(
+            tzinfo=timezone.utc).astimezone()
+        local_end = datetime.strptime(end, fmt).replace(
+            tzinfo=timezone.utc).astimezone()
+        assert local_start.strftime(fmt) == '2026-12-26 00:00:00'
+        assert local_end.strftime(fmt) == '2026-12-27 00:00:00'
+
+    def test_journal_stats_day_boundaries(self, tmp_path):
+        store = Store.open(tmp_path / 'journal.sqlite3')
+        now = datetime(2026, 12, 26, 12, 0)
+        moments = {
+            '1': datetime(2026, 12, 26, 0, 0, 0),      # начало суток — внутри
+            '2': datetime(2026, 12, 26, 11, 59, 59),   # внутри today
+            '3': datetime(2026, 12, 25, 23, 59, 59),   # вчера
+            '4': datetime(2026, 12, 24, 12, 0),        # в 7-дневном окне
+            '5': datetime(2026, 11, 27, 0, 0, 0),      # 30-й день — внутри
+            '6': datetime(2026, 11, 26, 23, 59, 59),   # за 30 днями — вне
+        }
+        for number, moment in moments.items():
+            self._seed(store, number=number,
+                       recorded_at=f'2026-12-0{1} {number}:00:00',
+                       created_local=moment)
+        stats = store.journal_stats(now=now)
+        assert stats['today'] == 2
+        assert stats['week'] == 4
+        assert stats['month'] == 5
+        assert stats['total'] == 6
+        assert len(stats['by_day']) == 30
+        assert stats['by_day'][0] == {'date': '2026-11-27', 'count': 1}
+        assert stats['by_day'][-1] == {'date': '2026-12-26', 'count': 2}
+        assert stats['by_day'][-2] == {'date': '2026-12-25', 'count': 1}
+        assert sum(item['count'] for item in stats['by_day']) == 5
+        assert stats['range_30d'] == '27.11.2026 — 26.12.2026'
+        assert stats['range_7d'] == '20.12.2026 — 26.12.2026'
+        assert stats['today_span'] == '00:00–00:00'
+        assert stats['today_date'] == '2026-12-26'
+
+    def test_journal_stats_wtg_filter(self, tmp_path):
+        store = Store.open(tmp_path / 'journal_wtg.sqlite3')
+        now = datetime(2026, 12, 26, 12, 0)
+        self._seed(store, wtg='WTG1', number='1', created_local=now)
+        self._seed(store, wtg='WTG2', number='2', created_local=now)
+        stats = store.journal_stats(now=now, wtg_id='WTG1')
+        assert stats['today'] == 1
+        assert stats['total'] == 1
+        assert stats['scan_added_30d'] == 0
+        assert stats['wtg_id'] == 'WTG1'
+
+    def test_journal_stats_scan_runs_30d(self, tmp_path):
+        store = Store.open(tmp_path / 'journal_scan.sqlite3')
+        now = datetime(2026, 12, 26, 12, 0)
+        with store.connection() as conn:
+            conn.executemany(
+                'INSERT INTO scan_runs (started_at, finished_at, day, added, '
+                'duplicates, errors_count) VALUES (?, ?, ?, ?, ?, ?)',
+                [('2026-11-27 10:00:00', '2026-11-27 10:00:05', '2026-11-27',
+                  10, 2, 1),
+                 ('2026-11-26 10:00:00', '2026-11-26 10:00:05', '2026-11-26',
+                  100, 50, 7)])
+            conn.commit()
+        stats = store.journal_stats(now=now)
+        assert stats['scan_added_30d'] == 10
+        assert stats['scan_duplicates_30d'] == 2
+        assert stats['scan_errors_30d'] == 1
+
+    def test_records_added_on_details(self, tmp_path):
+        store = Store.open(tmp_path / 'details.sqlite3')
+        self._seed(store, number='1', recorded_at='2026-12-26 10:00:00',
+                   created_local=datetime(2026, 12, 26, 0, 0, 0))
+        self._seed(store, wtg='WTG2', number='2',
+                   recorded_at='2026-12-26 11:00:00',
+                   created_local=datetime(2026, 12, 26, 11, 59, 59))
+        self._seed(store, number='3', recorded_at='2026-12-25 10:00:00',
+                   created_local=datetime(2026, 12, 25, 23, 59, 59))
+        items = store.records_added_on('2026-12-26')
+        assert [item['record_number'] for item in items] == ['1', '2']
+        assert items[0]['wtg_id'] == 'WTG1'
+        assert items[0]['added_at'] == '00:00:00'
+        assert items[1]['added_at'] == '11:59:59'
+        assert items[1]['recorded_at'] == '2026-12-26 11:00:00'
+        assert 'created_at' in items[0] and 'source_path' in items[0]
+        assert len(store.records_added_on('2026-12-26', wtg_id='WTG2')) == 1
+        assert len(store.records_added_on('2026-12-26', limit=1)) == 1
+
+    def test_record_scan_run_and_scan_runs_on(self, tmp_path):
+        store = Store.open(tmp_path / 'runs.sqlite3')
+        result = SimpleNamespace(
+            started_at=datetime(2026, 12, 25, 23, 59, 50),
+            finished_at=datetime(2026, 12, 26, 0, 0, 5),
+            root='D:\\RAW_DATA', files_seen=10, candidates=5, new_files=2,
+            added_count=2, duplicates=1, errors=['bad.zip'],
+            elapsed_seconds=1.5,
+        )
+        store.record_scan_run(result)
+        assert store.scan_runs_on('2026-12-25')['runs'] == 0
+        day = store.scan_runs_on('2026-12-26')
+        assert day == {'runs': 1, 'added': 2, 'duplicates': 1, 'errors': 1}
+        with store.connection() as conn:
+            row = conn.execute(
+                'SELECT started_at, finished_at, files_seen, errors_text '
+                'FROM scan_runs').fetchone()
+        assert row['started_at'] == '2026-12-25 23:59:50'
+        assert row['finished_at'] == '2026-12-26 00:00:05'
+        assert row['files_seen'] == 10
+        assert row['errors_text'] == 'bad.zip'
+
+    def test_count_added_last_hours_sliding_window(self, tmp_path):
+        store = Store.open(tmp_path / 'hours.sqlite3')
+        now = datetime(2026, 12, 26, 12, 0)
+        self._seed(store, number='1',
+                   created_local=datetime(2026, 12, 26, 1, 0))
+        self._seed(store, number='2',
+                   created_local=datetime(2026, 12, 26, 0, 30))
+        self._seed(store, number='3',
+                   created_local=datetime(2026, 12, 25, 23, 0))  # 13 ч назад
+        assert store.count_added_last_hours(12, now=now) == 2
+        assert store.count_added_last_hours(24, now=now) == 3
+
+    def test_is_connected(self, tmp_path):
+        store = Store.open(tmp_path / 'conn.sqlite3')
+        assert store.is_connected() is True
+        blocker = tmp_path / 'blocker'
+        blocker.write_text('x', encoding='utf-8')
+        broken = Store(blocker / 'kubatron.sqlite3')
+        assert broken.is_connected() is False

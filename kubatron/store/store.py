@@ -5,19 +5,32 @@
 Один файл ``data/kubatron.sqlite3`` на 57 ВЭУ: метаданные записей и
 виброскорость/зоны по датчикам 01–08. Сырые архивы в БД не попадают.
 
-Схема (4 таблицы, ``PRAGMA user_version = 2``)
+Схема (5 таблиц, ``PRAGMA user_version = 3``)
 ---------------------------------------------
 - ``turbines``      — справочник ВЭУ (WTG1 … WTG57);
 - ``records``       — одна строка = одна запись SMP12C (номер, дата/время,
                       RPM, кВт, режим ``operating_mode`` M4, путь к архиву,
-                      sha256);
+                      sha256, ``created_at`` — UTC-время занесения);
 - ``sensor_levels`` — виброскорость (мм/с) и зона A/B/C/D по датчикам 01–08;
 - ``baselines``     — кэш baseline по парку (медиана, MAD, p05/p95, n) по
-                      ВЭУ и датчикам 01–08 (M6).
+                      ВЭУ и датчикам 01–08 (M6);
+- ``scan_runs``     — история сканов папки архива (итоги ``ScanResult``:
+                      файлы, добавлено, дубли, ошибки, ``day`` — локальная
+                      дата завершения скана).
 
 Миграция v1 → v2: добавляет колонку ``records.operating_mode`` (бэкфилл
 по RPM/мощности через M4), таблицу ``baselines`` и индекс; существующие
-данные не перезаписываются.
+данные не перезаписываются. Миграция v2 → v3: добавляет таблицу
+``scan_runs`` и индексы по ``records.created_at``.
+
+Время и сутки
+-------------
+``records.created_at`` заполняется SQLite ``datetime('now')`` — это UTC.
+Отчётные «сутки» в журнале — календарные локальные сутки [00:00, 00:00):
+границы переводятся в UTC функциями :func:`local_day_bounds_utc` и
+:func:`local_to_utc_str`. ``scan_runs.started_at``/``finished_at``/``day``
+хранятся в локальном времени (как ``datetime.now()`` в ``MonitorService``);
+скан, пересёкший полночь, относится к суткам завершения.
 
 Дедупликация
 ------------
@@ -40,10 +53,12 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+_DB_TIME_FMT = '%Y-%m-%d %H:%M:%S'
 
 DEFAULT_DB_RELATIVE = Path('data') / 'kubatron.sqlite3'
 
@@ -93,10 +108,29 @@ CREATE TABLE IF NOT EXISTS baselines (
     PRIMARY KEY (wtg_id, sensor_id, channel, metric, window_weeks)
 );
 
+CREATE TABLE IF NOT EXISTS scan_runs (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at      TEXT NOT NULL,
+    finished_at     TEXT NOT NULL,
+    day             TEXT NOT NULL,
+    root            TEXT,
+    files_seen      INTEGER NOT NULL DEFAULT 0,
+    candidates      INTEGER NOT NULL DEFAULT 0,
+    new_files       INTEGER NOT NULL DEFAULT 0,
+    added           INTEGER NOT NULL DEFAULT 0,
+    duplicates      INTEGER NOT NULL DEFAULT 0,
+    errors_count    INTEGER NOT NULL DEFAULT 0,
+    elapsed_seconds REAL NOT NULL DEFAULT 0,
+    errors_text     TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_records_wtg_date ON records (wtg_id, recorded_at);
 CREATE INDEX IF NOT EXISTS idx_records_date     ON records (recorded_at);
 CREATE INDEX IF NOT EXISTS idx_records_hash     ON records (file_hash);
+CREATE INDEX IF NOT EXISTS idx_records_created  ON records (created_at);
+CREATE INDEX IF NOT EXISTS idx_records_wtg_created ON records (wtg_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_baselines_wtg    ON baselines (wtg_id, sensor_id);
+CREATE INDEX IF NOT EXISTS idx_scan_runs_day    ON scan_runs (day);
 """
 
 _WTG_NUMBER_RE = re.compile(r'(\d+)')
@@ -142,6 +176,92 @@ def format_db_stats(stats: Dict[str, Any]) -> str:
         f'записей: {int(stats.get("records_total", 0))} • '
         f'ВЭУ: {int(stats.get("turbines_total", 0))}'
     )
+
+
+def local_to_utc_str(local_dt: datetime) -> str:
+    """Локальное naive-время → UTC-строка формата БД (``created_at``)."""
+    return datetime.fromtimestamp(
+        local_dt.timestamp(), timezone.utc).strftime(_DB_TIME_FMT)
+
+
+def local_day_bounds_utc(day: Union[date, datetime]) -> Tuple[str, str]:
+    """UTC-границы локальных суток [00:00:00, 24:00:00) в формате БД.
+
+    «Сутки» в журнале — календарные локальные сутки: с 00:00 до 00:00.
+    Возвращает полуинтервал ``(start_utc, end_utc)``: ``created_at``
+    хранится в UTC, поэтому фильтр идёт по нему (использует индекс).
+    """
+    base = day.date() if isinstance(day, datetime) else day
+    start = datetime(base.year, base.month, base.day)
+    end = start + timedelta(days=1)
+    return local_to_utc_str(start), local_to_utc_str(end)
+
+
+def db_size_bytes(path: Union[str, Path]) -> int:
+    """Вес файла БД с учётом WAL/SHM (не открывает файл)."""
+    total = 0
+    for suffix in ('', '-wal', '-shm'):
+        candidate = Path(str(path) + suffix)
+        if candidate.exists():
+            try:
+                total += candidate.stat().st_size
+            except OSError:
+                continue
+    return total
+
+
+def probe_db_file(path: Union[str, Path]) -> Dict[str, Any]:
+    """Read-only проверка файла БД: не создаёт файл и не пишет в него.
+
+    Возвращает ``{'exists', 'connected', 'db_path', 'size_bytes',
+    'records_total', 'turbines_total', 'schema_version', 'error'}``.
+    """
+    target = Path(str(path)).expanduser()
+    if not target.is_absolute():
+        target = Path.cwd() / target
+    result: Dict[str, Any] = {
+        'exists': target.exists(),
+        'connected': False,
+        'db_path': str(target),
+        'size_bytes': 0,
+        'records_total': 0,
+        'turbines_total': 0,
+        'schema_version': None,
+        'error': None,
+    }
+    if target.is_dir():
+        result['error'] = 'путь указывает на папку'
+        return result
+    if not result['exists']:
+        result['error'] = 'файл не найден'
+        return result
+    result['size_bytes'] = db_size_bytes(target)
+    conn: Optional[sqlite3.Connection] = None
+    try:
+        try:
+            conn = sqlite3.connect(
+                f'{target.as_uri()}?mode=ro', uri=True, timeout=5.0)
+        except sqlite3.Error:
+            # WAL без -shm или нестандартные права: открыть без записи
+            conn = sqlite3.connect(str(target), timeout=5.0)
+            conn.execute('PRAGMA query_only = ON')
+        conn.row_factory = sqlite3.Row
+        result['schema_version'] = int(
+            conn.execute('PRAGMA user_version').fetchone()[0])
+        result['records_total'] = int(
+            conn.execute('SELECT COUNT(*) FROM records').fetchone()[0])
+        result['turbines_total'] = int(
+            conn.execute('SELECT COUNT(*) FROM turbines').fetchone()[0])
+        result['connected'] = True
+    except (sqlite3.Error, OSError) as exc:
+        result['error'] = str(exc)
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+    return result
 
 
 @dataclass(frozen=True)
@@ -337,15 +457,16 @@ class Store:
 
     def db_size_bytes(self) -> int:
         """Вес файла БД с учётом WAL/SHM."""
-        total = 0
-        for suffix in ('', '-wal', '-shm'):
-            candidate = Path(str(self.path) + suffix)
-            if candidate.exists():
-                try:
-                    total += candidate.stat().st_size
-                except OSError:
-                    continue
-        return total
+        return db_size_bytes(self.path)
+
+    def is_connected(self) -> bool:
+        """Лёгкая проверка связи с БД (``SELECT 1``, без подсчётов)."""
+        try:
+            with self.connection() as conn:
+                conn.execute('SELECT 1').fetchone()
+            return True
+        except (sqlite3.Error, OSError):
+            return False
 
     # ------------------------------------------------------------------
     # Признак изменений БД (для автообновления окон)
@@ -744,6 +865,212 @@ class Store:
             result['error'] = str(exc)
         return result
 
+    # ------------------------------------------------------------------
+    # Журнал: история сканов и занесения в БД по суткам
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _scan_time_str(value: Any) -> str:
+        """Локальное время скана в формате БД (datetime → строка)."""
+        if isinstance(value, datetime):
+            return value.strftime(_DB_TIME_FMT)
+        text = str(value or '').strip().replace('T', ' ')
+        if len(text) >= 19:
+            return text[:19]
+        if text:
+            return text
+        return datetime.now().strftime(_DB_TIME_FMT)
+
+    def record_scan_run(self, result: Any) -> None:
+        """Сохранить итог скана в ``scan_runs`` (``day`` — дата завершения).
+
+        Duck typing по ``ScanResult``; сбой истории не должен ломать скан —
+        вызывающий код оборачивает вызов в ``try/except``.
+        """
+        started = self._scan_time_str(getattr(result, 'started_at', None))
+        finished = self._scan_time_str(getattr(result, 'finished_at', None))
+        day = finished[:10]
+        added = getattr(result, 'added_count', None)
+        if added is None:
+            added = len(getattr(result, 'new_records', []) or [])
+        errors = list(getattr(result, 'errors', []) or [])
+        errors_text = '\n'.join(str(item) for item in errors[:20]) or None
+        values = (
+            started,
+            finished,
+            day,
+            str(getattr(result, 'root', '') or ''),
+            int(getattr(result, 'files_seen', 0) or 0),
+            int(getattr(result, 'candidates', 0) or 0),
+            int(getattr(result, 'new_files', 0) or 0),
+            int(added or 0),
+            int(getattr(result, 'duplicates', 0) or 0),
+            len(errors),
+            float(getattr(result, 'elapsed_seconds', 0.0) or 0.0),
+            errors_text,
+        )
+        with self.connection() as conn:
+            self.ensure_schema(conn)
+            conn.execute(
+                'INSERT INTO scan_runs (started_at, finished_at, day, root, '
+                'files_seen, candidates, new_files, added, duplicates, '
+                'errors_count, elapsed_seconds, errors_text) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', values)
+            conn.commit()
+
+    def journal_stats(self, *, now: Optional[datetime] = None,
+                      wtg_id: Optional[str] = None) -> Dict[str, Any]:
+        """Статистика журнала: занесения по суткам (00:00–00:00) и сканы.
+
+        Сутки — календарные локальные ``[00:00, 00:00)``; окно 30 суток —
+        ``today-29 … today`` (включая текущие неполные сутки). Записи
+        считаются по ``records.created_at`` (UTC) в границах локальных суток;
+        дубли/ошибки — по ``scan_runs`` за те же 30 суток (только без
+        фильтра по ВЭУ: в истории сканов разреза по ВЭУ нет).
+        """
+        now = now or datetime.now()
+        today = now.date()
+        days = [today - timedelta(days=offset) for offset in range(29, -1, -1)]
+        start_utc, _ = local_day_bounds_utc(days[0])
+        _, end_utc = local_day_bounds_utc(today)
+        wtg = str(wtg_id).strip() if wtg_id else None
+        by_day: Dict[str, int] = {day.isoformat(): 0 for day in days}
+        total = 0
+        scan_added = scan_duplicates = scan_errors = 0
+        try:
+            with self.connection() as conn:
+                self.ensure_schema(conn)
+                params: List[Any] = [start_utc, end_utc]
+                wtg_sql = ''
+                if wtg:
+                    wtg_sql = ' AND wtg_id = ?'
+                    params.append(wtg)
+                rows = conn.execute(
+                    "SELECT date(created_at, 'localtime') AS day, COUNT(*) AS c "
+                    'FROM records WHERE created_at >= ? AND created_at < ?'
+                    + wtg_sql + ' GROUP BY day', params).fetchall()
+                for row in rows:
+                    key = str(row['day'])
+                    if key in by_day:
+                        by_day[key] = int(row['c'])
+                total_sql = 'SELECT COUNT(*) FROM records'
+                total_params: List[Any] = []
+                if wtg:
+                    total_sql += ' WHERE wtg_id = ?'
+                    total_params.append(wtg)
+                total = int(
+                    conn.execute(total_sql, total_params).fetchone()[0])
+                if not wtg:
+                    row = conn.execute(
+                        'SELECT COALESCE(SUM(added), 0), '
+                        'COALESCE(SUM(duplicates), 0), '
+                        'COALESCE(SUM(errors_count), 0) FROM scan_runs '
+                        'WHERE day >= ?', (days[0].isoformat(),)).fetchone()
+                    scan_added = int(row[0])
+                    scan_duplicates = int(row[1])
+                    scan_errors = int(row[2])
+        except sqlite3.Error:
+            pass
+        by_day_list = [{'date': key, 'count': value}
+                       for key, value in by_day.items()]
+        fmt = '%d.%m.%Y'
+        return {
+            'today': by_day_list[-1]['count'],
+            'today_date': today.isoformat(),
+            'week': sum(item['count'] for item in by_day_list[-7:]),
+            'month': sum(item['count'] for item in by_day_list),
+            'total': total,
+            'by_day': by_day_list,
+            'range_7d': f'{days[-7].strftime(fmt)} — {today.strftime(fmt)}',
+            'range_30d': f'{days[0].strftime(fmt)} — {today.strftime(fmt)}',
+            'today_span': '00:00–00:00',
+            'scan_added_30d': scan_added,
+            'scan_duplicates_30d': scan_duplicates,
+            'scan_errors_30d': scan_errors,
+            'wtg_id': wtg,
+        }
+
+    def records_added_on(self, day: Union[str, date], *,
+                         wtg_id: Optional[str] = None,
+                         limit: int = 500) -> List[Dict[str, Any]]:
+        """Записи, занесённые в БД в указанные локальные сутки (00:00–00:00)."""
+        base = date.fromisoformat(str(day)[:10]) if not isinstance(day, date) else day
+        start_utc, end_utc = local_day_bounds_utc(base)
+        wtg = str(wtg_id).strip() if wtg_id else None
+        sql = ('SELECT id, wtg_id, record_number, recorded_at, created_at, '
+               'source_path FROM records '
+               'WHERE created_at >= ? AND created_at < ?')
+        params: List[Any] = [start_utc, end_utc]
+        if wtg:
+            sql += ' AND wtg_id = ?'
+            params.append(wtg)
+        sql += ' ORDER BY created_at, id LIMIT ?'
+        params.append(int(limit))
+        try:
+            with self.connection() as conn:
+                self.ensure_schema(conn)
+                rows = conn.execute(sql, params).fetchall()
+        except sqlite3.Error:
+            return []
+        items: List[Dict[str, Any]] = []
+        for row in rows:
+            created = str(row['created_at'] or '')
+            added_at = created[11:19]
+            try:
+                dt = datetime.strptime(created[:19], _DB_TIME_FMT).replace(
+                    tzinfo=timezone.utc)
+                added_at = dt.astimezone().strftime('%H:%M:%S')
+            except ValueError:
+                pass
+            items.append({
+                'id': int(row['id']),
+                'wtg_id': str(row['wtg_id']),
+                'record_number': str(row['record_number']),
+                'recorded_at': str(row['recorded_at']),
+                'created_at': created,
+                'added_at': added_at,
+                'source_path': row['source_path'],
+            })
+        return items
+
+    def scan_runs_on(self, day: Union[str, date]) -> Dict[str, int]:
+        """Итоги сканов за локальные сутки: ``runs/added/duplicates/errors``."""
+        key = day.isoformat() if isinstance(day, date) else str(day)[:10]
+        try:
+            with self.connection() as conn:
+                self.ensure_schema(conn)
+                row = conn.execute(
+                    'SELECT COUNT(*), COALESCE(SUM(added), 0), '
+                    'COALESCE(SUM(duplicates), 0), '
+                    'COALESCE(SUM(errors_count), 0) FROM scan_runs '
+                    'WHERE day = ?', (key,)).fetchone()
+        except sqlite3.Error:
+            return {'runs': 0, 'added': 0, 'duplicates': 0, 'errors': 0}
+        return {
+            'runs': int(row[0]),
+            'added': int(row[1]),
+            'duplicates': int(row[2]),
+            'errors': int(row[3]),
+        }
+
+    def count_added_last_hours(self, hours: float = 12.0, *,
+                               wtg_id: Optional[str] = None,
+                               now: Optional[datetime] = None) -> int:
+        """Сколько записей занесено за последние ``hours`` часов (скользяще)."""
+        now = now or datetime.now()
+        cutoff = local_to_utc_str(now - timedelta(hours=float(hours)))
+        wtg = str(wtg_id).strip() if wtg_id else None
+        sql = 'SELECT COUNT(*) FROM records WHERE created_at >= ?'
+        params: List[Any] = [cutoff]
+        if wtg:
+            sql += ' AND wtg_id = ?'
+            params.append(wtg)
+        try:
+            with self.connection() as conn:
+                self.ensure_schema(conn)
+                return int(conn.execute(sql, params).fetchone()[0])
+        except sqlite3.Error:
+            return 0
+
 
 __all__ = [
     'SCHEMA_VERSION',
@@ -755,4 +1082,8 @@ __all__ = [
     'wtg_sort_key',
     'format_size',
     'format_db_stats',
+    'local_to_utc_str',
+    'local_day_bounds_utc',
+    'db_size_bytes',
+    'probe_db_file',
 ]

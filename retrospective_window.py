@@ -33,6 +33,7 @@ import csv
 import json
 import queue
 import re
+import time
 import tkinter as tk
 from datetime import date, datetime
 from pathlib import Path
@@ -43,14 +44,15 @@ import matplotlib.dates as mdates
 import numpy as np
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
-from matplotlib.ticker import FuncFormatter
+from matplotlib.ticker import FuncFormatter, MaxNLocator
 
 from kubatron.monitor import MonitorService, format_scan_summary
 from kubatron.store import (
     ZONE_ORDER,
     Store,
     default_db_path,
-    format_db_stats,
+    format_size,
+    probe_db_file,
     velocity_to_level,
     zone_for_velocity,
     zone_thresholds,
@@ -97,6 +99,16 @@ HIST_AX_BG = '#2A2E31'      # фон поля шкал (BAR_BG монитора)
 HIST_GRID = '#5A6065'       # линии сетки и осей
 HIST_MUTED = '#9E9E9E'      # «н/д» (NOT_COMPUTED монитора)
 TABLE_BORDER = '#5A6065'    # рамка поля таблицы (как у списка архивов)
+
+# Журнал сканирования: карточки суток (00:00–00:00), график 30 дней, детали
+JOURNAL_BAR_COLOR = '#5C6BC0'       # обычные сутки
+JOURNAL_BAR_TODAY = '#26A69A'       # сегодняшние сутки
+JOURNAL_BAR_SELECTED = '#FFB74D'    # выбранный день (клик по столбцу)
+JOURNAL_DAY_SPAN = '00:00–00:00'    # календарные локальные сутки
+JOURNAL_DETAILS_LIMIT = 500         # строк в панели «Детали дня»
+JOURNAL_REFRESH_MS = 60000          # обновление открытого журнала, мс
+JOURNAL_WINDOW_SIZE = '1180x640'
+JOURNAL_WINDOW_MIN = (980, 520)
 
 # Файл настроек пользователя (общий с main.py: last_dir + ключи retro_*)
 SETTINGS_PATH = Path.home() / '.kubatron_settings.json'
@@ -577,6 +589,15 @@ class RetrospectiveWindow:
         self.gear_btn: Optional[tk.Button] = None
         self.scan_log_btn: Optional[tk.Button] = None
         self.scan_status_label: Optional[tk.Label] = None
+        self.added_label: Optional[tk.Label] = None
+        # Кэш read-only пробы файла БД для диалога (mtime/size → 2 с)
+        self._probe_cache: Dict[str, Any] = {}
+        # Журнал: фильтр по ВЭУ, выбранный день, кэш статистики
+        self._journal_wtg: Optional[str] = None
+        self._journal_selected_day: Optional[str] = None
+        self._journal_cache: Dict[str, Any] = {}
+        self._journal_tick_job: Optional[str] = None
+        self._journal_ready = False
 
         self._build_ui()
         self.refresh()
@@ -617,74 +638,86 @@ class RetrospectiveWindow:
         self.root.geometry('1360x960')
         self.root.configure(bg=BG)
 
-        # Панель работы с БД — компактно в правом верхнем углу окна:
-        # строка 1 — статус слева + кнопки справа (Путь к архивам, ⚙,
-        # Обновить БД, Журнал); строка 2 — текущий путь к архивам.
-        scan_bar = tk.Frame(self.root, bg=BG)
-        scan_bar.pack(fill=tk.X, padx=10, pady=(6, 0))
-        buttons_row = tk.Frame(scan_bar, bg=BG)
-        buttons_row.pack(fill=tk.X)
+        # Угловое меню (правый верхний угол): grid 3 строки × 3 колонки —
+        # ⚙ в первой строке; кнопки [Обновить БД]/[Путь к архивам]/[Журнал]
+        # в одной колонке; справа от них — статус-отсчёт, путь, «за 12 ч».
+        header = tk.Frame(self.root, bg=BG)
+        header.pack(fill=tk.X, padx=10, pady=(6, 0))
+        corner = tk.Frame(header, bg=BG)
+        corner.pack(side=tk.RIGHT, anchor='ne', padx=(12, 0))
 
         compact_btn = dict(
             fg='white', font=('Segoe UI', 8, 'bold'),
             relief=tk.FLAT, bd=0, highlightthickness=0, padx=8, pady=1,
-            cursor='hand2', takefocus=0,
+            cursor='hand2', takefocus=0, width=16,
         )
-        self.scan_log_btn = tk.Button(
-            buttons_row, text='Журнал', command=self._toggle_scan_log,
-            bg='#455A64', activebackground='#607D8B', activeforeground='white',
-            **compact_btn,
-        )
-        self.scan_log_btn.pack(side=tk.RIGHT, padx=(2, 0))
-        self.check_btn = tk.Button(
-            buttons_row, text='Обновить БД', command=self._check_scan_now,
-            bg='#00897B', activebackground='#4DB6AC', activeforeground='white',
-            **compact_btn,
-        )
-        self.check_btn.pack(side=tk.RIGHT, padx=(2, 0))
-        attach_tooltip(
-            self.check_btn,
-            'Найти архивы в папке «Путь к архивам» и внести новые в БД')
         self.gear_btn = tk.Button(
-            buttons_row, text='⚙', command=self._open_db_dialog,
+            corner, text='⚙', command=self._open_db_dialog,
             bg=GEAR_BG, activebackground=GEAR_HOVER, activeforeground='white',
             fg='white', font=('Segoe UI', 10), relief=tk.FLAT, bd=0,
             highlightthickness=0, padx=4, pady=0, cursor='hand2', takefocus=0,
+            width=3,
         )
-        self.gear_btn.pack(side=tk.RIGHT, padx=(2, 0))
+        self.gear_btn.grid(row=0, column=0, sticky='n', padx=(0, 4), pady=1)
         attach_tooltip(self.gear_btn, 'Выбор файла базы данных SQLite')
-        self.path_btn = tk.Button(
-            buttons_row, text='Путь к архивам',
-            command=self._choose_scan_path, bg='#2196F3',
-            activebackground='#1976D2', activeforeground='white',
+
+        self.check_btn = tk.Button(
+            corner, text='Обновить БД', command=self._check_scan_now,
+            bg='#00897B', activebackground='#4DB6AC', activeforeground='white',
             **compact_btn,
         )
-        self.path_btn.pack(side=tk.RIGHT, padx=(2, 0))
+        self.check_btn.grid(row=0, column=1, sticky='ew', padx=2, pady=1)
+        attach_tooltip(
+            self.check_btn,
+            'Найти архивы в папке «Путь к архивам» и внести новые в БД')
+
+        self.path_btn = tk.Button(
+            corner, text='Путь к архивам', command=self._choose_scan_path,
+            bg='#2196F3', activebackground='#1976D2', activeforeground='white',
+            **compact_btn,
+        )
+        self.path_btn.grid(row=1, column=1, sticky='ew', padx=2, pady=1)
         attach_tooltip(
             self.path_btn, 'Папка архивных записей сервера диагностики')
 
-        self.scan_status_label = tk.Label(
-            buttons_row, text='Ожидание проверки…', bg=BG, fg='#B0BEC5',
-            font=('Consolas', 8), anchor='w',
+        self.scan_log_btn = tk.Button(
+            corner, text='Журнал', command=self._toggle_scan_log,
+            bg='#455A64', activebackground='#607D8B', activeforeground='white',
+            **compact_btn,
         )
-        self.scan_status_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.scan_log_btn.grid(row=2, column=1, sticky='ew', padx=2, pady=1)
+        attach_tooltip(self.scan_log_btn,
+                       'Журнал сканирования и занесений в БД')
+
+        info_font = ('Consolas', 8)
+        self.scan_status_label = tk.Label(
+            corner, text='Ожидание проверки…', bg=BG, fg='#B0BEC5',
+            font=info_font, anchor='w', justify='left',
+        )
+        self.scan_status_label.grid(row=0, column=2, sticky='w', padx=(8, 0))
+        attach_tooltip(self.scan_status_label, 'Статус фоновой проверки')
 
         self.path_label = tk.Label(
-            scan_bar, text='Путь не выбран', bg=BG, fg='#90CAF9',
-            font=('Consolas', 8), anchor='w',
+            corner, text='Путь не выбран', bg=BG, fg='#90CAF9',
+            font=info_font, anchor='w', justify='left',
         )
-        self.path_label.pack(fill=tk.X, pady=(1, 0))
+        self.path_label.grid(row=1, column=2, sticky='w', padx=(8, 0))
         attach_tooltip(
             self.path_label, 'Папка архива сервера диагностики не выбрана')
 
-        self.db_label = tk.Label(
-            self.root, text='SQLite: …', bg=BG, fg='#A5D6A7',
-            font=('Segoe UI', 9), anchor='w', justify='left',
+        self.added_label = tk.Label(
+            corner, text='за 12 ч записей: 0', bg=BG, fg='#B0BEC5',
+            font=info_font, anchor='w', justify='left',
         )
-        self.db_label.pack(fill=tk.X, padx=10, pady=(0, 2))
+        self.added_label.grid(row=2, column=2, sticky='w', padx=(8, 0))
+        attach_tooltip(
+            self.added_label,
+            'Записи, занесённые за последние 12 часов '
+            '(скользящее окно, не календарные сутки)')
 
-        top = tk.Frame(self.root, bg=BG)
-        top.pack(fill=tk.X, padx=10, pady=4)
+        # Левая часть шапки: выбор ВЭУ, датчики, «Обновить», «Экспорт CSV»
+        top = tk.Frame(header, bg=BG)
+        top.pack(side=tk.LEFT, fill=tk.X, expand=True, pady=4)
 
         tk.Label(top, text='ВЭУ:', bg=BG, fg=FG,
                  font=('Segoe UI', 9, 'bold')).pack(side=tk.LEFT)
@@ -912,35 +945,9 @@ class RetrospectiveWindow:
         )
         self.summary_label.pack(fill=tk.X, padx=10, pady=(2, 8))
 
-        # Журнал сканирования сетевой папки — отдельное сворачиваемое окно,
-        # чтобы не отнимать высоту у графика и сводки Retrospective.
-        self.scan_log_window = tk.Toplevel(self.root)
-        self.scan_log_window.withdraw()
-        self.scan_log_window.title('KUBATRON — Журнал сканирования')
-        try:
-            self.scan_log_window.geometry('760x240')
-            self.scan_log_window.configure(bg=BG)
-            self.scan_log_window.protocol(
-                'WM_DELETE_WINDOW', self._hide_scan_log)
-        except tk.TclError:
-            pass
-        self.scan_log_frame = tk.Frame(self.scan_log_window, bg=BG)
-        self.scan_log_frame.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
-        self.scan_log_text = tk.Text(
-            self.scan_log_frame, height=5, bg=PANEL_BG, fg=FG,
-            insertbackground=FG, relief=tk.FLAT, font=('Consolas', 8),
-            state=tk.DISABLED, wrap=tk.NONE,
-        )
-        scan_log_scroll = ttk.Scrollbar(
-            self.scan_log_frame, orient=tk.VERTICAL,
-            command=self.scan_log_text.yview)
-        self.scan_log_text.configure(yscrollcommand=scan_log_scroll.set)
-        self.scan_log_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scan_log_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        self.scan_log_text.tag_configure('error', foreground='#EF9A9A')
-        self.scan_log_text.tag_configure('new', foreground='#A5D6A7')
-        self.scan_log_text.tag_configure('warn', foreground='#FFB74D')
-        self.scan_log_text.tag_configure('time', foreground='#78909C')
+        # Журнал сканирования — отдельное сворачиваемое окно: карточки
+        # суток (00:00–00:00), график 30 дней, итоги, детали дня и лог.
+        self._build_journal_window()
 
         # Начальное состояние чекбоксов/панелей: статистика зон всегда видна
         window_check.configure(
@@ -952,6 +959,509 @@ class RetrospectiveWindow:
             self.root.after_idle(self._apply_pane_layout)
         except tk.TclError:
             pass
+
+    # ------------------------------------------------------------------
+    # Журнал сканирования: карточки суток, график 30 дней, детали дня
+    # ------------------------------------------------------------------
+    def _build_journal_window(self) -> None:
+        """Окно журнала: карточки суток, фильтр ВЭУ, график 30 дней, лог."""
+        win = tk.Toplevel(self.root)
+        self.scan_log_window = win
+        win.withdraw()
+        win.title('Журнал сканирования')
+        try:
+            win.geometry(JOURNAL_WINDOW_SIZE)
+            win.minsize(*JOURNAL_WINDOW_MIN)
+            win.configure(bg=BG)
+            win.protocol('WM_DELETE_WINDOW', self._hide_scan_log)
+        except tk.TclError:
+            pass
+
+        # Переменные карточек и итогов (master — окно журнала)
+        self.today_var = tk.StringVar(master=win, value='0')
+        self.week_var = tk.StringVar(master=win, value='0')
+        self.month_var = tk.StringVar(master=win, value='0')
+        self.today_sub_var = tk.StringVar(master=win, value='')
+        self.week_sub_var = tk.StringVar(master=win, value='')
+        self.month_sub_var = tk.StringVar(master=win, value='')
+        self.details_title_var = tk.StringVar(
+            master=win, value='Детали дня — кликните по столбцу')
+
+        top = tk.Frame(win, bg=BG)
+        top.pack(fill=tk.X, padx=10, pady=(8, 2))
+
+        # Левая панель: карточки суток и фильтр ВЭУ
+        stats_panel = tk.Frame(top, bg=BG)
+        stats_panel.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
+        tk.Label(stats_panel, text='Занесения в БД', bg=BG, fg=FG,
+                 font=('Segoe UI', 9, 'bold'), anchor='w').pack(fill=tk.X)
+        cards = tk.Frame(stats_panel, bg=BG)
+        cards.pack(fill=tk.X, pady=(4, 2))
+        self.card_today = self._journal_card(
+            cards, 'СЕГОДНЯ', self.today_var, self.today_sub_var,
+            'Календарные сутки 00:00–00:00 (локальное время)')
+        self.card_week = self._journal_card(
+            cards, 'ЗА 7 ДНЕЙ', self.week_var, self.week_sub_var,
+            '7 календарных суток 00:00–00:00')
+        self.card_month = self._journal_card(
+            cards, 'ЗА 30 ДНЕЙ', self.month_var, self.month_sub_var,
+            '30 календарных суток 00:00–00:00')
+        self.period_note = tk.Label(
+            stats_panel, text=f'Сутки {JOURNAL_DAY_SPAN} · —', bg=BG,
+            fg='#B0BEC5', font=('Consolas', 7), anchor='w')
+        self.period_note.pack(fill=tk.X, pady=(0, 6))
+        attach_tooltip(
+            self.period_note,
+            'Сутки — календарные локальные: с 00:00 до 00:00; '
+            'окно 30 суток включает сегодняшние неполные сутки')
+
+        filter_row = tk.Frame(stats_panel, bg=BG)
+        filter_row.pack(fill=tk.X)
+        journal_btn = dict(
+            fg='white', font=('Segoe UI', 8, 'bold'), relief=tk.FLAT, bd=0,
+            highlightthickness=0, padx=8, pady=2, cursor='hand2', takefocus=0)
+        self.all_wtg_btn = tk.Button(
+            filter_row, text='Все ВЭУ',
+            command=lambda: self._set_journal_filter(None),
+            bg='#00897B', activebackground='#4DB6AC', activeforeground='white',
+            **journal_btn)
+        self.all_wtg_btn.pack(side=tk.LEFT, padx=(0, 4))
+        self.wtg_btn = tk.Button(
+            filter_row, text='WTG…',
+            command=self._toggle_journal_wtg_filter,
+            bg='#455A64', activebackground='#607D8B', activeforeground='white',
+            **journal_btn)
+        self.wtg_btn.pack(side=tk.LEFT)
+        attach_tooltip(
+            self.wtg_btn,
+            'Фильтр журнала по выбранной в окне ВЭУ (повторный клик — сброс)')
+
+        # График 30 дней
+        chart_frame = tk.Frame(top, bg=HIST_BG)
+        chart_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.journal_fig = Figure(figsize=(7.2, 2.1), dpi=100,
+                                  facecolor=HIST_BG)
+        self.journal_ax = self.journal_fig.add_subplot(111)
+        self.journal_ax.set_facecolor(HIST_AX_BG)
+        self.journal_canvas = FigureCanvasTkAgg(
+            self.journal_fig, master=chart_frame)
+        self.journal_canvas.get_tk_widget().configure(
+            bg=HIST_BG, highlightthickness=0, bd=0)
+        self.journal_canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+        self.journal_canvas.mpl_connect(
+            'button_press_event', self._on_journal_chart_click)
+        self.journal_canvas.mpl_connect(
+            'motion_notify_event', self._on_journal_chart_motion)
+        self._journal_bars: List[Any] = []
+        self._journal_hover_annotation = None
+
+        # Строка итогов: 30 дней + всего в БД + подсказка
+        summary_row = tk.Frame(win, bg=BG)
+        summary_row.pack(fill=tk.X, padx=10, pady=(0, 2))
+        self.journal_summary_label = tk.Label(
+            summary_row, text='За 30 дней: —', bg=BG, fg='#A5D6A7',
+            font=('Consolas', 8), anchor='w')
+        self.journal_summary_label.pack(side=tk.LEFT)
+        self.journal_total_label = tk.Label(
+            summary_row, text='Всего в БД: —', bg=BG, fg='#90CAF9',
+            font=('Consolas', 8), anchor='e')
+        self.journal_total_label.pack(side=tk.RIGHT)
+        self.journal_hint_label = tk.Label(
+            summary_row,
+            text=f'Клик по столбцу — подробности дня ({JOURNAL_DAY_SPAN})',
+            bg=BG, fg='#B0BEC5', font=('Consolas', 8), anchor='e')
+        self.journal_hint_label.pack(side=tk.RIGHT, padx=(0, 14))
+
+        # Нижняя часть: лог событий слева, детали дня справа
+        bottom = tk.Frame(win, bg=BG)
+        bottom.pack(fill=tk.BOTH, expand=True, padx=10, pady=(2, 8))
+        self.scan_log_frame = tk.Frame(bottom, bg=BG)
+        self.scan_log_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        tk.Label(self.scan_log_frame,
+                 text='Журнал событий (время локальное; created_at в БД — UTC)',
+                 bg=BG, fg='#B0BEC5', font=('Segoe UI', 8, 'bold'),
+                 anchor='w').pack(fill=tk.X, pady=(0, 2))
+        log_box = tk.Frame(self.scan_log_frame, bg=BG)
+        log_box.pack(fill=tk.BOTH, expand=True)
+        self.scan_log_text = tk.Text(
+            log_box, height=8, bg=PANEL_BG, fg=FG,
+            insertbackground=FG, relief=tk.FLAT, font=('Consolas', 8),
+            state=tk.DISABLED, wrap=tk.NONE,
+        )
+        scan_log_scroll = ttk.Scrollbar(
+            log_box, orient=tk.VERTICAL, command=self.scan_log_text.yview)
+        self.scan_log_text.configure(yscrollcommand=scan_log_scroll.set)
+        self.scan_log_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scan_log_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.scan_log_text.tag_configure('error', foreground='#EF9A9A')
+        self.scan_log_text.tag_configure('new', foreground='#A5D6A7')
+        self.scan_log_text.tag_configure('warn', foreground='#FFB74D')
+        self.scan_log_text.tag_configure('time', foreground='#78909C')
+
+        self.details_frame = tk.Frame(bottom, bg=BG)
+        self.details_frame.pack(side=tk.RIGHT, fill=tk.BOTH, padx=(8, 0))
+        tk.Label(self.details_frame, textvariable=self.details_title_var,
+                 bg=BG, fg='#B0BEC5', font=('Segoe UI', 8, 'bold'),
+                 anchor='w').pack(fill=tk.X, pady=(0, 2))
+        details_box = tk.Frame(
+            self.details_frame, bg=PANEL_BG,
+            highlightbackground=TABLE_BORDER, highlightthickness=1, bd=0)
+        details_box.pack(fill=tk.BOTH, expand=True)
+        columns = ('added', 'wtg', 'number', 'recorded', 'file')
+        headings = {
+            'added': 'Занесено', 'wtg': 'ВЭУ', 'number': '№',
+            'recorded': 'Дата записи', 'file': 'Файл',
+        }
+        widths = {'added': 62, 'wtg': 54, 'number': 58, 'recorded': 132,
+                  'file': 170}
+        self.details_tree = ttk.Treeview(
+            details_box, columns=columns, show='headings', height=8,
+            style='Retro.Treeview')
+        for col in columns:
+            self.details_tree.heading(col, text=headings[col])
+            self.details_tree.column(
+                col, width=widths[col], stretch=(col == 'file'),
+                anchor='w' if col in ('recorded', 'file') else 'center')
+        details_scroll = ttk.Scrollbar(
+            details_box, orient=tk.VERTICAL,
+            command=self.details_tree.yview)
+        self.details_tree.configure(yscrollcommand=details_scroll.set)
+        self.details_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        details_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self._journal_ready = True
+        self._update_journal_wtg_buttons()
+
+    def _journal_card(self, parent: tk.Misc, caption: str,
+                      value_var: tk.StringVar, sub_var: tk.StringVar,
+                      tooltip: str) -> tk.Frame:
+        """Карточка суток: подпись, число, короткий диапазон дат."""
+        card = tk.Frame(parent, bg=PANEL_BG, width=118, height=66,
+                        highlightbackground=TABLE_BORDER, highlightthickness=1,
+                        bd=0)
+        card.pack(side=tk.LEFT, padx=(0, 4))
+        card.pack_propagate(False)
+        tk.Label(card, text=caption, bg=PANEL_BG, fg='#B0BEC5',
+                 font=('Segoe UI', 7, 'bold'), anchor='w').pack(
+            fill=tk.X, padx=6, pady=(4, 0))
+        tk.Label(card, textvariable=value_var, bg=PANEL_BG, fg=FG,
+                 font=('Segoe UI', 15, 'bold'), anchor='w').pack(
+            fill=tk.X, padx=6)
+        tk.Label(card, textvariable=sub_var, bg=PANEL_BG, fg='#90CAF9',
+                 font=('Consolas', 7), anchor='w').pack(
+            fill=tk.X, padx=6, pady=(0, 2))
+        attach_tooltip(card, tooltip)
+        return card
+
+    @staticmethod
+    def _journal_day_short(iso: str) -> str:
+        """ISO-дата ``2026-12-26`` → ``26.12.2026``."""
+        try:
+            return datetime.strptime(
+                str(iso)[:10], '%Y-%m-%d').strftime('%d.%m.%Y')
+        except ValueError:
+            return str(iso)
+
+    @classmethod
+    def _journal_range_short(cls, range_text: str) -> str:
+        """``20.12.2026 — 26.12.2026`` → ``20.12 — 26.12`` (для карточки)."""
+        parts = [part.strip() for part in str(range_text).split('—')]
+        if len(parts) != 2 or not parts[0] or not parts[1]:
+            return str(range_text)
+        return (f'{cls._journal_day_short(parts[0])[:5]} — '
+                f'{cls._journal_day_short(parts[1])[:5]}')
+
+    def _set_journal_filter(self, wtg_id: Optional[str]) -> None:
+        """Фильтр журнала по ВЭУ (``None`` — все ВЭУ)."""
+        target = str(wtg_id).strip() if wtg_id else None
+        if target == self._journal_wtg:
+            self._update_journal_wtg_buttons()
+            return
+        self._journal_wtg = target
+        self._journal_selected_day = None
+        self._journal_cache.clear()
+        self._update_journal_wtg_buttons()
+        self._refresh_journal()
+
+    def _toggle_journal_wtg_filter(self) -> None:
+        current = self._wtg
+        if not current:
+            return
+        if self._journal_wtg == current:
+            self._set_journal_filter(None)
+        else:
+            self._set_journal_filter(current)
+
+    def _update_journal_wtg_buttons(self) -> None:
+        if not getattr(self, '_journal_ready', False):
+            return
+        active_all = self._journal_wtg is None
+        active_wtg = self._journal_wtg is not None
+        try:
+            self.all_wtg_btn.config(
+                bg='#00897B' if active_all else '#455A64',
+                activebackground='#4DB6AC' if active_all else '#607D8B')
+            self.wtg_btn.config(
+                text=self._wtg or 'WTG…',
+                bg='#00897B' if active_wtg else '#455A64',
+                activebackground='#4DB6AC' if active_wtg else '#607D8B')
+        except tk.TclError:
+            pass
+
+    def _refresh_journal_if_visible(self) -> None:
+        """Перечитать журнал, только если окно журнала показано."""
+        if not getattr(self, '_journal_ready', False):
+            return
+        if not self._scan_log_visible:
+            return
+        self._refresh_journal()
+
+    def _refresh_journal(self) -> None:
+        """Перечитать статистику журнала: карточки, график, итоги, детали."""
+        if not getattr(self, '_journal_ready', False):
+            return
+        today = date.today().isoformat()
+        key = (self._last_change_token, self._journal_wtg, today)
+        if self._journal_cache.get('key') == key:
+            stats = self._journal_cache.get('stats')
+        else:
+            try:
+                stats = self.store.journal_stats(wtg_id=self._journal_wtg)
+            except Exception:
+                stats = None
+            self._journal_cache = {'key': key, 'stats': stats}
+        if not stats:
+            return
+        self.today_var.set(str(stats.get('today', 0)))
+        self.week_var.set(str(stats.get('week', 0)))
+        self.month_var.set(str(stats.get('month', 0)))
+        self.today_sub_var.set(
+            self._journal_day_short(stats.get('today_date', '')))
+        self.week_sub_var.set(
+            self._journal_range_short(stats.get('range_7d', '')))
+        self.month_sub_var.set(
+            self._journal_range_short(stats.get('range_30d', '')))
+        span = stats.get('today_span') or JOURNAL_DAY_SPAN
+        range_30d = stats.get('range_30d', '')
+        self.period_note.config(text=f'Сутки {span} · {range_30d}')
+        if self._journal_wtg:
+            summary = (
+                f'За 30 дней ({self._journal_wtg}, {range_30d}, '
+                f'сутки {span}): {stats.get("month", 0)} занесено • '
+                f'дубли/ошибки: —')
+            total = (f'Всего в БД ({self._journal_wtg}): '
+                     f'{stats.get("total", 0)} записей')
+        else:
+            summary = (
+                f'За 30 дней ({range_30d}, сутки {span}): '
+                f'{stats.get("scan_added_30d", 0)} занесено • '
+                f'{stats.get("scan_duplicates_30d", 0)} дублей • '
+                f'{stats.get("scan_errors_30d", 0)} ошибок (по сканам)')
+            total = f'Всего в БД: {stats.get("total", 0)} записей'
+        self.journal_summary_label.config(text=summary)
+        self.journal_total_label.config(text=total)
+        self._draw_journal_chart(stats)
+        self._update_journal_wtg_buttons()
+        day = self._journal_selected_day
+        if day and day in {item['date'] for item in stats.get('by_day', [])}:
+            self._fill_journal_details(day, stats)
+        else:
+            self._journal_selected_day = None
+            self._clear_journal_details()
+
+    def _draw_journal_chart(self, stats: Dict[str, Any]) -> None:
+        """Столбчатый график 30 суток: обычные, «сегодня» (teal), выбранный."""
+        ax = self.journal_ax
+        ax.clear()
+        ax.set_facecolor(HIST_AX_BG)
+        by_day = stats.get('by_day') or []
+        counts = [int(item.get('count', 0)) for item in by_day]
+        xs = list(range(len(counts)))
+        colors = [JOURNAL_BAR_COLOR] * len(counts)
+        if counts:
+            colors[-1] = JOURNAL_BAR_TODAY
+        if self._journal_selected_day:
+            for index, item in enumerate(by_day):
+                if item.get('date') == self._journal_selected_day:
+                    colors[index] = JOURNAL_BAR_SELECTED
+        bars = ax.bar(xs, counts, color=colors, width=0.72)
+        self._journal_bars = list(bars)
+        range_text = stats.get('range_30d', '')
+        ax.set_title(
+            f'Занесения в БД по суткам · {range_text} · {JOURNAL_DAY_SPAN}',
+            color='#B0BEC5', fontsize=7.5, loc='left', pad=6)
+        if counts:
+            ax.set_xlim(-0.7, len(counts) - 0.3)
+        max_count = max(counts) if counts else 0
+        ax.set_ylim(0, max(1.0, max_count * 1.18))
+        ax.yaxis.set_major_locator(MaxNLocator(integer=True, nbins=4))
+        ax.grid(axis='y', color=HIST_GRID, alpha=0.45, linewidth=0.6)
+        ax.set_axisbelow(True)
+        for side in ('top', 'right'):
+            ax.spines[side].set_visible(False)
+        for side in ('left', 'bottom'):
+            ax.spines[side].set_color(HIST_GRID)
+        tick_idx = [i for i in range(len(by_day))
+                    if i % 5 == 0 or i == len(by_day) - 1]
+        ax.set_xticks(tick_idx)
+        ax.set_xticklabels(
+            [self._journal_day_short(by_day[i]['date'])[:5]
+             for i in tick_idx], fontsize=7)
+        ax.tick_params(axis='x', colors=HIST_MUTED, length=0)
+        ax.tick_params(axis='y', colors=HIST_MUTED, labelsize=7, length=0)
+        if max_count == 0:
+            ax.text(0.5, 0.55, 'за 30 дней записей нет',
+                    transform=ax.transAxes, ha='center', va='center',
+                    color='#B0BEC5', fontsize=8)
+        self._journal_hover_annotation = ax.annotate(
+            '', xy=(0, 0), xytext=(8, 8), textcoords='offset points',
+            color=FG, fontsize=7, visible=False,
+            bbox=dict(boxstyle='round,pad=0.25', facecolor=PANEL_BG,
+                      edgecolor=HIST_GRID, alpha=0.95))
+        try:
+            self.journal_fig.subplots_adjust(
+                left=0.07, right=0.995, top=0.84, bottom=0.16)
+        except Exception:
+            pass
+        self.journal_canvas.draw_idle()
+
+    def _apply_journal_bar_colors(self, stats: Dict[str, Any]) -> None:
+        by_day = stats.get('by_day') or []
+        for index, bar in enumerate(getattr(self, '_journal_bars', [])):
+            if index >= len(by_day):
+                break
+            day = by_day[index].get('date')
+            if day == self._journal_selected_day:
+                color = JOURNAL_BAR_SELECTED
+            elif index == len(by_day) - 1:
+                color = JOURNAL_BAR_TODAY
+            else:
+                color = JOURNAL_BAR_COLOR
+            try:
+                bar.set_color(color)
+            except Exception:
+                continue
+        try:
+            self.journal_canvas.draw_idle()
+        except tk.TclError:
+            pass
+
+    def _on_journal_chart_click(self, event: Any) -> None:
+        """Клик по столбцу: выбрать день и показать детали (повторный — сброс)."""
+        if (event is None
+                or getattr(event, 'inaxes', None) is not self.journal_ax):
+            return
+        xdata = getattr(event, 'xdata', None)
+        if xdata is None:
+            return
+        stats = self._journal_cache.get('stats')
+        by_day = (stats or {}).get('by_day') or []
+        if not by_day:
+            return
+        index = int(round(float(xdata)))
+        index = max(0, min(len(by_day) - 1, index))
+        day = by_day[index]['date']
+        if self._journal_selected_day == day:
+            self._journal_selected_day = None
+            self._apply_journal_bar_colors(stats)
+            self._clear_journal_details()
+            return
+        self._journal_selected_day = day
+        self._apply_journal_bar_colors(stats)
+        self._fill_journal_details(day, stats)
+
+    def _on_journal_chart_motion(self, event: Any) -> None:
+        """Тултип столбца: дата (сутки 00:00–00:00) и число записей."""
+        annotation = getattr(self, '_journal_hover_annotation', None)
+        if annotation is None:
+            return
+        stats = self._journal_cache.get('stats')
+        by_day = (stats or {}).get('by_day') or []
+        if (event is None
+                or getattr(event, 'inaxes', None) is not self.journal_ax
+                or getattr(event, 'xdata', None) is None or not by_day):
+            if annotation.get_visible():
+                annotation.set_visible(False)
+                self.journal_canvas.draw_idle()
+            return
+        index = int(round(float(event.xdata)))
+        index = max(0, min(len(by_day) - 1, index))
+        item = by_day[index]
+        day_ru = self._journal_day_short(item['date'])
+        count = int(item.get('count', 0))
+        annotation.xy = (index, count)
+        annotation.set_text(f'{day_ru} ({JOURNAL_DAY_SPAN}): {count} записей')
+        annotation.set_visible(True)
+        self.journal_canvas.draw_idle()
+
+    def _fill_journal_details(self, day: str, stats: Dict[str, Any]) -> None:
+        """Заполнить панель «Детали дня»: записи, занесённые в эти сутки."""
+        try:
+            items = self.store.records_added_on(
+                day, wtg_id=self._journal_wtg, limit=JOURNAL_DETAILS_LIMIT)
+        except Exception:
+            items = []
+        runs = {'runs': 0, 'added': 0, 'duplicates': 0, 'errors': 0}
+        if not self._journal_wtg:
+            try:
+                runs = self.store.scan_runs_on(day)
+            except Exception:
+                pass
+        count = len(items)
+        if count == 0:
+            count_text = 'записей нет'
+        elif count >= JOURNAL_DETAILS_LIMIT:
+            count_text = (f'{JOURNAL_DETAILS_LIMIT}+ записей · показаны '
+                          f'первые {JOURNAL_DETAILS_LIMIT}')
+        else:
+            count_text = f'{count} записей'
+        scan_note = ''
+        if not self._journal_wtg and runs.get('runs'):
+            scan_note = (f" · сканов: {runs['runs']} (дублей "
+                         f"{runs['duplicates']}, ошибок {runs['errors']})")
+        self.details_title_var.set(
+            f'Детали за {self._journal_day_short(day)} '
+            f'({JOURNAL_DAY_SPAN}) · {count_text}{scan_note}')
+        try:
+            self.details_tree.delete(*self.details_tree.get_children())
+            for item in items:
+                path = item.get('source_path') or ''
+                filename = Path(path).name if path else '—'
+                self.details_tree.insert('', tk.END, values=(
+                    item.get('added_at') or '',
+                    item.get('wtg_id') or '',
+                    item.get('record_number') or '',
+                    item.get('recorded_at') or '',
+                    filename,
+                ))
+        except tk.TclError:
+            pass
+
+    def _clear_journal_details(self) -> None:
+        try:
+            self.details_title_var.set('Детали дня — кликните по столбцу')
+            self.details_tree.delete(*self.details_tree.get_children())
+        except tk.TclError:
+            pass
+
+    def _schedule_journal_tick(self) -> None:
+        if self._closed or self._journal_tick_job is not None:
+            return
+        try:
+            self._journal_tick_job = self.root.after(
+                JOURNAL_REFRESH_MS, self._journal_tick)
+        except tk.TclError:
+            self._journal_tick_job = None
+
+    def _journal_tick(self) -> None:
+        self._journal_tick_job = None
+        if self._closed or not self._scan_log_visible:
+            return
+        try:
+            self._refresh_journal()
+        except Exception:
+            pass
+        self._schedule_journal_tick()
 
     def _apply_pane_layout(self) -> None:
         """Выставить перегородку таблица/гистограмма в пропорции 65/35."""
@@ -1059,6 +1569,11 @@ class RetrospectiveWindow:
             except Exception:
                 pass
         self._update_scan_status()
+        self._update_db_indicator()
+        try:
+            self._refresh_journal_if_visible()
+        except Exception:
+            pass
 
     def _append_scan_log(self, text: str, tag: Optional[str] = None) -> None:
         if not hasattr(self, 'scan_log_text'):
@@ -1096,11 +1611,22 @@ class RetrospectiveWindow:
                 pass
             if self.scan_log_btn is not None:
                 self.scan_log_btn.config(text='Скрыть журнал')
+            try:
+                self._refresh_journal()
+            except Exception:
+                pass
+            self._schedule_journal_tick()
         else:
             self._hide_scan_log()
 
     def _hide_scan_log(self) -> None:
         self._scan_log_visible = False
+        if self._journal_tick_job is not None:
+            try:
+                self.root.after_cancel(self._journal_tick_job)
+            except Exception:
+                pass
+            self._journal_tick_job = None
         try:
             self.scan_log_window.withdraw()
         except tk.TclError:
@@ -1117,7 +1643,7 @@ class RetrospectiveWindow:
             tooltip = 'Папка архива сервера диагностики не выбрана'
         else:
             text = str(path)
-            shown = text if len(text) <= 120 else '…' + text[-119:]
+            shown = text if len(text) <= 42 else '…' + text[-41:]
             self.path_label.config(text=shown, fg='#90CAF9')
             tooltip = text
         try:
@@ -1150,6 +1676,11 @@ class RetrospectiveWindow:
         self._append_scan_log(f'Путь к архивам: {folder}')
         self._scanning = True
         self._update_scan_status()
+        self._update_db_indicator()
+        try:
+            self._refresh_journal_if_visible()
+        except Exception:
+            pass
 
     def _check_scan_now(self) -> None:
         if self._scan_service.root_path is None:
@@ -1165,33 +1696,126 @@ class RetrospectiveWindow:
     # ------------------------------------------------------------------
     # База данных: выбор файла, индикатор, сохранение пути
     # ------------------------------------------------------------------
-    def _update_db_indicator(self) -> None:
-        """Раскрасить шестерёнку: красная, если БД не подключена/не выбрана."""
-        if self.gear_btn is None:
-            return
+    def _db_panel_warning(self) -> Optional[str]:
+        """Причина красной шестерёнки (``None`` — всё ОК).
+
+        Предупреждения: нет подключения к БД; не выбран путь к архивам;
+        последний скан завершился с ошибками.
+        """
         try:
-            connected = bool(self.store.stats().get('connected'))
+            connected = self.store.is_connected()
         except Exception:
             connected = False
-        self._gear_connected = connected
-        bg = GEAR_BG if connected else GEAR_DISCONNECTED_BG
-        hover = GEAR_HOVER if connected else GEAR_DISCONNECTED_HOVER
+        if not connected:
+            return 'нет подключения к БД'
+        if self._scan_service.root_path is None:
+            return 'не выбран путь к архивам'
+        last = self._scan_service.last_result
+        if last is not None and getattr(last, 'errors', None):
+            return 'последний скан с ошибками'
+        return None
+
+    def _scan_panel_ok(self) -> bool:
+        """Всё ли ОК для индикатора: БД, путь к архивам, скан без ошибок."""
+        return self._db_panel_warning() is None
+
+    def _update_db_indicator(self) -> None:
+        """Раскрасить шестерёнку: красная при любом предупреждении панели."""
+        if self.gear_btn is None:
+            return
+        warning = self._db_panel_warning()
+        ok = warning is None
+        self._gear_connected = ok
+        bg = GEAR_BG if ok else GEAR_DISCONNECTED_BG
+        hover = GEAR_HOVER if ok else GEAR_DISCONNECTED_HOVER
         try:
             self.gear_btn.configure(bg=bg, activebackground=hover)
         except tk.TclError:
             pass
         tooltip = getattr(self.gear_btn, '_tooltip', None)
         if tooltip is not None:
-            if connected:
+            if ok:
                 tooltip.text = f'БД подключена: {self._db_path}'
             else:
-                tooltip.text = ('БД не подключена или не выбрана — '
-                                'нажмите, чтобы выбрать файл БД')
+                tooltip.text = (f'Предупреждение: {warning} — '
+                                'нажмите, чтобы открыть окно БД')
+
+    def _scan_status_full(self) -> str:
+        """Полная строка статуса проверки (для диалога БД и тултипа)."""
+        service = self._scan_service
+        if service.root_path is None:
+            return 'Путь к архиву не выбран'
+        if self._scanning or service.busy:
+            return 'Проверка…'
+        if service.last_check_at is not None:
+            last = service.last_check_at.strftime('%H:%M:%S')
+            if service.next_check_at is not None:
+                remaining = max(0, int(
+                    (service.next_check_at - datetime.now()).total_seconds()))
+                return (f'Последняя проверка: {last} • следующая через '
+                        f'{remaining // 60:02d}:{remaining % 60:02d}')
+            return f'Последняя проверка: {last}'
+        return 'Ожидание проверки…'
+
+    def _probe_db_cached(self, path: str) -> Dict[str, Any]:
+        """Read-only проба файла БД с кэшем ~2 с по (mtime, size)."""
+        key = str(path)
+        mtime = size = None
+        try:
+            target = Path(key).expanduser()
+            if not target.is_absolute():
+                target = Path.cwd() / target
+            if target.exists():
+                stat = target.stat()
+                mtime, size = stat.st_mtime_ns, stat.st_size
+        except OSError:
+            mtime = size = None
+        now = time.monotonic()
+        cached = self._probe_cache.get(key)
+        if (cached is not None and cached[0] == (mtime, size)
+                and now - cached[1] < 2.0):
+            return cached[2]
+        result = probe_db_file(key)
+        self._probe_cache[key] = ((mtime, size), now, result)
+        return result
+
+    def _db_dialog_info(self, path: str) -> Tuple[List[str], bool]:
+        """Инфоблок диалога БД: статус проверки + проба файла (4 строки).
+
+        ``ok`` — всё ОК (БД читается, путь к архивам выбран, скан без
+        ошибок): строки зелёные; иначе — красные и шестерёнка красная.
+        """
+        from db_dialog import shorten_path
+
+        probe = self._probe_db_cached(path)
+        shown = shorten_path(probe['db_path'])
+        if not probe['exists']:
+            db_lines = [shown, 'SQLite: НЕТ ПОДКЛЮЧЕНИЯ • файл не найден',
+                        'Файл будет создан при подтверждении']
+        elif probe['error']:
+            db_lines = [shown,
+                        f'SQLite: НЕТ ПОДКЛЮЧЕНИЯ • {probe["error"]}', '—']
+        else:
+            status = 'SQLite: подключена'
+            schema = probe.get('schema_version')
+            if schema:
+                status += f' • схема v{int(schema)}'
+            db_lines = [
+                shown,
+                status,
+                f'{format_size(int(probe["size_bytes"]))} • '
+                f'записей: {int(probe["records_total"])} • '
+                f'ВЭУ: {int(probe["turbines_total"])}',
+            ]
+        lines = [self._scan_status_full()] + db_lines
+        ok = bool(probe['connected']) and self._scan_panel_ok()
+        return lines, ok
 
     def _open_db_dialog(self) -> None:
         """Открыть окно выбора файла БД (392×262, как окно прогресса)."""
         from db_dialog import DbPathDialog
-        dialog = DbPathDialog(self.root, current_path=self._db_path)
+        dialog = DbPathDialog(self.root, current_path=self._db_path,
+                              info_provider=self._db_dialog_info)
         chosen = dialog.show()
         if not chosen:
             return
@@ -1226,36 +1850,64 @@ class RetrospectiveWindow:
             pass
         self._wtg = None
         self._last_change_token = None
+        # Журнал относится к прежней БД: сбросить фильтр, день и кэш
+        self._probe_cache.clear()
+        self._journal_cache.clear()
+        self._journal_wtg = None
+        self._journal_selected_day = None
         self.refresh()
         self._update_db_indicator()
+        try:
+            self._refresh_journal_if_visible()
+        except Exception:
+            pass
         self._append_scan_log(f'База данных: {target}')
         return True
 
     def _update_scan_status(self) -> None:
+        """Короткий статус в углу (отсчёт) + полный текст в тултипе."""
         if self.scan_status_label is None:
             return
         service = self._scan_service
         if service.root_path is None:
-            text = 'Путь к архиву не выбран'
+            text = 'путь не выбран'
             color = '#FFB74D'
         elif self._scanning or service.busy:
-            text = 'Проверка…'
+            text = 'проверка…'
             color = '#90CAF9'
         elif service.last_check_at is not None:
-            last = service.last_check_at.strftime('%H:%M:%S')
             if service.next_check_at is not None:
                 remaining = max(0, int(
                     (service.next_check_at - datetime.now()).total_seconds()))
-                text = (f'Последняя проверка: {last} · следующая через '
+                text = (f'обновление через: '
                         f'{remaining // 60:02d}:{remaining % 60:02d}')
             else:
-                text = f'Последняя проверка: {last}'
+                text = (f'последняя проверка: '
+                        f'{service.last_check_at.strftime("%H:%M:%S")}')
             color = '#A5D6A7'
         else:
-            text = 'Ожидание проверки…'
+            text = 'ожидание проверки…'
             color = '#B0BEC5'
         try:
             self.scan_status_label.config(text=text, fg=color)
+            tooltip = getattr(self.scan_status_label, '_tooltip', None)
+            if tooltip is not None:
+                tooltip.text = self._scan_status_full()
+        except tk.TclError:
+            pass
+
+    def _update_added_label(self) -> None:
+        """Подпись угла: сколько записей занесено за последние 12 часов."""
+        if self.added_label is None:
+            return
+        try:
+            count = self.store.count_added_last_hours(12)
+        except Exception:
+            count = 0
+        try:
+            self.added_label.config(
+                text=f'за 12 ч записей: {count}',
+                fg='#A5D6A7' if count > 0 else '#B0BEC5')
         except tk.TclError:
             pass
 
@@ -1281,7 +1933,8 @@ class RetrospectiveWindow:
             self._scan_service.stop()
         except Exception:
             pass
-        for job in (self._scan_events_job, self._scan_tick_job):
+        for job in (self._scan_events_job, self._scan_tick_job,
+                    self._journal_tick_job):
             if job is not None:
                 try:
                     self.root.after_cancel(job)
@@ -1289,6 +1942,7 @@ class RetrospectiveWindow:
                     pass
         self._scan_events_job = None
         self._scan_tick_job = None
+        self._journal_tick_job = None
         try:
             self.store.close()
         except Exception:
@@ -1299,11 +1953,12 @@ class RetrospectiveWindow:
         token = self.store.change_token()
         stats = self.store.stats()
         self._last_change_token = token
-        self.db_label.config(
-            text=format_db_stats(stats),
-            fg='#A5D6A7' if stats.get('connected') else '#EF9A9A',
-        )
+        self._update_added_label()
         self._update_db_indicator()
+        try:
+            self._refresh_journal_if_visible()
+        except Exception:
+            pass
         items = stats.get('by_wtg', []) if stats.get('connected') else []
         labels = [f"{item['wtg_id']} ({item['count']})" for item in items]
         self.wtg_combo['values'] = labels
@@ -1382,6 +2037,18 @@ class RetrospectiveWindow:
         self._all_records = self.store.records_for_wtg(wtg_id)
         self._scroll_start = 0
         self._refresh_records()
+        # Фильтр журнала следует за выбранной ВЭУ, если он включён
+        if self._journal_wtg is not None and self._journal_wtg != wtg_id:
+            self._journal_wtg = wtg_id
+            self._journal_selected_day = None
+            try:
+                self._refresh_journal_if_visible()
+            except Exception:
+                pass
+        try:
+            self._update_journal_wtg_buttons()
+        except Exception:
+            pass
 
     def _refresh_records(self) -> None:
         """Применить фильтр по датам и перестроить таблицу/график/сводку.

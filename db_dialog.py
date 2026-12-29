@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-KUBATRON — окно выбора файла базы данных SQLite.
+Окно выбора файла базы данных SQLite.
 
 ``DbPathDialog`` — безрамочное окно ``tk.Toplevel`` 392×262 (размер и
 позиционирование — как у окна прогресса ``ParseProgressWindow``):
@@ -11,10 +11,19 @@ KUBATRON — окно выбора файла базы данных SQLite.
 (border 0, ``CANCEL_RADIUS = 0``), «ОК» — бирюзовая.
 
 Внутри:
-- заголовок «KUBATRON — база данных SQLite» и «✕» (закрытие = отмена);
+- заголовок «База данных SQLite» (без KUBATRON) и «✕» (закрытие = отмена);
 - подпись «Файл базы данных» и поле с текущим путём;
-- кнопка «Выбрать файл…» — системный диалог выбора файла БД;
+- инфоблок (4 строки, Consolas 8): статус фоновой проверки, путь, статус
+  SQLite и размер/записи/ВЭУ — зелёный ``#A5D6A7``, когда всё ОК, и
+  красный ``#EF9A9A`` при предупреждении (нет файла, битый файл, скан с
+  ошибками и т.п.);
+- широкая кнопка «Выбрать файл…» над «ОК»/«Отмена» — системный диалог;
 - кнопки «ОК» и «Отмена».
+
+Информацию поставляет ``info_provider(path) -> (lines, ok)`` (в
+Retrospective — статус скана + read-only проба файла); по умолчанию —
+``probe_db_file`` + ``format_size``. Раз в секунду блок обновляется
+(тикает обратный отсчёт «следующая через MM:SS»).
 
 ``show()`` возвращает выбранный путь (str) или ``None`` при отмене.
 """
@@ -24,8 +33,9 @@ from __future__ import annotations
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog
-from typing import Optional
+from typing import Callable, List, Optional, Tuple
 
+from kubatron.store import format_size, probe_db_file
 from progress_window import (
     ACCENT,
     ACCENT_MAGENTA,
@@ -60,6 +70,10 @@ WIN_BG = BG
 GHOST_BG = '#56636A'
 GHOST_HOVER = '#71838F'
 OK_HOVER = '#4DB6AC'
+INFO_OK = '#A5D6A7'          # зелёный: всё ОК (как «подключена» в Retrospective)
+INFO_WARN = '#EF9A9A'        # красный: предупреждение (как ошибки в журнале)
+INFO_PERIOD_MS = 1000        # период обновления обратного отсчёта
+INFO_CACHE_S = 2.0           # кэш read-only пробы файла (по mtime/size)
 
 # Геометрия внутренних элементов (px внутри окна 392×262)
 _PAD_L = 14
@@ -69,16 +83,54 @@ _BTN_H = 26
 _BTN_Y = WINDOW_HEIGHT - 10 - _BTN_H
 _OK_X = _PAD_R - 2 * _BTN_W - 8
 _CANCEL_X = _PAD_R - _BTN_W
+_CHOOSE_W = 2 * _BTN_W + 8
+_CHOOSE_Y = _BTN_Y - _BTN_H - 14
+
+InfoProvider = Callable[[str], Tuple[List[str], bool]]
+
+
+def shorten_path(path: str, limit: int = 56) -> str:
+    """Сократить длинный путь по центру: ``D:\\Coding\\…\\kubatron.sqlite3``."""
+    text = str(path or '')
+    if len(text) <= limit:
+        return text
+    keep = max(4, limit - 3)
+    head = keep // 3
+    tail = keep - head
+    return f'{text[:head]}…{text[-tail:]}'
+
+
+def default_info_provider(path: str) -> Tuple[List[str], bool]:
+    """Инфоблок по умолчанию: read-only проба файла (без записи в БД)."""
+    info = probe_db_file(path)
+    shown = shorten_path(info['db_path'])
+    if not info['exists']:
+        return ([shown, 'SQLite: НЕТ ПОДКЛЮЧЕНИЯ • файл не найден',
+                 'Файл будет создан при подтверждении'], False)
+    if info['error']:
+        return ([shown, f'SQLite: НЕТ ПОДКЛЮЧЕНИЯ • {info["error"]}', '—'],
+                False)
+    schema = info.get('schema_version')
+    status = 'SQLite: подключена'
+    if schema:
+        status += f' • схема v{int(schema)}'
+    return ([shown, status,
+             f'{format_size(int(info["size_bytes"]))} • '
+             f'записей: {int(info["records_total"])} • '
+             f'ВЭУ: {int(info["turbines_total"])}'], True)
 
 
 class DbPathDialog:
     """Окно выбора файла БД (по размерам и позиции — как окно прогресса)."""
 
     def __init__(self, master: tk.Misc, current_path: str = '',
-                 title: str = 'KUBATRON — база данных SQLite'):
+                 title: str = 'База данных SQLite',
+                 info_provider: Optional[InfoProvider] = None):
         self.master = master
         self.result: Optional[str] = None
+        self.info_provider = info_provider or default_info_provider
         self._closed = False
+        self._info_timer: Optional[str] = None
         self._placement = (0, 0)
         self._drag_origin = None
         self._plate = None
@@ -118,15 +170,27 @@ class DbPathDialog:
 
         self.path_var = tk.StringVar(master=self.top, value=str(current_path or ''))
         self.status_var = tk.StringVar(master=self.top, value='')
+        self.info_var = tk.StringVar(master=self.top, value='')
 
         self._build_chrome(title)
         self._build_body()
+        self._refresh_info()
         self._center_on_parent()
         self._bind_drag(self.canvas)
+        self.path_entry.bind('<FocusOut>', lambda _e: self._refresh_info())
+        self.path_entry.bind('<Return>', lambda _e: self._accept())
+        try:
+            self.top.bind('<Escape>', lambda _e: self._cancel())
+        except tk.TclError:
+            pass
         try:
             self.top.protocol('WM_DELETE_WINDOW', self._cancel)
         except tk.TclError:
             pass
+        try:
+            self._info_timer = self.top.after(INFO_PERIOD_MS, self._tick_info)
+        except tk.TclError:
+            self._info_timer = None
 
     # ------------------------------------------------------------------
     # Сборка интерфейса
@@ -208,7 +272,7 @@ class DbPathDialog:
         self._bind_drag(self._title_label)
 
         tk.Label(
-            self.top, text='Файл базы данных:', bg=self._bg(80, 68),
+            self.top, text='Файл базы данных', bg=self._bg(80, 68),
             fg=MUTED, font=FONT_SMALL, anchor='w', padx=0, pady=0,
         ).place(x=_PAD_L, y=64)
 
@@ -220,13 +284,21 @@ class DbPathDialog:
         )
         self.path_entry.place(x=_PAD_L, y=86, width=_PAD_R - _PAD_L, height=26)
 
+        # Инфоблок: статус проверки, путь, SQLite, размер/записи/ВЭУ
+        self.info_label = tk.Label(
+            self.top, textvariable=self.info_var, bg=self._bg(80, 130),
+            fg=INFO_OK, font=('Consolas', 8), anchor='nw', justify='left',
+            padx=0, pady=0, wraplength=_PAD_R - _PAD_L,
+        )
+        self.info_label.place(x=_PAD_L, y=116, width=_PAD_R - _PAD_L, height=48)
+
         self.status_label = tk.Label(
-            self.top, textvariable=self.status_var, bg=self._bg(80, 120),
+            self.top, textvariable=self.status_var, bg=self._bg(80, 172),
             fg=ACCENT, font=FONT_SMALL, anchor='w', padx=0, pady=0)
-        self.status_label.place(x=_PAD_L, y=118)
+        self.status_label.place(x=_PAD_L, y=168)
 
         self.choose_btn = self._flat_button(
-            _PAD_L, 148, 140, 26, 'Выбрать файл…',
+            _OK_X, _CHOOSE_Y, _CHOOSE_W, _BTN_H, 'Выбрать файл…',
             GHOST_BG, GHOST_HOVER, '#465056', self._choose_file,
             font=FONT_SMALL,
         )
@@ -238,6 +310,39 @@ class DbPathDialog:
             _CANCEL_X, _BTN_Y, _BTN_W, _BTN_H, 'Отмена',
             CANCEL_BG, CANCEL_HOVER, CANCEL_ACTIVE, self._cancel,
         )
+
+    # ------------------------------------------------------------------
+    # Инфоблок (зелёный при ОК / красный при предупреждении)
+    # ------------------------------------------------------------------
+    def _refresh_info(self) -> None:
+        """Перечитать инфоблок по текущему пути и раскрасить зелёным/красным."""
+        if self._closed:
+            return
+        text = self.path_var.get().strip()
+        if not text:
+            lines, ok, color = ['Файл БД не выбран'], False, MUTED
+        else:
+            try:
+                lines, ok = self.info_provider(text)
+            except Exception as exc:  # noqa: BLE001 - сбой пробы не ломает окно
+                lines, ok = [f'Ошибка проверки БД: {exc}'], False
+            color = INFO_OK if ok else INFO_WARN
+        try:
+            self.info_var.set('\n'.join(str(line) for line in lines))
+            self.info_label.configure(fg=color)
+        except tk.TclError:
+            pass
+
+    def _tick_info(self) -> None:
+        """Раз в секунду обновлять инфоблок (обратный отсчёт «следующая через»)."""
+        self._info_timer = None
+        if self._closed:
+            return
+        self._refresh_info()
+        try:
+            self._info_timer = self.top.after(INFO_PERIOD_MS, self._tick_info)
+        except tk.TclError:
+            self._info_timer = None
 
     def _center_on_parent(self) -> None:
         """Поставить окно по центру родителя (или экрана) — как прогресс-бар."""
@@ -303,6 +408,7 @@ class DbPathDialog:
             return
         self.path_var.set(str(chosen))
         self.status_var.set('Файл выбран — нажмите «ОК»')
+        self._refresh_info()
 
     def _accept(self) -> None:
         """Подтвердить выбор: вернуть путь (пустой путь не принимается)."""
@@ -320,6 +426,12 @@ class DbPathDialog:
 
     def _close(self) -> None:
         self._closed = True
+        if self._info_timer is not None:
+            try:
+                self.top.after_cancel(self._info_timer)
+            except Exception:
+                pass
+            self._info_timer = None
         try:
             self.top.destroy()
         except tk.TclError:
@@ -334,4 +446,5 @@ class DbPathDialog:
         return self.result
 
 
-__all__ = ['DbPathDialog']
+__all__ = ['DbPathDialog', 'default_info_provider', 'shorten_path',
+           'INFO_OK', 'INFO_WARN']

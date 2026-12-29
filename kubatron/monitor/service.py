@@ -136,7 +136,9 @@ class MonitorService:
         self.root_path = Path(folder) if folder else None
         save_monitor_path(self.root_path, self.settings_path)
         self.startup_date = date.today()
+        self.last_check_at = None
         self.next_check_at = None
+        self.last_result = None
         self._force = True
         self._wake.set()
         if self.root_path is not None:
@@ -227,6 +229,11 @@ class MonitorService:
             self._emit('log', f'✗ {message}')
         self.last_check_at = datetime.now()
         self.last_result = result
+        try:
+            # История сканов для журнала: сбой записи не должен ломать скан
+            self.store.record_scan_run(result)
+        except Exception:
+            pass
         self.busy = False
         self._emit('scan_finished', result)
 

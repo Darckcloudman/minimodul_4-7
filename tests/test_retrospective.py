@@ -19,8 +19,16 @@ import numpy as np
 import pytest
 
 from kubatron.monitor import ScanResult, load_monitor_path
-from kubatron.store import SensorLevel, Store, zone_thresholds
+from kubatron.store import (
+    SensorLevel,
+    Store,
+    local_to_utc_str,
+    zone_thresholds,
+)
 from retrospective_window import (
+    JOURNAL_BAR_COLOR,
+    JOURNAL_BAR_SELECTED,
+    JOURNAL_BAR_TODAY,
     SENSOR_COLORS,
     SENSOR_TEXT_COLORS,
     YEAR_LINE_COLOR,
@@ -820,26 +828,39 @@ class TestScanPanel:
         assert window.gear_btn.cget('text') == '⚙'
         assert window.scan_log_btn.cget('text') == 'Журнал'
         assert window.path_label.cget('text') == 'Путь не выбран'
-        assert 'Путь к архиву не выбран' in window.scan_status_label.cget('text')
+        assert window.added_label.cget('text').startswith('за 12 ч записей: ')
+        assert 'путь не выбран' in window.scan_status_label.cget('text')
+        assert window._scan_status_full() == 'Путь к архиву не выбран'
         assert window.scan_log_window.state() == 'withdrawn'
 
     def test_db_controls_compact_in_top_right(self, window):
-        """Кнопки работы с БД — компактно, прижаты вправо в верхней строке."""
-        row_buttons = (window.path_btn, window.gear_btn,
-                       window.check_btn, window.scan_log_btn)
-        for btn in row_buttons:
-            info = btn.pack_info()
-            assert info['side'] == 'right'
+        """Угловое меню: grid 3×3 — ⚙, кнопки в одной колонке, инфо справа."""
+        corner = window.gear_btn.master
+        assert window.check_btn.master is corner
+        assert window.path_btn.master is corner
+        assert window.scan_log_btn.master is corner
+        assert window.scan_status_label.master is corner
+        assert window.path_label.master is corner
+        assert window.added_label.master is corner
+        assert corner.pack_info()['side'] == 'right'
+        gear = window.gear_btn.grid_info()
+        assert (int(gear['row']), int(gear['column'])) == (0, 0)
+        # Кнопки [Обновить БД]/[Путь к архивам]/[Журнал] — одна колонка
+        for row, btn in enumerate((window.check_btn, window.path_btn,
+                                   window.scan_log_btn)):
+            info = btn.grid_info()
+            assert (int(info['row']), int(info['column'])) == (row, 1)
+            assert int(btn.cget('width')) == 16
             assert int(btn.cget('bd')) == 0
             assert int(btn.cget('highlightthickness')) == 0
-        # Порядок справа налево: Журнал | Обновить БД | ⚙ | Путь к архивам
-        assert window.scan_log_btn.pack_info()['side'] == 'right'
-        # Статус — слева в той же строке (растягивается), путь — строкой ниже
-        assert window.scan_status_label.pack_info()['side'] == 'left'
-        assert window.path_label.pack_info()['side'] == 'top'
-        assert window.path_btn.master is window.check_btn.master
-        assert window.path_btn.master is window.gear_btn.master
-        assert window.path_btn.master is window.scan_status_label.master
+        # Информативные подписи справа от кнопок, по строкам
+        for row, label in enumerate((window.scan_status_label,
+                                     window.path_label,
+                                     window.added_label)):
+            info = label.grid_info()
+            assert (int(info['row']), int(info['column'])) == (row, 2)
+        # Старая строка «SQLite: …» с главного окна перенесена в диалог БД
+        assert not hasattr(window, 'db_label')
 
     def test_set_scan_root_saves_path_and_status(self, window, tmp_path,
                                                   monkeypatch):
@@ -849,13 +870,14 @@ class TestScanPanel:
         monkeypatch.setattr(window._scan_service, 'start', lambda: None)
         window.set_scan_root(folder)
         assert window._scan_service.root_path == folder
-        # Длинный путь сокращается в подписи, полный — в подсказке
+        # Длинный путь сокращается в подписи (42 символа), полный — в подсказке
         shown = window.path_label.cget('text')
+        assert len(shown) <= 42
         assert str(folder).endswith(shown.lstrip('…'))
         assert window.path_label._tooltip.text == str(folder)
         assert load_monitor_path(window.settings_path) == str(folder)
         assert window._scanning is True
-        assert window.scan_status_label.cget('text') == 'Проверка…'
+        assert window.scan_status_label.cget('text') == 'проверка…'
         log = window.scan_log_text.get('1.0', 'end')
         assert 'Путь к архивам' in log
 
@@ -867,8 +889,11 @@ class TestScanPanel:
         window._scanning = False
         window._update_scan_status()
         status = window.scan_status_label.cget('text')
-        assert 'Последняя проверка:' in status
-        assert 'следующая через 02:0' in status
+        assert status.startswith('обновление через: 02:0')
+        full = window._scan_status_full()
+        assert 'Последняя проверка:' in full
+        assert 'следующая через 02:0' in full
+        assert window.scan_status_label._tooltip.text == full
 
     def test_check_now_without_path(self, window):
         window._check_scan_now()
@@ -910,29 +935,77 @@ class TestScanPanel:
         values = window.wtg_combo['values']
         assert any(str(v).startswith('WTG3 ') for v in values)
         assert window._scanning is False
+        # Подпись «за 12 ч записей» обновилась по БД
+        added = window.store.count_added_last_hours(12)
+        assert added > 0
+        assert window.added_label.cget('text') == f'за 12 ч записей: {added}'
 
 
 class TestDbPanel:
     """Панель БД: шестерёнка-индикатор, диалог выбора БД, сохранение пути."""
 
-    def test_gear_green_when_connected_red_when_not(self, window, monkeypatch):
+    def test_gear_green_when_connected_red_when_not(self, window, monkeypatch,
+                                                    tmp_path):
         import retrospective_window as rw
 
-        # В фикстуре БД подключена (tmp_path/kubatron.sqlite3) — шестерёнка серая
+        # Без пути к архивам — предупреждение, шестерёнка красная
+        window._update_db_indicator()
+        assert window.gear_btn.cget('bg') == rw.GEAR_DISCONNECTED_BG
+        assert window._gear_connected is False
+        assert 'не выбран путь' in window.gear_btn._tooltip.text
+
+        # Путь выбран, БД подключена, скан без ошибок — шестерёнка серая
+        window._scan_service.root_path = tmp_path
+        window._scan_service.last_result = None
         window._update_db_indicator()
         assert window.gear_btn.cget('bg') == rw.GEAR_BG
         assert window._gear_connected is True
         assert 'БД подключена' in window.gear_btn._tooltip.text
 
+        # Последний скан с ошибками — шестерёнка красная
+        window._scan_service.last_result = ScanResult(
+            root='', started_at=datetime.now(), finished_at=datetime.now(),
+            startup_date=date.today(), errors=['bad.zip'])
+        window._update_db_indicator()
+        assert window.gear_btn.cget('bg') == rw.GEAR_DISCONNECTED_BG
+        assert 'ошибками' in window.gear_btn._tooltip.text
+        window._scan_service.last_result = None
+
         # БД не подключена — шестерёнка красная, как кнопка «Отмена»
-        monkeypatch.setattr(
-            window.store, 'stats',
-            lambda: {'connected': False, 'error': 'нет связи'})
+        monkeypatch.setattr(window.store, 'is_connected', lambda: False)
         window._update_db_indicator()
         assert window.gear_btn.cget('bg') == rw.GEAR_DISCONNECTED_BG
         assert rw.GEAR_DISCONNECTED_BG == '#B5544A'
         assert window._gear_connected is False
-        assert 'не подключена' in window.gear_btn._tooltip.text
+        assert 'нет подключения' in window.gear_btn._tooltip.text
+
+    def test_db_dialog_info_moved_from_retrospective(self, window, tmp_path):
+        """Инфоблок диалога: статус проверки + проба файла; зелёный при ОК."""
+        import db_dialog as dd
+
+        window._scan_service.root_path = tmp_path
+        lines, ok = window._db_dialog_info(window._db_path)
+        assert ok is True
+        assert len(lines) == 4
+        assert 'проверк' in lines[0].lower()
+        text = '\n'.join(lines)
+        assert 'SQLite: подключена' in text
+        assert 'записей: 5' in text
+        assert 'ВЭУ: 2' in text
+
+        # Путь не выбран — предупреждение: красный цвет и ok=False
+        window._scan_service.root_path = None
+        lines, ok = window._db_dialog_info(window._db_path)
+        assert ok is False
+        assert lines[0] == 'Путь к архиву не выбран'
+
+        # Несуществующий файл — ok=False, файл не создан
+        missing = tmp_path / 'nope.sqlite3'
+        lines, ok = window._db_dialog_info(str(missing))
+        assert ok is False
+        assert 'НЕТ ПОДКЛЮЧЕНИЯ' in '\n'.join(lines)
+        assert not missing.exists()
+        assert dd.INFO_WARN == '#EF9A9A'
 
     def test_db_path_saved_without_overwriting_other_keys(self, tmp_path):
         import retrospective_window as rw
@@ -991,7 +1064,10 @@ class TestDbPanel:
         values = [str(v) for v in window.wtg_combo['values']]
         assert any(v.startswith('WTG9 ') for v in values)
         assert window._wtg == 'WTG9'
-        # Шестерёнка подключённой БД — серая (не красная)
+        # Шестерёнка серая, когда БД подключена, путь выбран и скан без ошибок
+        window._scan_service.root_path = tmp_path
+        window._scan_service.last_result = None
+        window._update_db_indicator()
         assert window.gear_btn.cget('bg') == rw.GEAR_BG
 
     def test_apply_db_path_rejects_directory(self, window, tmp_path):
@@ -1020,6 +1096,16 @@ class TestDbPanel:
             assert int(dialog.cancel_btn.cget('highlightthickness')) == 0
             assert dialog.cancel_btn.cget('bg') == pw.CANCEL_BG
             assert dialog.accept_btn.cget('bg') == pw.ACCENT_MAGENTA
+
+            # Заголовок без KUBATRON, инфоблок и широкая «Выбрать файл…»
+            assert dialog._chrome_title.cget('text') == 'База данных SQLite'
+            assert 'KUBATRON' not in dialog._chrome_title.cget('text')
+            assert dialog.info_label.winfo_manager() == 'place'
+            choose = dialog.choose_btn.place_info()
+            accept = dialog.accept_btn.place_info()
+            assert int(choose['width']) == 164
+            assert int(choose['x']) == int(accept['x'])
+            assert int(choose['y']) < int(accept['y'])
 
             # Пустой путь не принимается — окно остаётся открытым
             dialog.path_var.set('   ')
@@ -1054,6 +1140,379 @@ class TestDbPanel:
                 dialog._close()
             except Exception:
                 pass
+
+    def test_db_dialog_info_green_when_ok(self, tk_roots, db_path):
+        """Существующая БД: инфоблок зелёный, путь/статус/записи/ВЭУ видны."""
+        _main_root, retro_root = tk_roots
+        from db_dialog import INFO_OK, DbPathDialog
+
+        dialog = DbPathDialog(retro_root, current_path=db_path)
+        try:
+            text = dialog.info_var.get()
+            assert dialog.info_label.cget('fg') == INFO_OK
+            assert 'SQLite: подключена' in text
+            assert 'схема v' in text
+            assert 'записей: 5' in text
+            assert 'ВЭУ: 2' in text
+            assert 'kubatron.sqlite3' in text
+        finally:
+            dialog._close()
+
+    def test_db_dialog_info_red_when_missing_or_corrupt(self, tk_roots,
+                                                        tmp_path):
+        """Нет файла / битый файл / папка: инфоблок красный, файл не создаётся."""
+        _main_root, retro_root = tk_roots
+        from db_dialog import INFO_WARN, DbPathDialog
+
+        missing = tmp_path / 'missing.sqlite3'
+        dialog = DbPathDialog(retro_root, current_path=str(missing))
+        try:
+            assert dialog.info_label.cget('fg') == INFO_WARN
+            assert 'НЕТ ПОДКЛЮЧЕНИЯ' in dialog.info_var.get()
+            assert 'не найден' in dialog.info_var.get()
+            assert not missing.exists()
+        finally:
+            dialog._close()
+
+        bad = tmp_path / 'bad.sqlite3'
+        bad.write_bytes(b'not sqlite' * 20)
+        dialog = DbPathDialog(retro_root, current_path=str(bad))
+        try:
+            assert dialog.info_label.cget('fg') == INFO_WARN
+            assert 'НЕТ ПОДКЛЮЧЕНИЯ' in dialog.info_var.get()
+        finally:
+            dialog._close()
+
+        dialog = DbPathDialog(retro_root, current_path=str(tmp_path))
+        try:
+            assert dialog.info_label.cget('fg') == INFO_WARN
+            assert 'папку' in dialog.info_var.get()
+        finally:
+            dialog._close()
+
+    def test_db_dialog_info_provider_called_with_path(self, tk_roots,
+                                                      tmp_path):
+        """Провайдер получает путь и задаёт строки/цвет инфоблока."""
+        _main_root, retro_root = tk_roots
+        from db_dialog import INFO_OK, INFO_WARN, DbPathDialog
+
+        calls = []
+
+        def provider(path):
+            calls.append(path)
+            ok = path.endswith('good.db')
+            return ([f'Строка 1: {path}', 'Строка 2'], ok)
+
+        dialog = DbPathDialog(retro_root, current_path=str(tmp_path / 'bad.db'),
+                              info_provider=provider)
+        try:
+            assert calls and calls[-1] == str(tmp_path / 'bad.db')
+            assert dialog.info_label.cget('fg') == INFO_WARN
+            assert 'Строка 1:' in dialog.info_var.get()
+            assert 'Строка 2' in dialog.info_var.get()
+
+            good = str(tmp_path / 'good.db')
+            dialog.path_var.set(good)
+            dialog._refresh_info()
+            assert calls[-1] == good
+            assert dialog.info_label.cget('fg') == INFO_OK
+            assert good in dialog.info_var.get()
+
+            # Путь очищен — нейтральный серый, провайдер не вызывается
+            before = len(calls)
+            dialog.path_var.set('   ')
+            dialog._refresh_info()
+            assert len(calls) == before
+            assert 'не выбран' in dialog.info_var.get()
+        finally:
+            dialog._close()
+
+    def test_db_dialog_timer_cancelled_on_close(self, tk_roots, tmp_path):
+        _main_root, retro_root = tk_roots
+        from db_dialog import DbPathDialog
+
+        dialog = DbPathDialog(retro_root, current_path=str(tmp_path / 'a.db'))
+        assert dialog._info_timer is not None
+        dialog._close()
+        assert dialog._info_timer is None
+        dialog._tick_info()          # после закрытия — безопасный no-op
+        assert dialog._info_timer is None
+
+    def test_shorten_path(self):
+        from db_dialog import shorten_path
+
+        assert shorten_path('D:\\short.db', 56) == 'D:\\short.db'
+        long_path = 'D:\\Coding\\minimodul_4-7\\data\\very_long_folder_name\\kubatron.sqlite3'
+        shown = shorten_path(long_path, 56)
+        assert len(shown) <= 56
+        assert '…' in shown
+        assert shown.startswith('D:\\')
+        assert shown.endswith('kubatron.sqlite3')
+
+
+class TestScanJournal:
+    """Журнал сканирования: сутки 00:00–00:00, карточки, график 30 дней."""
+
+    @staticmethod
+    def _set_created(store, wtg, number, local_dt):
+        with store.connection() as conn:
+            conn.execute(
+                'UPDATE records SET created_at = ? '
+                'WHERE wtg_id = ? AND record_number = ?',
+                (local_to_utc_str(local_dt), wtg, number))
+            conn.commit()
+
+    @staticmethod
+    def _reload(window):
+        """Сбросить кэш статистики и перечитать журнал."""
+        window._journal_cache.clear()
+        window._last_change_token = None
+        window._refresh_journal()
+
+    @staticmethod
+    def _seed_scan_run(store, day, added=0, duplicates=0, errors=0):
+        stamp = f'{day} 10:00:00'
+        with store.connection() as conn:
+            conn.execute(
+                'INSERT INTO scan_runs (started_at, finished_at, day, added, '
+                'duplicates, errors_count) VALUES (?, ?, ?, ?, ?, ?)',
+                (stamp, stamp, day, added, duplicates, errors))
+            conn.commit()
+
+    def test_journal_window_layout(self, window):
+        """Окно журнала: заголовок без KUBATRON и все блоки на месте."""
+        window._toggle_scan_log()
+        win = window.scan_log_window
+        assert win.title() == 'Журнал сканирования'
+        assert 'KUBATRON' not in win.title()
+        assert window.today_var.get().isdigit()
+        assert window.week_var.get().isdigit()
+        assert window.month_var.get().isdigit()
+        assert '00:00–00:00' in window.period_note.cget('text')
+        assert window.journal_summary_label.cget('text').startswith('За 30 дней')
+        assert window.journal_total_label.cget('text').startswith('Всего в БД')
+        assert window.all_wtg_btn.cget('text') == 'Все ВЭУ'
+        assert window.wtg_btn.cget('text') == 'WTG1'
+        assert window.details_tree.cget('columns') == (
+            'added', 'wtg', 'number', 'recorded', 'file')
+        assert window.scan_log_text.winfo_manager() == 'pack'
+        window._hide_scan_log()
+
+    def test_journal_cards_and_summary(self, window):
+        """Карточки суток, диапазоны и строка итогов за 30 дней."""
+        now = datetime.now()
+        today = now.date()
+        # Фикстура: WTG1 100..102, WTG2 200..201 (created_at ≈ сейчас)
+        self._set_created(window.store, 'WTG1', '100',
+                          now - timedelta(days=20))
+        self._set_created(window.store, 'WTG1', '101',
+                          now - timedelta(days=3))
+        self._set_created(window.store, 'WTG2', '200',
+                          now - timedelta(days=40))
+        self._set_created(window.store, 'WTG2', '201',
+                          now - timedelta(days=40))
+        self._seed_scan_run(window.store, today.isoformat(),
+                            added=7, duplicates=2, errors=1)
+        self._seed_scan_run(window.store,
+                            (today - timedelta(days=40)).isoformat(),
+                            added=100)
+        self._reload(window)
+        assert window.today_var.get() == '1'
+        assert window.week_var.get() == '2'
+        assert window.month_var.get() == '3'
+        assert window.today_sub_var.get() == today.strftime('%d.%m.%Y')
+        assert window.week_sub_var.get() == (
+            f'{(today - timedelta(days=6)):%d.%m} — {today:%d.%m}')
+        assert window.month_sub_var.get() == (
+            f'{(today - timedelta(days=29)):%d.%m} — {today:%d.%m}')
+        range_30d = (f'{(today - timedelta(days=29)):%d.%m.%Y} — '
+                     f'{today:%d.%m.%Y}')
+        assert range_30d in window.period_note.cget('text')
+        assert '00:00–00:00' in window.period_note.cget('text')
+        summary = window.journal_summary_label.cget('text')
+        assert range_30d in summary
+        assert '7 занесено' in summary
+        assert '2 дублей' in summary
+        assert '1 ошибок' in summary
+        assert '(по сканам)' in summary
+        assert window.journal_total_label.cget('text') == (
+            'Всего в БД: 5 записей')
+
+    def test_journal_chart_has_30_bars(self, window):
+        self._reload(window)
+        ax = window.journal_ax
+        patches = ax.patches
+        assert len(patches) == 30
+        stats = window._journal_cache['stats']
+        heights = [int(round(patch.get_height())) for patch in patches]
+        assert heights == [item['count'] for item in stats['by_day']]
+        assert mcolors.to_hex(patches[-1].get_facecolor()) == JOURNAL_BAR_TODAY.lower()
+        assert mcolors.to_hex(patches[0].get_facecolor()) == JOURNAL_BAR_COLOR.lower()
+        title = ax.get_title(loc='left')
+        assert stats['range_30d'] in title
+        assert '00:00–00:00' in title
+
+    def test_journal_empty_state(self, window, tmp_path):
+        empty = Store.open(tmp_path / 'empty.sqlite3')
+        try:
+            assert window._apply_db_path(str(empty.path)) is True
+            self._reload(window)
+            assert window.today_var.get() == '0'
+            assert window.week_var.get() == '0'
+            assert window.month_var.get() == '0'
+            assert '0 занесено' in window.journal_summary_label.cget('text')
+            assert window.journal_total_label.cget('text') == (
+                'Всего в БД: 0 записей')
+            texts = [t.get_text() for t in window.journal_ax.texts]
+            assert 'за 30 дней записей нет' in texts
+        finally:
+            empty.close()
+
+    def test_journal_wtg_filter(self, window):
+        window._toggle_scan_log()
+        window._set_journal_filter('WTG1')
+        assert window._journal_wtg == 'WTG1'
+        assert window.today_var.get() == '3'
+        assert window.month_var.get() == '3'
+        summary = window.journal_summary_label.cget('text')
+        assert 'WTG1' in summary
+        assert '3 занесено' in summary
+        assert 'дубли/ошибки: —' in summary
+        assert window.journal_total_label.cget('text') == (
+            'Всего в БД (WTG1): 3 записей')
+        assert window.wtg_btn.cget('text') == 'WTG1'
+        # Кнопка выбранного ВЭУ активна, «Все ВЭУ» — нет
+        assert window.wtg_btn.cget('bg') == '#00897B'
+        assert window.all_wtg_btn.cget('bg') == '#455A64'
+        # Повторный клик по кнопке ВЭУ — сброс фильтра
+        window._toggle_journal_wtg_filter()
+        assert window._journal_wtg is None
+        assert window.today_var.get() == '5'
+        assert window.all_wtg_btn.cget('bg') == '#00897B'
+        # Смена ВЭУ в окне: фильтр следует за выбранной ВЭУ
+        window._set_journal_filter('WTG1')
+        window._wtg_var.set('WTG2 (2)')
+        window._load_wtg('WTG2')
+        assert window._journal_wtg == 'WTG2'
+        assert window.wtg_btn.cget('text') == 'WTG2'
+        window._hide_scan_log()
+
+    def test_journal_bar_click_shows_day_details(self, window):
+        window._toggle_scan_log()
+        self._reload(window)
+        today = date.today()
+        stats = window._journal_cache['stats']
+        assert stats['by_day'][-1]['date'] == today.isoformat()
+        event = SimpleNamespace(inaxes=window.journal_ax, xdata=29.0)
+        window._on_journal_chart_click(event)
+        assert window._journal_selected_day == today.isoformat()
+        title = window.details_title_var.get()
+        assert f'Детали за {today:%d.%m.%Y} (00:00–00:00)' in title
+        assert '5 записей' in title
+        rows = window.details_tree.get_children()
+        assert len(rows) == 5
+        values = window.details_tree.item(rows[0], 'values')
+        assert values[0] == '00:00:00' or len(values[0]) == 8
+        assert values[1] == 'WTG1'
+        assert values[2] == '100'
+        assert values[3] == '2026-12-02 10:00:00'
+        assert values[4] == '—'
+        assert mcolors.to_hex(
+            window.journal_ax.patches[-1].get_facecolor()) == JOURNAL_BAR_SELECTED.lower()
+        # Повторный клик — выбор снят, детали очищены
+        window._on_journal_chart_click(event)
+        assert window._journal_selected_day is None
+        assert window.details_tree.get_children() == ()
+        assert window.details_title_var.get() == 'Детали дня — кликните по столбцу'
+        assert mcolors.to_hex(
+            window.journal_ax.patches[-1].get_facecolor()) == JOURNAL_BAR_TODAY.lower()
+        window._hide_scan_log()
+
+    def test_journal_bar_click_outside_axes_ignored(self, window):
+        window._toggle_scan_log()
+        self._reload(window)
+        window._on_journal_chart_click(
+            SimpleNamespace(inaxes=None, xdata=29.0))
+        window._on_journal_chart_click(
+            SimpleNamespace(inaxes=window.journal_ax, xdata=None))
+        assert window._journal_selected_day is None
+        window._hide_scan_log()
+
+    def test_journal_hover_tooltip(self, window):
+        self._reload(window)
+        today = date.today()
+        window._on_journal_chart_motion(
+            SimpleNamespace(inaxes=window.journal_ax, xdata=29.0))
+        annotation = window._journal_hover_annotation
+        assert annotation.get_visible() is True
+        text = annotation.get_text()
+        assert f'{today:%d.%m.%Y}' in text
+        assert '(00:00–00:00)' in text
+        assert 'записей' in text
+        window._on_journal_chart_motion(
+            SimpleNamespace(inaxes=None, xdata=None))
+        assert annotation.get_visible() is False
+
+    def test_journal_updates_on_scan_finished(self, window):
+        window._toggle_scan_log()
+        self._reload(window)
+        before = int(window.today_var.get())
+        window.store.upsert_record(
+            wtg_id='WTG3', record_number='300',
+            recorded_at='2026-12-03 10:00:00', rpm=1000, power_kw=2500,
+            levels=_levels(2.0))
+        now = datetime.now()
+        result = ScanResult(
+            root='', started_at=now, finished_at=now,
+            startup_date=date.today(),
+            new_records=[{
+                'record_id': 1, 'wtg_id': 'WTG3', 'record_number': '300',
+                'recorded_at': '2026-12-03 10:00:00',
+                'warning': False, 'source_path': 'x.zip',
+            }])
+        window._enqueue_scan_event('scan_finished', result)
+        window._drain_scan_events()
+        assert int(window.today_var.get()) == before + 1
+        window._hide_scan_log()
+
+    def test_journal_refreshes_on_db_switch(self, window, tmp_path):
+        window._toggle_scan_log()
+        other_path = tmp_path / 'journal_other.sqlite3'
+        other = Store.open(other_path)
+        other.upsert_record(
+            wtg_id='WTG9', record_number='900',
+            recorded_at='2026-12-05 10:00:00', rpm=1000, power_kw=2000,
+            levels=_levels(1.5))
+        other.close()
+        assert window._apply_db_path(str(other_path)) is True
+        assert window.today_var.get() == '1'
+        assert window.journal_total_label.cget('text') == (
+            'Всего в БД: 1 записей')
+        assert window._journal_selected_day is None
+        assert window._journal_wtg is None
+        window._hide_scan_log()
+
+    def test_journal_hidden_does_not_query(self, window, monkeypatch):
+        """Скрытый журнал не читает БД (обновление — только при показе)."""
+        calls = []
+        real = window.store.journal_stats
+
+        def spy(*args, **kwargs):
+            calls.append(1)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(window.store, 'journal_stats', spy)
+        window._refresh_journal_if_visible()
+        assert calls == []
+        window._toggle_scan_log()
+        assert len(calls) == 1
+        window._hide_scan_log()
+
+    def test_journal_helpers(self):
+        assert RetrospectiveWindow._journal_day_short('2026-12-26') == '26.12.2026'
+        assert RetrospectiveWindow._journal_range_short(
+            '20.12.2026 — 26.12.2026') == '20.12 — 26.12'
+        assert RetrospectiveWindow._journal_range_short('—') == '—'
 
 
 class TestHoverDim:
