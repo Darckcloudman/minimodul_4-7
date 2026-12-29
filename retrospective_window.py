@@ -613,7 +613,7 @@ class RetrospectiveWindow:
         return check
 
     def _build_ui(self) -> None:
-        self.root.title('KUBATRON — Retrospective')
+        self.root.title('Retrospective')
         self.root.geometry('1360x960')
         self.root.configure(bg=BG)
 

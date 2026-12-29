@@ -283,7 +283,7 @@ def _build_aurora_strip(width: int, height: int, phase: float, lut,
 class ParseProgressWindow:
     """Окно прогресса разбора архивов (Toplevel поверх главного окна)."""
 
-    def __init__(self, master: tk.Misc, title: str = 'KUBATRON — загрузка архивов',
+    def __init__(self, master: tk.Misc, title: str = 'Загрузка архивов',
                  on_cancel: Optional[Callable[[], None]] = None):
         self.master = master
         self.on_cancel = on_cancel

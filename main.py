@@ -14,13 +14,16 @@ import matplotlib; matplotlib.use('TkAgg')
 import os
 import sys
 import json
+import math
 import queue
 import threading
+import time
 from pathlib import Path
 from datetime import datetime
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.widgets import Button, CheckButtons
+from matplotlib.colors import to_rgb
 from matplotlib.patches import Rectangle, Polygon
 from matplotlib.lines import Line2D
 from mpl_toolkits.mplot3d import proj3d
@@ -196,6 +199,12 @@ CASCADE_3D_ALPHA = 0.95
 CASCADE_3D_ZOOM = 1.10
 # Сдвиг 3D-куба вправо к панели навигации (списку архивов), px фигуры
 CASCADE_3D_SHIFT_PX = 112
+# Маркер отсутствующей записи в 3D-каскаде: медленное мерцание красным
+# (период 2 с) от #ff4b4b к цвету плоскости куба — видно, что запись
+# по текущему датчику отсутствует, а её позиция на оси Records сохранена.
+MISSING_3D_COLOR = '#ff4b4b'
+MISSING_3D_PERIOD_S = 2.0
+MISSING_3D_INTERVAL_MS = 50
 
 # Файл настроек пользователя (запоминает последнюю папку выбора архивов)
 SETTINGS_PATH = Path.home() / '.kubatron_settings.json'
@@ -214,6 +223,7 @@ class CascadeSpectrumViewer:
         self.ax = None
         self.buttons = []
         self.lines = []
+        self.missing_lines = []      # маркеры отсутствующих записей в 3D
         self.is_loading = False
         self.peak_points = []
         self.band_line_objects = []
@@ -458,6 +468,13 @@ class CascadeSpectrumViewer:
         self.raw_values = {}
         selected = [self.archives[i] for i in sorted(self.selected_indices)]
         self.current_rpm = float(selected[0].get('generator_speed') or 0.0) if selected else 0.0
+        # Время записи — для всех выбранных архивов, включая отсутствующие
+        # у датчика: по нему сортируются позиции 3D-каскада.
+        self.record_times = {}
+        for arch in selected:
+            t = arch.get('time', '')
+            if t:
+                self.record_times[arch['label']] = t
         print(f'Loading {len(selected)} archives for sensor {sensor_id}, {filter_type}')
         for arch in selected:
             try:
@@ -504,14 +521,20 @@ class CascadeSpectrumViewer:
         return level, zone_for_velocity(level)
 
     def _iso_for(self, label, sensor_id=None):
-        """ISO-уровень (мм/с) и зона. Всегда по каналу HIGH, с кэшем."""
+        """ISO-уровень (мм/с) и зона. Всегда по каналу HIGH, с кэшем.
+
+        Возвращает ``None``, если у записи нет данных выбранного датчика:
+        отсутствие не подменяется фиктивной зоной «A» и не кэшируется.
+        """
         sensor_id = sensor_id or self.current_sensor
         key = (label, sensor_id)
         cached = self.archive_iso.get(key)
         if cached is not None:
             return cached
         pts = self.spectra_high.get(label) or self.spectra_data.get(label)
-        result = self._iso_from_points(pts) or (0.0, 'A')
+        result = self._iso_from_points(pts)
+        if result is None:
+            return None
         self.archive_iso[key] = result
         return result
 
@@ -524,7 +547,7 @@ class CascadeSpectrumViewer:
             self.fig.canvas.manager.set_window_title(APP_TITLE)
         except Exception:
             pass
-        self.fig.suptitle(f'{APP_NAME} — Выберите архивы для анализа',
+        self.fig.suptitle('Выберите архивы для анализа',
                           fontsize=14, fontweight='bold', y=0.995,
                           color=UI['fg'])
         self.ax = self.fig.add_subplot(111, projection='3d')
@@ -669,6 +692,31 @@ class CascadeSpectrumViewer:
                 out.append((alt, 'FILTER'))
         return out
 
+    def _record_display_label(self, label):
+        """Метка записи для легенды/оси: дата с временем, если оно известно."""
+        t = self.record_times.get(label, '')
+        if t:
+            return re.sub(r'^(\d{2}\.\d{2}\.\d{4})',
+                          lambda m: f'{m.group(1)} {t}', label)
+        return label
+
+    def _draw_missing_records(self, positions, dates_sorted, all_freq):
+        """Маркеры отсутствующих записей в 3D-каскаде.
+
+        Красная линия (#ff4b4b) на нулевой амплитуде по всей полосе частот
+        на позиции записи; мерцает с периодом 2 с к цвету плоскости куба.
+        """
+        x_lo = float(min(np.min(np.asarray(f, dtype=float)) for f in all_freq))
+        x_hi = float(max(np.max(np.asarray(f, dtype=float)) for f in all_freq))
+        for idx in positions:
+            disp = self._record_display_label(dates_sorted[idx])
+            line, = self.ax.plot(
+                [x_lo, x_hi], [idx, idx], [0.0, 0.0],
+                color=MISSING_3D_COLOR, linewidth=2.0,
+                label=f'{disp} · нет данных',
+            )
+            self.missing_lines.append(line)
+
     def _draw_lines(self):
         colors = ZONE_COLORS
         self._stop_animation()
@@ -690,6 +738,7 @@ class CascadeSpectrumViewer:
                 try: bl.remove()
                 except: pass
         self.lines = []
+        self.missing_lines = []
         self.peak_points = []
         self.peak_points_by_band = {0: [], 1: [], 2: []}
         self.band_line_objects = [None, None, None]
@@ -708,23 +757,25 @@ class CascadeSpectrumViewer:
             self._draw_char_freqs()
             self._start_blink_animation()
             return
-        dates_sorted = self._sorted_labels()
+        # Позиции на оси Records — для ВСЕХ выбранных записей, включая
+        # отсутствующие у датчика: пропуск данных не сдвигает соседние.
+        dates_sorted = self._ordered_record_labels()
+        missing_positions = []
         band_peaks = {0: [], 1: [], 2: []}
         all_amp = []
         all_freq = []
         bands = self._peak_bands()
         for i, date in enumerate(dates_sorted):
-            # ISO всегда по HIGH — независимо от отображаемого канала
-            level, zone = self._iso_for(date)
-            self.iso_levels[date] = level
             series = self._display_series(date)
             if not series:
+                if self.analysis_mode == '3D':
+                    missing_positions.append(i)
                 continue
-            t = self.record_times.get(date, '')
-            if t:
-                disp = re.sub(r'^(\d{2}\.\d{2}\.\d{4})', lambda m: f'{m.group(1)} {t}', date)
-            else:
-                disp = date
+            # ISO всегда по HIGH — независимо от отображаемого канала
+            info = self._iso_for(date)
+            level, zone = info if info is not None else (0.0, 'A')
+            self.iso_levels[date] = level
+            disp = self._record_display_label(date)
             for k, (pts, tag) in enumerate(series):
                 freq = np.array([p[0] for p in pts])
                 amp_raw = np.array([p[1] for p in pts])
@@ -801,6 +852,8 @@ class CascadeSpectrumViewer:
                                    linestyle='--', linewidth=1, alpha=0.7,
                                    label=f'{self.band_names[band_idx]} trend')
                 self.band_line_objects[band_idx] = line
+        if self.analysis_mode == '3D' and missing_positions and all_freq:
+            self._draw_missing_records(missing_positions, dates_sorted, all_freq)
         self._apply_auto_ylim(all_amp, all_freq)
         self._draw_iso_zones()
         self._draw_hf_badge()
@@ -1164,20 +1217,64 @@ class CascadeSpectrumViewer:
         timer.add_callback(toggle_blink)
         timer.start()
         self.animation_timers.append(timer)
+        if self.missing_lines:
+            self._start_missing_blink_animation()
+
+    def _start_missing_blink_animation(self):
+        """Медленное мерцание маркеров отсутствующих записей (период 2 с)."""
+        def tick_missing():
+            phase = (time.monotonic() % MISSING_3D_PERIOD_S) / MISSING_3D_PERIOD_S
+            k = 0.5 * (1.0 + math.cos(2.0 * math.pi * phase))
+            color = self._blend_color(MISSING_3D_COLOR, UI['pane'], k)
+            for line in self.missing_lines:
+                try:
+                    line.set_color(color)
+                except Exception:
+                    pass
+            self.fig.canvas.draw_idle()
+            self.fig.canvas.flush_events()
+            return MISSING_3D_INTERVAL_MS
+        timer = self.fig.canvas.new_timer(interval=MISSING_3D_INTERVAL_MS)
+        timer.add_callback(tick_missing)
+        timer.start()
+        self.animation_timers.append(timer)
+
+    @staticmethod
+    def _blend_color(color_a, color_b, t):
+        """Линейная интерполяция RGB: t=0 → color_a, t=1 → color_b."""
+        a = to_rgb(color_a)
+        b = to_rgb(color_b)
+        return tuple(a[i] + (b[i] - a[i]) * t for i in range(3))
+
+    def _record_sort_key(self, lbl):
+        """Ключ хронологии записей: дата → время → номер записи."""
+        m = re.match(r'^(\d{2})\.(\d{2})\.(\d{4})', lbl)
+        date_key = (m.group(3), m.group(2), m.group(1)) if m else ('', '', '')
+        t = self.record_times.get(lbl, '')
+        rec = re.search(r'#(\d+)', lbl)
+        rec_key = int(rec.group(1)) if rec else 0
+        return (date_key, t, rec_key)
 
     def _sorted_labels(self):
-        """Хронологический порядок записей: дата → время → номер записи."""
-        def key(lbl):
-            m = re.match(r'^(\d{2})\.(\d{2})\.(\d{4})', lbl)
-            date_key = (m.group(3), m.group(2), m.group(1)) if m else ('', '', '')
-            t = self.record_times.get(lbl, '')
-            rec = re.search(r'#(\d+)', lbl)
-            rec_key = int(rec.group(1)) if rec else 0
-            return (date_key, t, rec_key)
-        return sorted(self.spectra_data.keys(), key=key)
+        """Хронологический порядок записей, по которым есть спектры."""
+        return sorted(self.spectra_data.keys(), key=self._record_sort_key)
+
+    def _ordered_record_labels(self):
+        """Все записи текущей выборки в хронологическом порядке.
+
+        Включает записи, у которых нет данных текущего датчика: каждая
+        выбранная запись сохраняет свою позицию на оси Records 3D-куба.
+        """
+        labels = (set(self.spectra_data) | set(self.spectra_high)
+                  | set(self.spectra_alt))
+        if self.use_archives and self.archives and self.selected_indices:
+            for idx in self.selected_indices:
+                if 0 <= idx < len(self.archives):
+                    labels.add(self.archives[idx]['label'])
+        return sorted(labels, key=self._record_sort_key)
 
     def _setup_axes(self):
-        dates = self._sorted_labels()
+        dates = self._ordered_record_labels()
         envelope = self.analysis_mode == '2D' and self.show_envelope
         cepstrum = self.analysis_mode == '2D' and self.show_cepstrum
         if cepstrum:
@@ -1989,6 +2086,9 @@ class CascadeSpectrumViewer:
                          f'кепстр, 0–{CEPSTRUM_X_MAX_MS:g} мс')
         else:
             title = f'Sensor {self.current_sensor} · {self._channel_label()} — {n} records'
+            missing = len(self._ordered_record_labels()) - n
+            if missing > 0:
+                title += f' · нет данных: {missing}'
         self.plot_cascade(title)
 
     def _scroll_archives(self, delta):
@@ -2524,13 +2624,22 @@ class CascadeSpectrumViewer:
     def _sorted_archives(self):
         """Архивы в порядке отображения: дата или зона ISO."""
         if self.archive_sort == 'zone':
-            return sorted(self.archives,
-                          key=lambda a: (-self._iso_for(a['label'])[0], a['label']))
+            def zone_key(arch):
+                info = self._iso_for(arch['label'])
+                # Записи без данных датчика — в конец списка
+                level = info[0] if info is not None else -1.0
+                return (-level, arch['label'])
+            return sorted(self.archives, key=zone_key)
         return list(self.archives)
 
     def _archive_display_label(self, arch):
         """Метка архива с бейджем зоны и уровнем ISO (по HIGH)."""
-        level, zone = self._iso_for(arch['label'])
+        info = self._iso_for(arch['label'])
+        if info is None and self._sensor_zone(arch, self.current_sensor) is not None:
+            info = self.archive_iso.get((arch['label'], self.current_sensor))
+        if info is None:
+            return f'{arch["label"]} · нет данных'
+        level, zone = info
         return f'{arch["label"]} · {zone} {level:.1f} мм/с'
 
     def _archive_row_label(self, arch):
@@ -2888,10 +2997,14 @@ class CascadeSpectrumViewer:
                                      transform=self.check_axes.transAxes,
                                      fontsize=7.0, color=UI['muted'],
                                      ha='left', va='center', zorder=3)
-            level, _zone = self._iso_for(arch['label'])
-            self.check_axes.text(0.945, y, f'{level:.1f} мм/с',
+            info = self._iso_for(arch['label'])
+            if info is None:
+                level_text, level_color = '—', UI['dim']
+            else:
+                level_text, level_color = f'{info[0]:.1f} мм/с', UI['fg']
+            self.check_axes.text(0.945, y, level_text,
                                  transform=self.check_axes.transAxes,
-                                 fontsize=7.0, color=UI['fg'],
+                                 fontsize=7.0, color=level_color,
                                  ha='right', va='center', zorder=3)
         self._refresh_row_highlights()
 
@@ -3148,6 +3261,7 @@ class CascadeSpectrumViewer:
         self.archive_iso = {}
         self._has_data = False
         self.lines = []
+        self.missing_lines = []
         self.peak_points = []
         self.peak_points_by_band = {0: [], 1: [], 2: []}
         self.band_line_objects = [None, None, None]
@@ -3155,7 +3269,7 @@ class CascadeSpectrumViewer:
         self._update_legend()
         self._draw_iso_gauge()
         self._update_freq_checks_visibility()
-        self.fig.suptitle(f'{APP_NAME} — Выберите архивы для анализа',
+        self.fig.suptitle('Выберите архивы для анализа',
                           fontsize=14, fontweight='bold', y=0.995,
                           color=UI['fg'])
 
@@ -3265,9 +3379,9 @@ class CascadeSpectrumViewer:
                 rec['rpm'] = float(arch.get('generator_speed') or 1120.0)
                 rec['power'] = float(arch.get('active_power') or 0.0)
                 break
-        level, zone = self._iso_for(label)
-        rec['iso_level'] = level
-        rec['zone'] = zone
+        info = self._iso_for(label)
+        if info is not None:
+            rec['iso_level'], rec['zone'] = info
 
         pts = self.spectra_data.get(label)
         if not pts:
@@ -3807,6 +3921,7 @@ class CascadeSpectrumViewer:
         self.raw_values = {}
         self.iso_levels = {}
         self.lines = []
+        self.missing_lines = []
         self.peak_points = []
         self.peak_points_by_band = {0: [], 1: [], 2: []}
         self.band_line_objects = [None, None, None]
@@ -4045,7 +4160,7 @@ class CascadeSpectrumViewer:
         all_amp = []
         all_freq = []
         for label, (freq, amp) in sorted(self.envelope_data.items()):
-            level, zone = self._iso_for(label)
+            level, zone = self._iso_for(label) or (0.0, 'A')
             self.iso_levels[label] = level
             y = self._to_db(amp) if self.db_scale else amp
             line, = self.ax.plot(freq, y, color=colors[zone], linewidth=1.2,
@@ -4231,7 +4346,7 @@ class CascadeSpectrumViewer:
         all_amp = []
         all_quef = []
         for label, (quefrency_ms, amp) in sorted(self.cepstrum_data.items()):
-            level, zone = self._iso_for(label)
+            level, zone = self._iso_for(label) or (0.0, 'A')
             self.iso_levels[label] = level
             line, = self.ax.plot(quefrency_ms, amp, color=colors[zone],
                                  linewidth=1.0, label=f'{label} ({zone})')

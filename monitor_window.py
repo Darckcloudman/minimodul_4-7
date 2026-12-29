@@ -155,7 +155,7 @@ class MonitorWindow:
     # Интерфейс
     # ------------------------------------------------------------------
     def _build_ui(self) -> None:
-        self.root.title('KUBATRON — Monitor')
+        self.root.title('Monitor')
         try:
             self.root.geometry('1400x920')
         except tk.TclError:
@@ -170,7 +170,7 @@ class MonitorWindow:
         top.pack(fill=tk.X, padx=10, pady=(8, 4))
 
         tk.Label(
-            top, text='KUBATRON – Monitor · рейтинг 57 ВЭУ по БД',
+            top, text='Monitor · рейтинг 57 ВЭУ по БД',
             bg=BG, fg=FG, font=('Segoe UI', 11, 'bold'), anchor='w',
         ).pack(side=tk.LEFT)
         self.refresh_btn = tk.Button(

@@ -43,7 +43,7 @@ def test_plot_empty_creates_ui(viewer):
 
     # Версия не хардкодится в тесте: её сверяет test_version_consistency.py
     assert main.APP_TITLE == f'{main.APP_NAME} v{main.APP_VERSION}'
-    assert 'KUBATRON' in viewer.fig._suptitle.get_text()
+    assert viewer.fig._suptitle.get_text() == 'Выберите архивы для анализа'
     assert viewer.empty_text is not None
     # Кнопки отображения: Y (g/мм/с), dB, Hz, Огиб., Retrospective
     assert viewer.y_btn.label.get_text() == 'g'
@@ -240,8 +240,9 @@ def test_archive_checkboxes_enlarged(viewer):
     assert len(viewer.check_axes.texts) >= 3 * 10
     num_texts = [t for t in viewer.check_axes.texts
                  if t.get_text().startswith('#')]
+    # У фейковых архивов без данных датчика уровень — прочерк «—»
     vel_texts = [t for t in viewer.check_axes.texts
-                 if t.get_text().endswith('мм/с')]
+                 if t.get_text().endswith('мм/с') or t.get_text() == '—']
     assert len(num_texts) == 3
     assert len(vel_texts) == 3
 
@@ -441,6 +442,35 @@ def test_missing_sensor_message(viewer, partial_zip):
     assert viewer.empty_text is not None
     assert 'отсутствует' in viewer.empty_text.get_text()
     assert 'нет данных' in viewer.fig._suptitle.get_text()
+
+
+def test_missing_sensor_not_fake_zone_a(viewer, partial_zip):
+    """Отсутствующий у датчика данные не превращаются в фиктивную зону «A».
+
+    Раньше _iso_for кэшировал (0.0, 'A') для записей без данных, и после
+    переключения датчиков _sensor_zone показывал «A» вместо «·».
+    """
+    archive = _add_archive(viewer, partial_zip)
+    viewer._has_data = True
+
+    viewer._sensor_click(8)          # датчика 8 нет в архиве
+    viewer._update_checkboxes()      # повторная отрисовка списка
+    viewer._sensor_click(2)          # датчик 2 есть
+    viewer._sensor_click(8)          # снова отсутствующий
+    viewer._update_checkboxes()
+
+    assert viewer._iso_for(archive['label']) is None
+    assert viewer._sensor_zone(archive, 8) is None
+    assert not any(key[1] == 8 for key in viewer.archive_iso)
+    assert 'нет данных' in viewer._archive_display_label(archive)
+    # В колонке датчика 8 — «·», в колонке мм/с — «—», а не «A» и «0.0»
+    x8 = 0.47 + (8 - 1) * 0.024
+    zone8 = [t for t in viewer.check_axes.texts
+             if abs(t.get_position()[0] - x8) < 1e-6]
+    assert zone8 and all(t.get_text() == '·' for t in zone8)
+    levels = [t for t in viewer.check_axes.texts
+              if abs(t.get_position()[0] - 0.945) < 1e-6]
+    assert levels and all(t.get_text() == '—' for t in levels)
 
 
 def test_sensor_buttons_neutral_in_3d(viewer, sample_zip):
@@ -1638,6 +1668,69 @@ def test_3d_lines_zone_colors_and_thinner(viewer, sample_zip):
     viewer.plot_cascade('2D test')
     assert viewer.lines[0].get_color() == main.ZONE_COLORS[
         viewer._line_meta[viewer.lines[0]]['zone']]
+
+
+def _make_archive(viewer, tmp_path, record, sensors=(1, 2, 3, 4, 5, 6, 7, 8)):
+    """Разобрать ZIP с заданным номером записи и набором датчиков."""
+    from conftest import build_zip
+
+    path = build_zip(tmp_path / f'W1436 WTG35 SMP_20251003_{record}_W.zip',
+                     sensors=sensors, filters=('HIGH',), record=record)
+    parser = MultiSensorRD2Parser(str(path))
+    assert parser.parse() is True
+    return viewer._build_archive(str(path), parser)
+
+
+def test_3d_missing_record_keeps_position_and_blinks_red(viewer, tmp_path):
+    """В 3D запись без датчика сохраняет позицию и помечается красной линией."""
+    from matplotlib import colors as mcolors
+
+    archives = [
+        _make_archive(viewer, tmp_path, '36201'),
+        _make_archive(viewer, tmp_path, '36202'),
+        # У этой записи нет датчика 3 — позиция должна остаться на месте
+        _make_archive(viewer, tmp_path, '36203', sensors=(1, 2, 4, 5, 6, 7, 8)),
+        _make_archive(viewer, tmp_path, '36204'),
+    ]
+    viewer.archives = archives
+    viewer.selected_indices = {0, 1, 2, 3}
+    viewer.use_archives = True
+    viewer.current_sensor = 3
+    viewer.analysis_mode = '3D'
+    viewer._has_data = True
+
+    viewer._load_selected()
+
+    # 4 позиции на оси Records, но спектров только 3
+    labels = viewer._ordered_record_labels()
+    assert len(labels) == 4
+    assert len(viewer.lines) == 3
+    assert len(viewer.ax.get_yticklabels()) == 4
+    # Пропущенная запись — третья по счёту (индекс 2), соседние не сдвинуты
+    ys = sorted(int(round(float(line.get_data_3d()[1][0])))
+                for line in viewer.lines)
+    assert ys == [0, 1, 3]
+
+    assert len(viewer.missing_lines) == 1
+    missing = viewer.missing_lines[0]
+    xs, my, zs = missing.get_data_3d()
+    assert list(my) == [2.0, 2.0]
+    assert list(zs) == [0.0, 0.0]
+    assert min(xs) > 0 and max(xs) > min(xs)
+    assert mcolors.to_rgb(missing.get_color()) == mcolors.to_rgb(
+        main.MISSING_3D_COLOR)
+    assert missing.get_linewidth() == pytest.approx(2.0)
+    assert 'нет данных' in missing.get_label()
+    # Мерцание: отдельный таймер с периодом 2 с и интерполяция к цвету куба
+    assert len(viewer.animation_timers) == 2
+    assert main.MISSING_3D_PERIOD_S == 2.0
+    assert mcolors.to_rgb(main.MISSING_3D_COLOR) == mcolors.to_rgb('#ff4b4b')
+    assert viewer._blend_color('#ff4b4b', main.UI['pane'], 0.0) == pytest.approx(
+        mcolors.to_rgb('#ff4b4b'))
+    assert viewer._blend_color('#ff4b4b', main.UI['pane'], 1.0) == pytest.approx(
+        mcolors.to_rgb(main.UI['pane']))
+    timer = viewer.animation_timers[-1]
+    assert timer.callbacks[0]() == main.MISSING_3D_INTERVAL_MS
 
 
 def test_archive_list_width_matches_process_btn(viewer):
