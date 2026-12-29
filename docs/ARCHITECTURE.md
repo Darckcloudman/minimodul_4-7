@@ -36,7 +36,7 @@ minimodul_4-7/
 ├── utils/
 │   ├── __init__.py
 │   └── conversions.py              # Преобразование единиц
-├── tests/                           # pytest: 599 тестов, backend Agg
+├── tests/                           # pytest: 601 тест, backend Agg
 │   ├── conftest.py                  # Фикстуры: синтетические .rd2/ZIP, viewer
 │   ├── test_parser.py
 │   ├── test_analyzer.py
@@ -420,6 +420,15 @@ zlabel_pad = 15
   пишет `scan_runs`; окно «Журнал сканирования» (карточки СЕГОДНЯ/7/30 дней,
   фильтр ВЭУ, график 30 суток с кликом и тултипом, детали дня, лог),
   угловое меню Retrospective и диалог БД с инфоблоком.
+- **Окно «Настройка подключения БД» (v1.22.1)** — `db_dialog.py`:
+  `DIALOG_WIDTH = 460`, `DIALOG_HEIGHT = 310`, chrome-заголовок «Настройка
+  подключения БД», крупный «База данных SQLite <версия>»
+  (`sqlite_library_version()` — `sqlite3.sqlite_version`, не хардкод),
+  инфоблок из 4 строк высотой `info_block_height()` (метрики шрифта),
+  кнопки в один ряд [Выбрать файл…][ОК][Отмена]; фоновая пластина
+  `progress_window._build_plate_image(width, height)` параметризована
+  (дефолты 392×262 — окно прогресса и эталоны не изменены);
+  `probe_db_file()` возвращает поле `sqlite_version`.
 
 ---
 

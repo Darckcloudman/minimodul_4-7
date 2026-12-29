@@ -1078,15 +1078,22 @@ class TestDbPanel:
         assert 'указывает на папку' in window.scan_log_text.get('1.0', 'end')
 
     def test_db_dialog_matches_progress_window(self, tk_roots, tmp_path):
-        """Диалог выбора БД: 392×262, без рамки, «Отмена» без скруглений."""
+        """Окно «Настройка подключения БД»: 460×310, версия SQLite, кнопки в ряд."""
         _main_root, retro_root = tk_roots
+        import sqlite3
+        import tkinter.font as tkfont
+
+        import db_dialog as dd
         import progress_window as pw
         from db_dialog import DbPathDialog
 
         dialog = DbPathDialog(retro_root, current_path=str(tmp_path / 'a.db'))
         try:
             assert bool(dialog.top.overrideredirect()) is True
+            # Прогресс-окно не изменилось — 392×262; диалог БД — 460×310
             assert pw.WINDOW_WIDTH == 392 and pw.WINDOW_HEIGHT == 262
+            assert (dd.DIALOG_WIDTH, dd.DIALOG_HEIGHT) == (460, 310)
+            assert dialog.top.minsize() == (dd.DIALOG_WIDTH, dd.DIALOG_HEIGHT)
             assert len(dialog._placement) == 2
             assert all(isinstance(v, int) and v >= 0
                        for v in dialog._placement)
@@ -1097,15 +1104,36 @@ class TestDbPanel:
             assert dialog.cancel_btn.cget('bg') == pw.CANCEL_BG
             assert dialog.accept_btn.cget('bg') == pw.ACCENT_MAGENTA
 
-            # Заголовок без KUBATRON, инфоблок и широкая «Выбрать файл…»
-            assert dialog._chrome_title.cget('text') == 'База данных SQLite'
+            # Заголовки: chrome — «Настройка подключения БД» без KUBATRON,
+            # крупный — «База данных SQLite <версия stdlib>» (не хардкод)
+            assert dialog._chrome_title.cget('text') == 'Настройка подключения БД'
             assert 'KUBATRON' not in dialog._chrome_title.cget('text')
-            assert dialog.info_label.winfo_manager() == 'place'
+            assert dialog._title_label.cget('text') == (
+                f'База данных SQLite {sqlite3.sqlite_version}')
+
+            # Инфоблок из 4 строк виден целиком и не перекрыт строкой
+            # статуса и кнопками; высота — по метрикам шрифта
+            info = dialog.info_label.place_info()
+            status = dialog.status_label.place_info()
             choose = dialog.choose_btn.place_info()
             accept = dialog.accept_btn.place_info()
-            assert int(choose['width']) == 164
-            assert int(choose['x']) == int(accept['x'])
-            assert int(choose['y']) < int(accept['y'])
+            cancel = dialog.cancel_btn.place_info()
+            info_y, info_h = int(info['y']), int(info['height'])
+            linespace = tkfont.Font(root=retro_root,
+                                    font=dd.INFO_FONT).metrics('linespace')
+            assert info_h >= 4 * linespace
+            assert info_y + info_h <= int(status['y'])
+            assert int(status['y']) + 20 <= int(choose['y'])
+            assert dialog.info_label.winfo_manager() == 'place'
+
+            # Кнопки — один ряд: [Выбрать файл…][ОК][Отмена]
+            assert int(choose['y']) == int(accept['y']) == int(cancel['y'])
+            assert int(choose['x']) == 14 and int(choose['width']) == 240
+            assert int(accept['x']) == 262 and int(accept['width']) == 88
+            assert int(cancel['x']) == 358 and int(cancel['width']) == 88
+            assert (int(cancel['x']) + int(cancel['width'])
+                    == dd.DIALOG_WIDTH - 14)
+            assert int(choose['y']) + int(choose['height']) <= dd.DIALOG_HEIGHT
 
             # Пустой путь не принимается — окно остаётся открытым
             dialog.path_var.set('   ')
@@ -1125,6 +1153,34 @@ class TestDbPanel:
                 dialog._close()
             except Exception:
                 pass
+
+    def test_db_dialog_engine_version_and_plate(self, tk_roots, tmp_path):
+        """Версия SQLite подставляется динамически; пластина — под 460×310."""
+        _main_root, retro_root = tk_roots
+        import db_dialog as dd
+        import progress_window as pw
+        from db_dialog import DbPathDialog
+
+        # Подмена версии (для будущих движков) отражается в заголовке
+        dialog = DbPathDialog(retro_root, current_path=str(tmp_path / 'a.db'),
+                              engine_version='9.9.9')
+        try:
+            assert dialog.engine_version == '9.9.9'
+            assert dialog._title_label.cget('text') == (
+                'База данных SQLite 9.9.9')
+            # Высота инфоблока: 4 строки + запас
+            assert dialog.info_height >= 4 * dialog.info_linespace
+            assert dialog.info_height > 4 * 10
+        finally:
+            dialog._close()
+
+        # Пластина-фон: у прогресс-окна прежний размер, у диалога — свой
+        if pw._HAS_PIL:
+            assert pw._build_plate_image().size == (
+                pw.WINDOW_WIDTH, pw.WINDOW_HEIGHT)
+            assert pw._build_plate_image(dd.DIALOG_WIDTH,
+                                         dd.DIALOG_HEIGHT).size == (
+                dd.DIALOG_WIDTH, dd.DIALOG_HEIGHT)
 
     def test_db_dialog_cancel_returns_none(self, tk_roots):
         _main_root, retro_root = tk_roots

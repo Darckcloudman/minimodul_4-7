@@ -4,7 +4,7 @@
 и где лежат числа. Пакет не зависит от интерфейса и использует только
 `numpy`.
 
-> **Статус на v1.22.0:** этапы **M0–M6 и M9 готовы** (код + тесты),
+> **Статус на v1.22.1:** этапы **M0–M6 и M9 готовы** (код + тесты),
 > **M7, M8, M10 — частично** (M6 закрыт: SQLite схема v3 (`scan_runs`,
 > история сканов), Retrospective с журналом сканирования (сутки
 > 00:00–00:00), Monitor, baseline по парку — медиана/MAD, окно 8 недель,
@@ -320,7 +320,7 @@ cd D:\Coding\minimodul_4-7
 python -m pytest -q --no-header -p no:cacheprovider
 ```
 
-Полный набор проекта — 599 тестов. Реальная запись для проверки M2:
+Полный набор проекта — 601 тест. Реальная запись для проверки M2:
 `test_data/m2_record/` (24 файла `.rd2`).
 
 ---
@@ -360,7 +360,7 @@ for peak in peaks:
 | M3 | готово | статистики, спектр с окном Ханна и ENBW, пики без `scipy`, виброскорость 10–1000 Гц, полосные статистики |
 | M4 | готово | `kubatron/quality/operating_mode.py`: `TEST/WORKING/STANDSTILL/UNKNOWN`, гейт `MODE_UNKNOWN` блокирует тренды/парк/baseline, поле `operating_mode` в отчёте |
 | M5 | готово | `kubatron/analysis/envelope.py`, `cepstrum.py`, `pwm.py`: демодуляция, кепстр и ШИМ на `FrequencyModel`; подшипник `SG3X_HSS` в конфиге |
-| M6 | готово | `kubatron/store/` (SQLite схема v3: `records.operating_mode`, `sensor_levels`, кэш `baselines`, история сканов `scan_runs` + индексы по `created_at`; `scales.py`, `ingest.py`, `baseline.py`, `probe_db_file`, `journal_stats`/`records_added_on`/`scan_runs_on`/`count_added_last_hours`, локальные сутки `local_day_bounds_utc`), `config/baseline.json`: медиана/MAD/p05/p95, окно 8 недель, только `WORKING`, RPM ±1 %, мощность ±10 %, leave-one-out, `z = (x − медиана)/(1.4826·MAD)`, выброс парка — `|z| ≥ 3.0` по ≥ 2 датчикам, честные отказы; Retrospective (угловое меню, журнал сканирования, детали дня, сутки 00:00–00:00), диалог БД с инфоблоком, Monitor (бейдж `FLEET`/`⚠Z`), сканирование сетевой папки (v1.21.0), история сканов (v1.22.0) |
+| M6 | готово | `kubatron/store/` (SQLite схема v3: `records.operating_mode`, `sensor_levels`, кэш `baselines`, история сканов `scan_runs` + индексы по `created_at`; `scales.py`, `ingest.py`, `baseline.py`, `probe_db_file`, `sqlite_library_version`, `journal_stats`/`records_added_on`/`scan_runs_on`/`count_added_last_hours`, локальные сутки `local_day_bounds_utc`), `config/baseline.json`: медиана/MAD/p05/p95, окно 8 недель, только `WORKING`, RPM ±1 %, мощность ±10 %, leave-one-out, `z = (x − медиана)/(1.4826·MAD)`, выброс парка — `|z| ≥ 3.0` по ≥ 2 датчикам, честные отказы; Retrospective (угловое меню, журнал сканирования, детали дня, сутки 00:00–00:00), диалог БД «Настройка подключения БД» 460×310 (версия SQLite, инфоблок из 4 строк, кнопки в один ряд, v1.22.1), Monitor (бейдж `FLEET`/`⚠Z`), сканирование сетевой папки (v1.21.0), история сканов (v1.22.0) |
 | M9 | готово | `main.py`: чтение архивов через M0 `ArchiveReader` + адаптер первым (старый `MultiSensorRD2Parser` — fallback, `KUBATRON_LEGACY_PARSER=1`), `QualityReport` (M1) и режим (M4) в фоновом воркере, маркер `⚠` и строка «Качество: …» в UI; расчёты на M3 (`compute_spectrum`, `velocity_rms`, `zone_for_velocity`), пороги и полоса из конфига; `VibrationAnalyzer` — фасад над M3 (v1.20.0); M2/M5 в UI |
 | M10 | частично | `analysis/sensor_map.py` (кинематика, семейства, BPFO/BPFI HSS), чекбоксы семейств в 2D, сигнатура `BEARING_HF`, график огибающей в UI с линиями BPFO/BPFI |
 

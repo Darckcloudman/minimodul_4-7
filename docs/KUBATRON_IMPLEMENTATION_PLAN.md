@@ -1,6 +1,6 @@
 # KUBATRON — план реализации M0–M10
 
-> **Проект:** KUBATRON v1.22.0, репозиторий `D:\Coding\minimodul_4-7`.
+> **Проект:** KUBATRON v1.22.1, репозиторий `D:\Coding\minimodul_4-7`.
 > **Канон статусов:** `docs/STATUS.md`. Этот документ — **детализация**:
 > цель этапа, критерии приёмки, что осталось. При расхождении прав
 > `docs/STATUS.md`.
@@ -33,13 +33,13 @@
 | M3 — статистики и спектры | ✅ | `analysis_stat_spectrum.py` (`compute_spectrum`, `velocity_rms`, `accel_spectrum_to_velocity`, `to_g`) | 21 |
 | M4 — режим работы | ✅ | `operating_mode.py` + гейт | 19 |
 | M5 — огибающая, кепстр, ШИМ | ✅ | `envelope.py`, `cepstrum.py`, `pwm.py` + UI | 16 + UI |
-| M6 — хранилище и baseline | ✅ | `kubatron/store/` (SQLite схема v3 + `baseline.py`), `config/baseline.json`, `db_dialog.py`, `retrospective_window.py` (в т.ч. сканирование сетевой папки, угловое меню, журнал сканирования), `progress_window.py`, `monitor_window.py` (только БД) + `kubatron/monitor/` (KUBATRON – Monitor, бейдж `FLEET`/`⚠Z`, история сканов `scan_runs`) | 55 + 41 + 88 + 63 |
+| M6 — хранилище и baseline | ✅ | `kubatron/store/` (SQLite схема v3 + `baseline.py`), `config/baseline.json`, `db_dialog.py`, `retrospective_window.py` (в т.ч. сканирование сетевой папки, угловое меню, журнал сканирования), `progress_window.py`, `monitor_window.py` (только БД) + `kubatron/monitor/` (KUBATRON – Monitor, бейдж `FLEET`/`⚠Z`, история сканов `scan_runs`) | 56 + 41 + 89 + 63 |
 | M7 — сигнатуры и дифдиагностика | 🟡 | старый `analysis/diagnosis.py` | 21 |
 | M8 — отчёт и CLI | 🟡 | отчёт в UI | — |
 | M9 — UI на ядре `kubatron.*` | ✅ | `main.py`: M0 `ArchiveReader` + адаптер первым (старый парсер — fallback), `QualityReport`/режим M4 в UI; расчёты на M3 (`compute_spectrum`, `velocity_rms`, `zone_for_velocity`), пороги и полоса из конфига, `VibrationAnalyzer` — фасад; M2/M5, окно прогресса, окно Monitor | 72 + 22 + 14 |
 | M10 — карта SG3.X в UI | 🟡 | `analysis/sensor_map.py` | UI |
 
-Итого: 8 готово, 3 частично, 0 не начато. Число тестов — 599.
+Итого: 8 готово, 3 частично, 0 не начато. Число тестов — 601.
 
 ---
 
@@ -160,10 +160,13 @@
 > дней: N занесено • M дублей • K ошибок (по сканам)», «Всего в БД: N
 > записей», лог событий); угловое меню Retrospective (grid 3×3 [⚙][Обновить
 > БД]/[Путь к архивам]/[Журнал] + «обновление через: MM:SS», путь, «за 12 ч
-> записей: N», красная шестерёнка при любом предупреждении); диалог БД без
-> KUBATRON с инфоблоком зелёный `#A5D6A7`/красный `#EF9A9A`; тесты —
-> `test_store.py` (55), `test_baseline.py` (41), `test_monitor.py` (63),
-> `test_retrospective.py` (88); всего 599 тестов.
+> записей: N», красная шестерёнка при любом предупреждении); диалог БД
+> «Настройка подключения БД» 460×310 (v1.22.1): версия SQLite в крупном
+> заголовке (`sqlite_library_version()`), инфоблок из 4 строк виден целиком
+> (высота по метрикам шрифта), кнопки в один ряд [Выбрать файл…][ОК][Отмена],
+> зелёный `#A5D6A7`/красный `#EF9A9A`, `probe_db_file()['sqlite_version']`;
+> тесты — `test_store.py` (56), `test_baseline.py` (41),
+> `test_monitor.py` (63), `test_retrospective.py` (89); всего 601 тест.
 >
 > **Baseline по парку (v1.21.0):** `config/baseline.json` + `kubatron/store/baseline.py`
 > (метрика v1 — `sensor_levels.velocity_mm_s`, датчики 01–08, канал `ANY`;
@@ -551,6 +554,7 @@ HSS); линии GMF1/GMF2 только как кандидаты с помет�
 
 | Версия | Дата | Главное |
 | --- | --- | --- |
+| **1.22.1** | 2026-12-29 | Окно «Настройка подключения БД» по макету: заголовок «Настройка подключения БД» (без KUBATRON), крупный «База данных SQLite <версия>» (`sqlite_library_version()`, stdlib), окно 460×310 (пластина `_build_plate_image(width, height)` под свой размер), инфоблок из 4 строк виден целиком (`info_block_height()` по метрикам шрифта), кнопки в один ряд [Выбрать файл…][ОК][Отмена], статус под инфоблоком; `probe_db_file()['sqlite_version']`; 601 тест |
 | **1.22.0** | 2026-12-29 | Журнал сканирования (карточки СЕГОДНЯ/ЗА 7 ДНЕЙ/ЗА 30 ДНЕЙ с диапазонами, сутки 00:00–00:00, фильтр ВЭУ, график 30 суток с кликом по столбцу и деталями дня, итоги сканов, лог событий); схема БД v3 — `scan_runs` (история сканов) и индексы по `records.created_at`; `probe_db_file` (read-only), `journal_stats`, `records_added_on`, `scan_runs_on`, `count_added_last_hours`, `local_day_bounds_utc`, `local_to_utc_str`, `record_scan_run`, `is_connected`; `MonitorService._scan_once` пишет `scan_runs`, `set_root` сбрасывает статус; угловое меню Retrospective (grid 3×3 [⚙][Обновить БД]/[Путь к архивам]/[Журнал] + отсчёт/путь/«за 12 ч записей»), красная шестерёнка при любом предупреждении; диалог БД без KUBATRON с инфоблоком зелёный/красный, широкая «Выбрать файл…», таймер 1 с; 599 тестов |
 | **1.21.0** | 2026-12-22 | M6 закрыт: baseline по парку (`config/baseline.json`, `kubatron/store/baseline.py` — медиана/MAD/p05/p95 по датчикам 01–08, окно 8 недель, только `WORKING`, RPM ±1 %, мощность ±10 %, leave-one-out, `|z| ≥ 3.0` по ≥ 2 датчикам, честные отказы); схема БД v2 (`records.operating_mode`, кэш `baselines`); baseline при импорте (`baseline_error`, один пересчёт на ВЭУ); Monitor — `baseline_z`/`fleet_outlier`/`outlier_sensors`, бейдж `FLEET`/`⚠Z`; миграция реальной БД — 0.48 с, `integrity_check` ok; 519 тестов |
 | **1.20.0** | 2026-12-22 | M9 закрыт: `VibrationAnalyzer` — фасад над M3 (`compute_spectrum`, `velocity_rms`, `accel_spectrum_to_velocity`, `to_g`), `main.py` считает через M3 напрямую; пороги зон и полоса 10–1000 Гц — из `config/*.json`; границы зон включительно (`2.3 → A`, `4.5 → B`, `7.8 → C`), в индикаторе D — строгое `>`; исправлено завышение виброскорости в `analyze_channel` в 9.8 раза (вход SMP12C в м/с²); Nyquist-бин не удваивается; строка «Качество: …» перенесена вниз правой панели и разбита на две строки, маркер `⚠` — между меткой и зонами; 477 тестов |

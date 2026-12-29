@@ -191,6 +191,59 @@
 
 ---
 
+## [1.22.1] — 2026-12-29
+
+### 🪟 Окно «Настройка подключения БД» по макету (460×310, версия SQLite, кнопки в один ряд)
+
+#### Ядро (`kubatron/store/`)
+
+- `sqlite_library_version() -> str` — версия встроенной в Python библиотеки
+  SQLite (`sqlite3.sqlite_version`), экспортирована из `kubatron.store`;
+  в `probe_db_file()` добавлено поле `sqlite_version` (клиентская
+  библиотека), `schema_version` — по-прежнему версия схемы KUBATRON из
+  `PRAGMA user_version`.
+- `tests/test_store.py` — 56 тестов (+1): `sqlite_library_version()`
+  совпадает с `sqlite3.sqlite_version`, `probe_db_file()['sqlite_version']`.
+
+#### Фон (`progress_window.py`)
+
+- `_build_plate_image(width=WINDOW_WIDTH, height=WINDOW_HEIGHT)` —
+  параметризована по размеру (дефолты сохраняют окно прогресса 392×262 и
+  эталоны v1.11 без изменений); диалог БД строит пластину 460×310.
+
+#### Диалог БД (`db_dialog.py`)
+
+- Новый размер: `DIALOG_WIDTH = 460`, `DIALOG_HEIGHT = 310` (было
+  392×262, как окно прогресса); прогресс-окно не тронуто.
+- Chrome-заголовок — «Настройка подключения БД» (`DEFAULT_TITLE`), без
+  «KUBATRON»; крупный заголовок — «База данных SQLite <версия>»
+  (`engine_version` / `sqlite_library_version()`).
+- Инфоблок: 4 строки шрифтом `INFO_FONT = ('Consolas', -12)`,
+  высота считается по метрикам шрифта (`info_block_height(widget, font,
+  lines) -> (height, linespace)` = `linespace × lines + 6`) — 4-я строка
+  («размер • записей: N • ВЭУ: M») больше не обрезается и не перекрывается.
+- Кнопки — один ряд внизу: «Выбрать файл…» (x=14, 240×28), «ОК»
+  (x=262, 88×28), «Отмена» (x=358, 88×28) при `y=272`; строка статуса
+  действий — `y=202` (под инфоблоком, выше кнопок); поле пути —
+  432×26; «✕» — у правого края (`DIALOG_WIDTH - 28`).
+- Обновлён докстринг; `__all__` дополнен `info_block_height`,
+  `DIALOG_WIDTH`, `DIALOG_HEIGHT`, `DEFAULT_TITLE`, `INFO_FONT`, `INFO_LINES`.
+
+#### Интеграция и тесты
+
+- `retrospective_window.py`: `_open_db_dialog` открывает окно с заголовком
+  по умолчанию «Настройка подключения БД»; докстринги обновлены.
+- `tests/test_retrospective.py` — 89 тестов (+1):
+  `test_db_dialog_matches_progress_window` проверяет заголовки, версию
+  SQLite, кнопки в один ряд (x/y/width), непересечение инфоблока, статуса
+  и кнопок, высоту инфоблока ≥ 4 × linespace; новый
+  `test_db_dialog_engine_version_and_plate` — подмена `engine_version`,
+  высота инфоблока, размеры пластины прогресс-окна (392×262) и диалога
+  (460×310).
+- Всего — **601 тест** (18 файлов).
+
+---
+
 ## [1.22.0] — 2026-12-29
 
 ### 📊 Журнал сканирования, угловое меню Retrospective, диалог БД и схема v3

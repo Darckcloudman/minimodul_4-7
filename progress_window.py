@@ -171,12 +171,16 @@ def detect_log_tag(message: str) -> str:
 
 
 # ── Отрисовка фона и элементов (Pillow) ──────────────────────────────
-def _build_plate_image():
-    """Фон окна: прямоугольная пластина с градиентом, без рамки и свечения."""
+def _build_plate_image(width: int = WINDOW_WIDTH, height: int = WINDOW_HEIGHT):
+    """Фон окна: прямоугольная пластина с градиентом, без рамки и свечения.
+
+    Размер по умолчанию — окно прогресса (392×262); диалоги могут передать
+    свои размеры, чтобы градиент совпал с их геометрией.
+    """
     if not _HAS_PIL:
         return None
 
-    w, h = WINDOW_WIDTH, WINDOW_HEIGHT
+    w, h = int(width), int(height)
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
 
     # Линейный градиент 145deg: светло-серый верх → фон окна → панель

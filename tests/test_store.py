@@ -26,6 +26,7 @@ from kubatron.store import (
     local_to_utc_str,
     probe_db_file,
     record_metadata,
+    sqlite_library_version,
     velocity_to_level,
     wtg_sort_key,
     zone_for_velocity,
@@ -846,7 +847,13 @@ class TestJournalAndProbe:
         assert result['schema_version'] == SCHEMA_VERSION
         assert result['size_bytes'] > 0
         assert result['error'] is None
+        assert result['sqlite_version'] == sqlite3.sqlite_version
         assert db_size_bytes(store.path) > 0
+
+    def test_sqlite_library_version_matches_stdlib(self):
+        """Версия SQLite — из встроенной библиотеки, а не хардкод."""
+        assert sqlite_library_version() == sqlite3.sqlite_version
+        assert sqlite_library_version()
 
     def test_probe_db_file_missing_does_not_create(self, tmp_path):
         target = tmp_path / 'missing.sqlite3'

@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-Окно выбора файла базы данных SQLite.
+Окно «Настройка подключения БД» — выбор файла базы данных SQLite.
 
-``DbPathDialog`` — безрамочное окно ``tk.Toplevel`` 392×262 (размер и
-позиционирование — как у окна прогресса ``ParseProgressWindow``):
+``DbPathDialog`` — безрамочное окно ``tk.Toplevel`` 460×310 (фон —
+та же пластина с градиентом, что у окна прогресса, но своего размера):
 центрируется относительно родителя, поверх остальных окон (``-topmost``),
 перетаскивается за заголовок. Палитра — как у главного окна и окна
 прогресса: фон ``#3C4043``, панель ``#2F3337``, поле ``#2A2E31``, акцент
@@ -11,14 +11,19 @@
 (border 0, ``CANCEL_RADIUS = 0``), «ОК» — бирюзовая.
 
 Внутри:
-- заголовок «База данных SQLite» (без KUBATRON) и «✕» (закрытие = отмена);
+- chrome-заголовок «Настройка подключения БД» (без KUBATRON) и «✕»
+  (закрытие = отмена);
+- крупный заголовок «База данных SQLite <версия>» — версия библиотеки
+  SQLite из stdlib (``sqlite_library_version()``, не хардкод);
 - подпись «Файл базы данных» и поле с текущим путём;
-- инфоблок (4 строки, Consolas 8): статус фоновой проверки, путь, статус
-  SQLite и размер/записи/ВЭУ — зелёный ``#A5D6A7``, когда всё ОК, и
-  красный ``#EF9A9A`` при предупреждении (нет файла, битый файл, скан с
-  ошибками и т.п.);
-- широкая кнопка «Выбрать файл…» над «ОК»/«Отмена» — системный диалог;
-- кнопки «ОК» и «Отмена».
+- инфоблок (4 строки, Consolas): статус фоновой проверки, путь, статус
+  SQLite и схема, размер/записи/ВЭУ — зелёный ``#A5D6A7``, когда всё ОК,
+  и красный ``#EF9A9A`` при предупреждении (нет файла, битый файл, скан с
+  ошибками и т.п.); высота блока считается по метрикам шрифта, чтобы все
+  4 строки были видны целиком;
+- строка статуса действий (под инфоблоком);
+- один ряд кнопок внизу: «Выбрать файл…» (широкая, слева), «ОК» и
+  «Отмена» (справа) — как в макете, текст инфоблока ничем не перекрыт.
 
 Информацию поставляет ``info_provider(path) -> (lines, ok)`` (в
 Retrospective — статус скана + read-only проба файла); по умолчанию —
@@ -31,11 +36,16 @@ Retrospective — статус скана + read-only проба файла); п
 from __future__ import annotations
 
 import tkinter as tk
+import tkinter.font as tkfont
 from pathlib import Path
 from tkinter import filedialog
 from typing import Callable, List, Optional, Tuple
 
-from kubatron.store import format_size, probe_db_file
+from kubatron.store import (
+    format_size,
+    probe_db_file,
+    sqlite_library_version,
+)
 from progress_window import (
     ACCENT,
     ACCENT_MAGENTA,
@@ -55,8 +65,6 @@ from progress_window import (
     FONT_SMALL,
     LOG_BORDER,
     MUTED,
-    WINDOW_HEIGHT,
-    WINDOW_WIDTH,
     _HAS_PIL,
     _build_plate_image,
 )
@@ -75,18 +83,47 @@ INFO_WARN = '#EF9A9A'        # красный: предупреждение (к�
 INFO_PERIOD_MS = 1000        # период обновления обратного отсчёта
 INFO_CACHE_S = 2.0           # кэш read-only пробы файла (по mtime/size)
 
-# Геометрия внутренних элементов (px внутри окна 392×262)
+# Окно «Настройка подключения БД» (шире и выше окна прогресса, чтобы
+# инфоблок из 4 строк был виден целиком, а кнопки стояли в один ряд)
+DIALOG_WIDTH = 460
+DIALOG_HEIGHT = 310
+DEFAULT_TITLE = 'Настройка подключения БД'
+INFO_LINES = 4
+INFO_FONT = ('Consolas', -12)     # 12 px: 4 строки читаемы и влезают в ширину
+STATUS_FONT = FONT_SMALL
+
+# Геометрия внутренних элементов (px внутри окна 460×310)
 _PAD_L = 14
-_PAD_R = 378
-_BTN_W = 78
-_BTN_H = 26
-_BTN_Y = WINDOW_HEIGHT - 10 - _BTN_H
-_OK_X = _PAD_R - 2 * _BTN_W - 8
-_CANCEL_X = _PAD_R - _BTN_W
-_CHOOSE_W = 2 * _BTN_W + 8
-_CHOOSE_Y = _BTN_Y - _BTN_H - 14
+_PAD_R = DIALOG_WIDTH - _PAD_L            # 446
+_BTN_H = 28
+_BTN_W = 88                               # «ОК» и «Отмена» — равные
+_BTN_Y = DIALOG_HEIGHT - 10 - _BTN_H      # 272
+_CHOOSE_X = _PAD_L                        # 14
+_CHOOSE_W = 240                           # 14…254
+_OK_X = _CHOOSE_X + _CHOOSE_W + 8         # 262…350
+_CANCEL_X = _OK_X + _BTN_W + 8            # 358…446
+_INFO_X = _PAD_L
+_INFO_Y = 122
+_INFO_W = _PAD_R - _PAD_L                 # 432
+_STATUS_Y = 202
 
 InfoProvider = Callable[[str], Tuple[List[str], bool]]
+
+
+def info_block_height(widget: tk.Misc, font=INFO_FONT,
+                      lines: int = INFO_LINES) -> Tuple[int, int]:
+    """Высота инфоблока под ``lines`` строк шрифта ``font`` и line-space.
+
+    Возвращает ``(height_px, linespace_px)``: высота = все строки целиком
+    + небольшой запас, чтобы 4-я строка не обрезалась при любом DPI.
+    """
+    try:
+        metrics = tkfont.Font(root=widget, font=font)
+        linespace = int(metrics.metrics('linespace'))
+    except (tk.TclError, RuntimeError):
+        linespace = 16
+    linespace = max(10, linespace)
+    return linespace * int(lines) + 6, linespace
 
 
 def shorten_path(path: str, limit: int = 56) -> str:
@@ -124,24 +161,28 @@ class DbPathDialog:
     """Окно выбора файла БД (по размерам и позиции — как окно прогресса)."""
 
     def __init__(self, master: tk.Misc, current_path: str = '',
-                 title: str = 'База данных SQLite',
-                 info_provider: Optional[InfoProvider] = None):
+                 title: str = DEFAULT_TITLE,
+                 info_provider: Optional[InfoProvider] = None,
+                 engine_version: Optional[str] = None):
         self.master = master
         self.result: Optional[str] = None
         self.info_provider = info_provider or default_info_provider
+        self.engine_version = str(engine_version or sqlite_library_version())
         self._closed = False
         self._info_timer: Optional[str] = None
         self._placement = (0, 0)
         self._drag_origin = None
         self._plate = None
         self._plate_photo = None
+        self.info_height = 0
+        self.info_linespace = 0
 
         self.top = tk.Toplevel(master)
         self.top.title(title)
         self.top.configure(bg=WIN_BG)
         self.top.overrideredirect(True)
         self.top.resizable(False, False)
-        self.top.minsize(WINDOW_WIDTH, WINDOW_HEIGHT)
+        self.top.minsize(DIALOG_WIDTH, DIALOG_HEIGHT)
         try:
             self.top.transient(master)
         except tk.TclError:
@@ -152,13 +193,13 @@ class DbPathDialog:
         except tk.TclError:
             pass
 
-        self.canvas = tk.Canvas(self.top, width=WINDOW_WIDTH,
-                                height=WINDOW_HEIGHT, bg=WIN_BG,
+        self.canvas = tk.Canvas(self.top, width=DIALOG_WIDTH,
+                                height=DIALOG_HEIGHT, bg=WIN_BG,
                                 highlightthickness=0, bd=0)
         self.canvas.pack(fill=tk.BOTH, expand=True)
         if _HAS_PIL:
             try:
-                self._plate = _build_plate_image()
+                self._plate = _build_plate_image(DIALOG_WIDTH, DIALOG_HEIGHT)
             except Exception:
                 self._plate = None
         if self._plate is not None:
@@ -166,7 +207,7 @@ class DbPathDialog:
             self.canvas.create_image(0, 0, image=self._plate_photo, anchor='nw')
         else:
             self.canvas.create_rectangle(
-                0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, fill=WIN_BG, outline='')
+                0, 0, DIALOG_WIDTH, DIALOG_HEIGHT, fill=WIN_BG, outline='')
 
         self.path_var = tk.StringVar(master=self.top, value=str(current_path or ''))
         self.status_var = tk.StringVar(master=self.top, value='')
@@ -235,9 +276,9 @@ class DbPathDialog:
         self._bind_drag(self._chrome_title)
 
         self._close_btn = tk.Label(
-            self.top, text='✕', bg=self._bg(370, 18), fg=DISABLED,
-            font=FONT_CHROME, cursor='hand2', padx=0, pady=0)
-        self._close_btn.place(x=364, y=10, width=16, height=16)
+            self.top, text='✕', bg=self._bg(DIALOG_WIDTH - 22, 18),
+            fg=DISABLED, font=FONT_CHROME, cursor='hand2', padx=0, pady=0)
+        self._close_btn.place(x=DIALOG_WIDTH - 28, y=10, width=16, height=16)
         self._close_btn.bind('<Button-1>', lambda _e: self._cancel())
         self._close_btn.bind('<Enter>',
                              lambda _e: self._close_btn.configure(fg=FG))
@@ -265,16 +306,18 @@ class DbPathDialog:
         return btn
 
     def _build_body(self) -> None:
+        # Крупный заголовок с версией библиотеки SQLite (не хардкод)
         self._title_label = tk.Label(
-            self.top, text='База данных SQLite', bg=self._bg(80, 38),
-            fg=FG, font=FONT_HEAD, anchor='w', padx=0, pady=0)
-        self._title_label.place(x=_PAD_L, y=29)
+            self.top, text=f'База данных SQLite {self.engine_version}',
+            bg=self._bg(80, 44), fg=FG, font=FONT_HEAD, anchor='w',
+            padx=0, pady=0)
+        self._title_label.place(x=_PAD_L, y=32)
         self._bind_drag(self._title_label)
 
         tk.Label(
-            self.top, text='Файл базы данных', bg=self._bg(80, 68),
+            self.top, text='Файл базы данных', bg=self._bg(80, 72),
             fg=MUTED, font=FONT_SMALL, anchor='w', padx=0, pady=0,
-        ).place(x=_PAD_L, y=64)
+        ).place(x=_PAD_L, y=66)
 
         self.path_entry = tk.Entry(
             self.top, textvariable=self.path_var, bg=FIELD_BG, fg=FG,
@@ -282,23 +325,27 @@ class DbPathDialog:
             highlightbackground=LOG_BORDER, highlightcolor=ACCENT,
             font=FONT_MONO, bd=0,
         )
-        self.path_entry.place(x=_PAD_L, y=86, width=_PAD_R - _PAD_L, height=26)
+        self.path_entry.place(x=_PAD_L, y=88, width=_INFO_W, height=26)
 
-        # Инфоблок: статус проверки, путь, SQLite, размер/записи/ВЭУ
+        # Инфоблок: 4 строки целиком — высота по метрикам шрифта
+        self.info_height, self.info_linespace = info_block_height(
+            self.top, INFO_FONT, INFO_LINES)
         self.info_label = tk.Label(
-            self.top, textvariable=self.info_var, bg=self._bg(80, 130),
-            fg=INFO_OK, font=('Consolas', 8), anchor='nw', justify='left',
-            padx=0, pady=0, wraplength=_PAD_R - _PAD_L,
+            self.top, textvariable=self.info_var, bg=self._bg(80, 140),
+            fg=INFO_OK, font=INFO_FONT, anchor='nw', justify='left',
+            padx=0, pady=0, wraplength=_INFO_W,
         )
-        self.info_label.place(x=_PAD_L, y=116, width=_PAD_R - _PAD_L, height=48)
+        self.info_label.place(x=_INFO_X, y=_INFO_Y, width=_INFO_W,
+                              height=self.info_height)
 
         self.status_label = tk.Label(
-            self.top, textvariable=self.status_var, bg=self._bg(80, 172),
-            fg=ACCENT, font=FONT_SMALL, anchor='w', padx=0, pady=0)
-        self.status_label.place(x=_PAD_L, y=168)
+            self.top, textvariable=self.status_var, bg=self._bg(80, _STATUS_Y),
+            fg=ACCENT, font=STATUS_FONT, anchor='w', padx=0, pady=0)
+        self.status_label.place(x=_PAD_L, y=_STATUS_Y)
 
+        # Один ряд кнопок: широкая «Выбрать файл…» слева, «ОК»/«Отмена» справа
         self.choose_btn = self._flat_button(
-            _OK_X, _CHOOSE_Y, _CHOOSE_W, _BTN_H, 'Выбрать файл…',
+            _CHOOSE_X, _BTN_Y, _CHOOSE_W, _BTN_H, 'Выбрать файл…',
             GHOST_BG, GHOST_HOVER, '#465056', self._choose_file,
             font=FONT_SMALL,
         )
@@ -347,8 +394,8 @@ class DbPathDialog:
     def _center_on_parent(self) -> None:
         """Поставить окно по центру родителя (или экрана) — как прогресс-бар."""
         try:
-            width = WINDOW_WIDTH
-            height = WINDOW_HEIGHT
+            width = DIALOG_WIDTH
+            height = DIALOG_HEIGHT
             x = y = None
             try:
                 parent = self.master.winfo_toplevel()
@@ -447,4 +494,5 @@ class DbPathDialog:
 
 
 __all__ = ['DbPathDialog', 'default_info_provider', 'shorten_path',
-           'INFO_OK', 'INFO_WARN']
+           'info_block_height', 'DIALOG_WIDTH', 'DIALOG_HEIGHT',
+           'DEFAULT_TITLE', 'INFO_FONT', 'INFO_LINES', 'INFO_OK', 'INFO_WARN']

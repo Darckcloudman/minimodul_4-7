@@ -23,6 +23,7 @@ from .store import (
     local_day_bounds_utc,
     local_to_utc_str,
     probe_db_file,
+    sqlite_library_version,
     wtg_sort_key,
 )
 from .ingest import (
@@ -67,6 +68,7 @@ __all__ = [
     'format_size',
     'db_size_bytes',
     'probe_db_file',
+    'sqlite_library_version',
     'local_to_utc_str',
     'local_day_bounds_utc',
     'wtg_sort_key',

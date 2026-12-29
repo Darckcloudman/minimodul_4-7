@@ -210,11 +210,18 @@ def db_size_bytes(path: Union[str, Path]) -> int:
     return total
 
 
+def sqlite_library_version() -> str:
+    """Версия библиотеки SQLite, встроенной в текущий Python (stdlib sqlite3)."""
+    return str(sqlite3.sqlite_version)
+
+
 def probe_db_file(path: Union[str, Path]) -> Dict[str, Any]:
     """Read-only проверка файла БД: не создаёт файл и не пишет в него.
 
     Возвращает ``{'exists', 'connected', 'db_path', 'size_bytes',
-    'records_total', 'turbines_total', 'schema_version', 'error'}``.
+    'records_total', 'turbines_total', 'schema_version', 'sqlite_version',
+    'error'}``; ``sqlite_version`` — версия библиотеки SQLite (stdlib),
+    ``schema_version`` — версия схемы KUBATRON из ``PRAGMA user_version``.
     """
     target = Path(str(path)).expanduser()
     if not target.is_absolute():
@@ -227,6 +234,7 @@ def probe_db_file(path: Union[str, Path]) -> Dict[str, Any]:
         'records_total': 0,
         'turbines_total': 0,
         'schema_version': None,
+        'sqlite_version': sqlite_library_version(),
         'error': None,
     }
     if target.is_dir():
@@ -1086,4 +1094,5 @@ __all__ = [
     'local_day_bounds_utc',
     'db_size_bytes',
     'probe_db_file',
+    'sqlite_library_version',
 ]
