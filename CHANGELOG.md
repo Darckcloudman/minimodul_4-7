@@ -191,6 +191,136 @@
 
 ---
 
+## [1.22.4] — 2026-12-30
+
+### 🐞 Retrospective: бейджи зон при прокрутке, отступ цифр гистограммы, единый стиль кнопок
+
+#### Retrospective (`retrospective_window.py`)
+
+- **Исправлен баг смещения бейджей зон при прокрутке таблицы**: `ttk.Treeview`
+  пересчитывает раскладку строк отложенно (на idle), поэтому синхронный
+  `tree.bbox()` сразу после `yview`/`yview_scroll` возвращал старые координаты
+  и оверлей вставал на строку выше/ниже выделенной.
+  - прокрутка идёт через `_scroll_tree(scroll)`: позиция `tree.yview()`
+    замеряется до и после; если она не изменилась — оверлей не трогается;
+    если изменилась — оверлей сразу скрывается без потери кэша
+    (`_hide_zone_badges_keep_cache`), а обновление планируется на idle
+    (`_schedule_zone_badges_update` → `after_idle`);
+  - коалесценция: серия событий колеса/драга скроллбара даёт один вызов
+    `_update_zone_badges` (предыдущий `after` отменяется через
+    `_cancel_zone_badges_job`);
+  - `_on_tree_wheel`, `_on_table_scroll`, `_on_tree_configure`,
+    `_select_record_in_table` используют отложенное планирование; при той же
+    записи и размере ячейки оверлей только переставляется (`place`/`place_configure`
+    + `tk.Misc.tkraise`) по новому `bbox` без перерисовки;
+  - `_hide_zone_badges` и `close()` отменяют отложенный job
+    (`self._zone_badges_job`), сброс в `None`.
+- **Цифры над столбцами гистограммы**: `HIST_BAR_LABEL_PADDING = 2`
+  (2 pt ≈ 2.8 px при dpi=100) передаётся в `ax.bar_label(..., padding=...)` —
+  подписи больше не прилипают к шкале/столбцу.
+- **Единый стиль кнопок** — новый модуль `ui_buttons.py`:
+  - `lighten`/`darken` — осветление/затемнение hex-цвета (с обрезкой 0…1);
+  - `style_flat_button(btn, hover=None, active=None)` — для `tk.Button`:
+    `relief=FLAT`, `bd=0`, `highlightthickness=0`, `cursor='hand2'`,
+    `activebackground=active`; биндинги `<Enter>/<Leave>/<ButtonPress-1>/
+    <ButtonRelease-1>` через `add='+'`: hover → `hover` (светлее), нажатие →
+    `active` (темнее), отпускание внутри кнопки → hover, вне/после ухода →
+    базовый цвет; `state == 'disabled'` не реагирует; сохраняет
+    `_base_bg/_hover_bg/_active_bg/_flat_pressed/_flat_handlers/_flat_style`;
+  - `set_button_base(btn, color, hover=None, active=None)` — программная
+    смена базового цвета (шестерёнка, фильтр журнала): пересчитывает
+    hover/press (`hover or lighten(color)`, `active or darken(color)`) и
+    обновляет `bg`/`activebackground` (если курсор над кнопкой — hover-фон);
+  - `FlatButton(matplotlib.widgets.Button)` — press-эффект для кнопок
+    главного окна: при нажатии фон `darken(color)`, при отпускании — hover
+    (если курсор над кнопкой) или базовый; при `eventson=False` эффекта нет.
+    Смена цвета рисуется **синхронно** (blit области кнопки, а без blit —
+    полная перерисовка холста), а не через `draw_idle`: при обычном клике
+    press и release приходят подряд, idle-задача выполняется уже после
+    отпускания, и тёмный фон нажатия не был бы виден; `useblit=True` по
+    умолчанию — как у `matplotlib.widgets.Button` (hover через blit).
+  - Стилизованы все `tk.Button`: Retrospective (`gear_btn`, `check_btn`,
+    `path_btn`, `scan_log_btn`, `refresh_btn`, `export_btn`, «Применить»,
+    «Сброс», `all_wtg_btn`, `wtg_btn`), диалог БД (`db_dialog._flat_button`
+    через `style_flat_button`), Monitor (`refresh_btn`, `retro_btn`),
+    окно «Заключение и прогноз» (`export_btn`, `copy_btn`, `close_btn`);
+    `main._make_button` создаёт `FlatButton`. Кнопка «Отмена» окна прогресса
+    сохраняет свои картинки normal/hover/active/disabled. Размеры, тексты и
+    базовые цвета кнопок не менялись.
+
+#### Тесты
+
+- `tests/test_retrospective.py` — обновлён `test_zone_badges_update_on_scroll`
+  (отложенное обновление) и `test_table_scrollbar_command_scrolls_tree`;
+  добавлены `test_scroll_hides_badges_until_idle`,
+  `test_scroll_coalesces_updates`, `test_badge_position_follows_new_bbox`,
+  `test_clear_highlight_cancels_pending_badges_job`,
+  `test_close_cancels_badges_job`, `test_hist_bar_label_padding` (2 pt ≈
+  2.8 px), `test_hist_vertical_labels_fit_under_title`.
+- Новый `tests/test_ui_buttons.py` (15 тестов): `lighten`/`darken`,
+  `style_flat_button` (hover/press/release/disabled, значения по умолчанию),
+  `set_button_base`, `FlatButton` (press-эффект, отпускание вне кнопки,
+  `eventson=False`, motion при нажатии, синхронная отрисовка press-эффекта
+  через `draw`/`blit` без `draw_idle`), стилизация кнопок Retrospective,
+  диалога БД, Monitor, `FlatButton` в главном окне.
+- Всего — **651 тест** (19 файлов).
+
+---
+
+## [1.22.3] — 2026-12-30
+
+### 🎨 Retrospective: цветные бейджи зон, ВЭУ в заголовке гистограммы, вертикальные числа
+
+#### Окно Retrospective (`retrospective_window.py`)
+
+- Цветные бейджи зон в выделенной строке таблицы (колонка «Зоны 01–08»):
+  `ttk.Treeview` не умеет красить часть текста ячейки, поэтому поверх ячейки
+  размещается `tk.Canvas` (`self._zone_badges`) с 8 плашками:
+  - буква и рамка — цветом зоны (`ZONE_BADGE_COLORS`: A `#66BB6A`,
+    B `#FDD835`, C `#FFA726`, D `#EF5350`), фон плашки тёмный
+    (`ZONE_BADGE_BG = '#263238'`), `NOT_COMPUTED` — серое «—»
+    (`ZONE_BADGE_NOT_COMPUTED = '#9E9E9E'`); шрифт `Consolas 8 bold`;
+  - плашки со скошенными углами (`_rounded_rect` без `smooth`, иначе
+    кривая вылезала за зазор), идут слева направо с зазором 1 px и не
+    выходят за ячейку (`ZONE_BADGE_GAP`, `ZONE_BADGE_PAD`);
+  - фон Canvas под цвет строки: выделенная — `ZONE_BADGE_SELECTED_BG =
+    '#4C5A63'`, иначе — фон тега `zone_B/C/D` (`ZONE_TAG_BG`) или
+    `PANEL_BG`;
+  - оверлей показывается только для выбранной записи и только если строка
+    видна целиком (`_zone_badge_bbox`: `tree.bbox(iid, 'zones')`,
+    `identify_region` не `heading`/`nothing`); при прокрутке строки за
+    пределы области — скрывается;
+  - обновление позиции без перерисовки при той же записи и размере ячейки
+    (кэш `_zone_badge_record_id` / `_zone_badge_size`), перерисовка — при
+    смене записи или размера;
+  - триггеры: `_start_highlight`, `_clear_highlight` (скрытие),
+    `_fill_table` (скрытие), `_redraw_chart`, `_select_record_in_table`
+    (`after_idle` после `tree.see()`), прокрутка колесом
+    (`_on_tree_wheel`), скроллбар (`_on_table_scroll` — новая команда
+    `_PillScrollbar`), ресайз (`<Configure>` → `_on_tree_configure`);
+  - клик по оверлею возвращает фокус таблице (`tree.focus_set()`).
+- Заголовок гистограммы зон — с номером ВЭУ (`_zone_hist_title`):
+  `WTG1 — Статистика зон A/B/C/D (записей: N)`; в пустом состоянии —
+  `WTG1 — Статистика зон A/B/C/D`; без выбранной ВЭУ — `— — ...`.
+- Числа над столбцами гистограммы — вертикальные (`HIST_BAR_LABEL_ROTATION
+  = 90`, `fontsize=6.5`, `padding=1`), чтобы не перекрывать шкалы и соседние
+  столбцы; подписи берутся из реальных счётчиков (`labels=[str(count) ...]`),
+  а не обратным пересчётом из процентов (при доле 1 из 300 ≈ 0.33 %
+  обратный пересчёт давал «0»); `ylim(0, 125)` (`HIST_YLIM_TOP`) и явные
+  тики `[0, 20, 40, 60, 80, 100]` — запас под вертикальные подписи.
+
+#### Тесты
+
+- `tests/test_retrospective.py` — 116 тестов (+16): класс `TestZoneBadges`
+  (цвета плашек, серое «—», показ/скрытие оверлея, проверка видимости
+  строки, фон выделения, кэш без перерисовки, обновление при прокрутке,
+  команда скроллбара) и новые тесты гистограммы (ВЭУ в заголовке, пустое
+  состояние, вписывание заголовка в панель, вертикальные подписи, подписи
+  по реальным счётчикам, `ylim`/тики, отсутствие наложений подписей).
+- Всего — **629 тестов** (18 файлов).
+
+---
+
 ## [1.22.2] — 2026-12-30
 
 ### 📊 Журнал сканирования: компактное окно, пилюльные скроллбары, периоды графика, автоскрытие

@@ -68,6 +68,7 @@ from progress_window import (
     _HAS_PIL,
     _build_plate_image,
 )
+from ui_buttons import style_flat_button
 
 try:
     from PIL import ImageTk
@@ -289,20 +290,19 @@ class DbPathDialog:
                      text: str, bg: str, hover: str, active: str,
                      command, fg: str = FG, font=FONT_BTN,
                      parent_bg: Optional[str] = None) -> tk.Button:
-        """Прямоугольная кнопка без рамки и скруглений (border 0)."""
-        base = parent_bg if parent_bg is not None else self._bg(
-            x + width // 2, y + height // 2)
+        """Прямоугольная кнопка без рамки и скруглений (border 0).
+
+        Hover и эффект нажатия — общий стиль приложения (``ui_buttons``):
+        при наведении фон светлеет, при нажатии темнеет.
+        """
         btn = tk.Button(
             self.top, text=text, command=command, bg=bg, fg=fg,
             activebackground=active, activeforeground=fg,
             font=font, relief=tk.FLAT, bd=0, highlightthickness=0,
             padx=0, pady=0, cursor='hand2', takefocus=0,
         )
+        style_flat_button(btn, hover=hover, active=active)
         btn.place(x=x, y=y, width=width, height=height)
-        btn.bind('<Enter>', lambda _e: btn.configure(bg=hover))
-        btn.bind('<Leave>', lambda _e: btn.configure(bg=bg))
-        btn._base_bg = bg          # type: ignore[attr-defined]
-        btn._hover_bg = hover      # type: ignore[attr-defined]
         return btn
 
     def _build_body(self) -> None:

@@ -22,7 +22,7 @@ from pathlib import Path
 from datetime import datetime
 import numpy as np
 import matplotlib.pyplot as plt
-from matplotlib.widgets import Button, CheckButtons
+from matplotlib.widgets import CheckButtons
 from matplotlib.colors import to_rgb
 from matplotlib.patches import Rectangle, Polygon
 from matplotlib.lines import Line2D
@@ -43,6 +43,7 @@ from progress_window import (
     SCROLL_THUMB_W,
     SCROLL_ARROW_H,
 )
+from ui_buttons import FlatButton, style_flat_button
 from parsers.rd2_parser import RD2Parser, MultiSensorRD2Parser
 from analysis import (
     envelope_spectrum,
@@ -1450,9 +1451,14 @@ class CascadeSpectrumViewer:
                                      bottom=0.11)
 
     def _make_button(self, rect, label, color, hovercolor, fontsize=9):
-        """Плоская кнопка в серой теме: без скруглений и без рамки (border 0)."""
+        """Плоская кнопка в серой теме: без скруглений и без рамки (border 0).
+
+        ``FlatButton`` — подкласс ``matplotlib.widgets.Button`` с общим для
+        приложения press-эффектом: при нажатии фон темнеет, при отпускании
+        возвращается hover/базовый цвет.
+        """
         ax = plt.axes(rect)
-        btn = Button(ax, label, color=color, hovercolor=hovercolor)
+        btn = FlatButton(ax, label, color=color, hovercolor=hovercolor)
         ax.set_xticks([])
         ax.set_yticks([])
         for spine in ax.spines.values():
@@ -3493,21 +3499,30 @@ class CascadeSpectrumViewer:
 
         bottom = tk.Frame(win, bg=UI['bg'])
         bottom.pack(fill=tk.X, padx=8, pady=(0, 8))
-        tk.Button(bottom, text='Экспорт .md', command=self._export_conclusion,
-                  bg=UI['btn_on'], fg='white', activebackground=UI['btn_on_hover'],
-                  activeforeground='white', relief=tk.FLAT,
-                  font=('Segoe UI', 9, 'bold')).pack(side=tk.LEFT)
-        tk.Button(bottom, text='Копировать',
-                  command=lambda: self._copy_conclusion(win),
-                  bg=UI['btn_ghost'], fg='white',
-                  activebackground=UI['btn_ghost_hover'],
-                  activeforeground='white', relief=tk.FLAT,
-                  font=('Segoe UI', 9)).pack(side=tk.LEFT, padx=6)
-        tk.Button(bottom, text='Закрыть', command=win.destroy,
-                  bg=UI['btn'], fg='white',
-                  activebackground=UI['btn_hover'],
-                  activeforeground='white', relief=tk.FLAT,
-                  font=('Segoe UI', 9)).pack(side=tk.RIGHT)
+        export_btn = tk.Button(
+            bottom, text='Экспорт .md', command=self._export_conclusion,
+            bg=UI['btn_on'], fg='white', activebackground=UI['btn_on_hover'],
+            activeforeground='white', relief=tk.FLAT,
+            font=('Segoe UI', 9, 'bold'))
+        style_flat_button(export_btn, hover=UI['btn_on_hover'])
+        export_btn.pack(side=tk.LEFT)
+        copy_btn = tk.Button(
+            bottom, text='Копировать',
+            command=lambda: self._copy_conclusion(win),
+            bg=UI['btn_ghost'], fg='white',
+            activebackground=UI['btn_ghost_hover'],
+            activeforeground='white', relief=tk.FLAT,
+            font=('Segoe UI', 9))
+        style_flat_button(copy_btn, hover=UI['btn_ghost_hover'])
+        copy_btn.pack(side=tk.LEFT, padx=6)
+        close_btn = tk.Button(
+            bottom, text='Закрыть', command=win.destroy,
+            bg=UI['btn'], fg='white',
+            activebackground=UI['btn_hover'],
+            activeforeground='white', relief=tk.FLAT,
+            font=('Segoe UI', 9))
+        style_flat_button(close_btn, hover=UI['btn_hover'])
+        close_btn.pack(side=tk.RIGHT)
 
         refresh()
         win.mainloop()

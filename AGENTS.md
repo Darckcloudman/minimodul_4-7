@@ -32,7 +32,7 @@ python -c "import kubatron; print(kubatron.__version__)"
 python -m pytest -q --no-header -p no:cacheprovider
 ```
 
-Ожидается версия **1.22.2** и 613 зелёных тестов.
+Ожидается версия **1.22.4** и 651 зелёный тест.
 
 ## Жёсткие правила
 

@@ -46,6 +46,7 @@ from kubatron.monitor import (
     scale_fraction,
 )
 from kubatron.store import Store, zone_thresholds
+from ui_buttons import style_flat_button
 
 # Светло-серая палитра — как в главном окне и окне Retrospective
 BG = '#3C4043'
@@ -179,6 +180,7 @@ class MonitorWindow:
             activeforeground='white', font=('Segoe UI', 9, 'bold'),
             relief=tk.FLAT, padx=12, pady=3,
         )
+        style_flat_button(self.refresh_btn, hover='#4DB6AC', active='#00695C')
         self.refresh_btn.pack(side=tk.RIGHT)
         tk.Label(
             top, text='Автообновление при изменении БД', bg=BG, fg='#78909C',
@@ -254,6 +256,7 @@ class MonitorWindow:
             font=('Segoe UI', 8, 'bold'), relief=tk.FLAT, padx=10,
             state=tk.DISABLED,
         )
+        style_flat_button(self.retro_btn, hover='#AB47BC', active='#4A148C')
         self.retro_btn.pack(side=tk.RIGHT)
 
         self.detail_hint = tk.Label(

@@ -437,6 +437,35 @@ zlabel_pad = 15
   сканов за 1/7/30 суток (`scan_*_1d/7d/30d` в `Store.journal_stats`);
   автоскрытие по `FocusOut` (отложенная проверка `_check_journal_focus`)
   и клику по окну Retrospective вне журнала.
+- **Retrospective v1.22.3** — цветные бейджи зон в выделенной строке
+  таблицы: оверлей `tk.Canvas` (`_zone_badges`) поверх ячейки «Зоны 01–08»
+  (`ttk.Treeview` не красит часть текста ячейки), 8 плашек со скошенными
+  углами: буква и рамка цветом зоны (`ZONE_BADGE_COLORS`), тёмный фон
+  `ZONE_BADGE_BG`, серое «—» для `NOT_COMPUTED`; фон Canvas под цвет строки
+  (`ZONE_BADGE_SELECTED_BG` для выделения, `ZONE_TAG_BG` по тегу
+  `zone_B/C/D`); показ только для видимой целиком строки
+  (`_zone_badge_bbox`), обновление при прокрутке (`_on_tree_wheel`,
+  `_on_table_scroll`), ресайзе (`<Configure>`) и выборе; кэш без
+  перерисовки при той же записи/размере. Заголовок гистограммы —
+  `WTG1 — Статистика зон A/B/C/D (записей: N)` (`_zone_hist_title`);
+  числа над столбцами — вертикальные (`HIST_BAR_LABEL_ROTATION = 90`),
+  из реальных счётчиков, `HIST_YLIM_TOP = 125`, тики 0…100.
+- **Retrospective v1.22.4** — бейджи зон при прокрутке: раскладка
+  `ttk.Treeview` обновляется на idle, поэтому прокрутка идёт через
+  `_scroll_tree` (сравнение `yview()` до/после, `_hide_zone_badges_keep_cache`,
+  `_schedule_zone_badges_update` → `after_idle` с коалесценцией, возврат по
+  новому `bbox` без перерисовки, отмена job в `_hide_zone_badges`/`close()`);
+  цифры гистограммы — `HIST_BAR_LABEL_PADDING = 2` (≈ 2.8 px).
+- **Единый стиль кнопок v1.22.4** — `ui_buttons.py`: `lighten`/`darken`,
+  `style_flat_button(btn, hover, active)` (tk.Button: `relief=FLAT`, `bd=0`,
+  hover светлее, нажатие темнее, disabled не реагирует),
+  `set_button_base(btn, color, hover, active)` (программная смена базового
+  цвета — шестерёнка, фильтр журнала), `FlatButton(matplotlib.widgets.Button)`
+  (press-эффект `darken(color)`, синхронная отрисовка через blit/перерисовку
+  холста, `eventson=False` — без эффекта). Используется
+  в `retrospective_window.py`, `db_dialog.py`, `monitor_window.py`, `main.py`
+  (все кнопки главного окна через `_make_button`); `progress_window.py` —
+  свои картинки normal/hover/active/disabled.
 
 ---
 

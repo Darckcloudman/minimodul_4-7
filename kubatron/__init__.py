@@ -21,4 +21,4 @@
 проверяет, что README, CHANGELOG, KODA.md и docs/STATUS.md не разошлись.
 """
 
-__version__ = '1.22.2'
+__version__ = '1.22.4'

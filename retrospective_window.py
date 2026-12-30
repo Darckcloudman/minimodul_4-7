@@ -62,6 +62,7 @@ from progress_window import (
     SCROLL_ARROW, SCROLL_ARROW_DIM, SCROLL_ARROW_H, SCROLL_ARROW_HOVER,
     SCROLL_THUMB, SCROLL_THUMB_HOVER, SCROLL_THUMB_W, SCROLL_W,
 )
+from ui_buttons import set_button_base, style_flat_button
 
 # Цвета 8 датчиков: одинаковые на графике, в полосе под чекбоксом и в подписи
 SENSOR_COLORS = {
@@ -89,6 +90,25 @@ SENSOR_TEXT_COLORS = {
 
 # Цвета зон ISO — палитра индикатора зон окна Monitor (ZONE_BAR_COLORS)
 ZONE_COLORS = {'A': '#4CAF50', 'B': '#FDD835', 'C': '#FB8C00', 'D': '#E53935'}
+
+# Бейджи зон в выделенной строке таблицы (оверлей поверх колонки «Зоны 01–08»)
+ZONE_BADGE_COLORS = {
+    'A': '#66BB6A', 'B': '#FDD835', 'C': '#FFA726', 'D': '#EF5350',
+}
+ZONE_BADGE_BG = '#263238'               # тёмная плашка бейджа
+ZONE_BADGE_NOT_COMPUTED = '#9E9E9E'     # «—» для NOT_COMPUTED
+ZONE_BADGE_FONT = ('Consolas', 8, 'bold')
+ZONE_BADGE_GAP = 1                      # зазор между плашками, px
+ZONE_BADGE_PAD = 1                      # отступ от краёв ячейки, px
+ZONE_BADGE_SELECTED_BG = '#4C5A63'      # фон выделенной строки (style.map)
+ZONE_TAG_BG = {                         # фон строки по худшей зоне
+    'zone_B': '#3A3520', 'zone_C': '#4A2B12', 'zone_D': '#4A1818',
+}
+# Вертикальные цифры значений над столбцами гистограммы зон
+HIST_BAR_LABEL_ROTATION = 90
+HIST_BAR_LABEL_FONT_SIZE = 6.5
+HIST_BAR_LABEL_PADDING = 2              # отступ от столбца, pt (~2.8 px при dpi=100)
+HIST_YLIM_TOP = 125                     # запас под вертикальные подписи
 
 BG = '#3C4043'
 FG = '#ECEFF1'
@@ -621,6 +641,7 @@ class RetrospectiveWindow:
         self._journal_cache: Dict[str, Any] = {}
         self._journal_tick_job: Optional[str] = None
         self._journal_focus_job: Optional[str] = None
+        self._zone_badges_job: Optional[str] = None
         self._journal_cards: Dict[str, tk.Frame] = {}
         self._journal_card_labels: Dict[str, List[tk.Label]] = {}
         self._journal_ready = False
@@ -684,6 +705,7 @@ class RetrospectiveWindow:
             highlightthickness=0, padx=4, pady=0, cursor='hand2', takefocus=0,
             width=3,
         )
+        style_flat_button(self.gear_btn, hover=GEAR_HOVER, active='#465056')
         self.gear_btn.grid(row=0, column=0, sticky='n', padx=(0, 4), pady=1)
         attach_tooltip(self.gear_btn, 'Выбор файла базы данных SQLite')
 
@@ -692,6 +714,7 @@ class RetrospectiveWindow:
             bg='#00897B', activebackground='#4DB6AC', activeforeground='white',
             **compact_btn,
         )
+        style_flat_button(self.check_btn, hover='#4DB6AC', active='#00695C')
         self.check_btn.grid(row=0, column=1, sticky='ew', padx=2, pady=1)
         attach_tooltip(
             self.check_btn,
@@ -702,6 +725,7 @@ class RetrospectiveWindow:
             bg='#2196F3', activebackground='#1976D2', activeforeground='white',
             **compact_btn,
         )
+        style_flat_button(self.path_btn, hover='#42A5F5', active='#1976D2')
         self.path_btn.grid(row=1, column=1, sticky='ew', padx=2, pady=1)
         attach_tooltip(
             self.path_btn, 'Папка архивных записей сервера диагностики')
@@ -711,6 +735,7 @@ class RetrospectiveWindow:
             bg='#455A64', activebackground='#607D8B', activeforeground='white',
             **compact_btn,
         )
+        style_flat_button(self.scan_log_btn, hover='#607D8B', active='#37474F')
         self.scan_log_btn.grid(row=2, column=1, sticky='ew', padx=2, pady=1)
         attach_tooltip(self.scan_log_btn,
                        'Журнал сканирования и занесений в БД')
@@ -803,6 +828,7 @@ class RetrospectiveWindow:
             activebackground='#1976D2', activeforeground='white',
             font=('Segoe UI', 9, 'bold'), relief=tk.FLAT, padx=12,
         )
+        style_flat_button(self.refresh_btn, hover='#42A5F5', active='#1976D2')
         self.refresh_btn.pack(side=tk.LEFT, padx=(28, 6))
         self.export_btn = tk.Button(
             top, text='Экспорт CSV', command=self._export_csv_dialog,
@@ -810,6 +836,7 @@ class RetrospectiveWindow:
             activeforeground='white', font=('Segoe UI', 9, 'bold'),
             relief=tk.FLAT, padx=10,
         )
+        style_flat_button(self.export_btn, hover='#607D8B', active='#37474F')
         self.export_btn.pack(side=tk.LEFT)
 
         # Полоса режимов: 2 чекбокса + фильтр по датам + сброс
@@ -841,18 +868,22 @@ class RetrospectiveWindow:
             bg=PANEL_BG, fg=FG, insertbackground=FG, relief=tk.FLAT,
             font=('Consolas', 9),
         ).pack(side=tk.LEFT, padx=(4, 4))
-        tk.Button(
+        apply_btn = tk.Button(
             options, text='Применить', command=self._apply_date_filter,
             bg='#455A64', fg='white', activebackground='#607D8B',
             activeforeground='white', font=('Segoe UI', 8),
             relief=tk.FLAT, padx=8, pady=0,
-        ).pack(side=tk.LEFT, padx=(2, 6))
-        tk.Button(
+        )
+        style_flat_button(apply_btn, hover='#607D8B', active='#37474F')
+        apply_btn.pack(side=tk.LEFT, padx=(2, 6))
+        reset_btn = tk.Button(
             options, text='Сброс', command=self._reset_view,
             bg='#455A64', fg='white', activebackground='#607D8B',
             activeforeground='white', font=('Segoe UI', 8),
             relief=tk.FLAT, padx=8, pady=0,
-        ).pack(side=tk.LEFT)
+        )
+        style_flat_button(reset_btn, hover='#607D8B', active='#37474F')
+        reset_btn.pack(side=tk.LEFT)
 
         self.chart_frame = tk.Frame(self.root, bg=BG)
         self.chart_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=4)
@@ -939,17 +970,26 @@ class RetrospectiveWindow:
                              stretch=False)
 
         self.table_scrollbar = _PillScrollbar(
-            self.table_box, command=self.tree.yview)
+            self.table_box, command=self._on_table_scroll)
         self.tree.configure(yscrollcommand=self.table_scrollbar.set)
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.table_scrollbar.pack(side=tk.RIGHT, fill=tk.Y,
                                   padx=(0, 2), pady=2)
         self.tree.bind('<MouseWheel>', self._on_tree_wheel)
-        self.tree.tag_configure('zone_B', background='#3A3520')
-        self.tree.tag_configure('zone_C', background='#4A2B12')
-        self.tree.tag_configure('zone_D', background='#4A1818')
+        for tag, color in ZONE_TAG_BG.items():
+            self.tree.tag_configure(tag, background=color)
         self.tree.tag_configure('nodata', foreground='#9E9E9E')
         self.tree.bind('<<TreeviewSelect>>', self._on_tree_select)
+        # Оверлей цветных бейджей зон в выделенной строке (колонка «Зоны 01–08»):
+        # ttk.Treeview не умеет красить часть текста ячейки, поэтому поверх
+        # ячейки размещается Canvas с 8 плашками цвета зон.
+        self._zone_badges = tk.Canvas(
+            self.tree, bg=ZONE_BADGE_SELECTED_BG, highlightthickness=0, bd=0)
+        self._zone_badges.bind('<Button-1>', lambda _e: self.tree.focus_set())
+        self._zone_badge_items: List[Tuple[int, str, int, int]] = []
+        self._zone_badge_record_id: Optional[int] = None
+        self._zone_badge_size: Tuple[int, int] = (0, 0)
+        self.tree.bind('<Configure>', self._on_tree_configure, add='+')
 
         self.hist_fig = Figure(figsize=(4.4, 2.4), dpi=100, facecolor=HIST_BG)
         self.hist_ax = self.hist_fig.add_subplot(111)
@@ -1052,12 +1092,14 @@ class RetrospectiveWindow:
             command=lambda: self._set_journal_filter(None),
             bg='#00897B', activebackground='#4DB6AC', activeforeground='white',
             **journal_btn)
+        style_flat_button(self.all_wtg_btn, hover='#4DB6AC', active='#00695C')
         self.all_wtg_btn.pack(side=tk.LEFT, padx=(0, 4))
         self.wtg_btn = tk.Button(
             filter_row, text='WTG…',
             command=self._toggle_journal_wtg_filter,
             bg='#455A64', activebackground='#607D8B', activeforeground='white',
             **journal_btn)
+        style_flat_button(self.wtg_btn, hover='#607D8B', active='#37474F')
         self.wtg_btn.pack(side=tk.LEFT)
         attach_tooltip(
             self.wtg_btn,
@@ -1342,13 +1384,17 @@ class RetrospectiveWindow:
         active_all = self._journal_wtg is None
         active_wtg = self._journal_wtg is not None
         try:
-            self.all_wtg_btn.config(
-                bg='#00897B' if active_all else '#455A64',
-                activebackground='#4DB6AC' if active_all else '#607D8B')
-            self.wtg_btn.config(
-                text=self._wtg or 'WTG…',
-                bg='#00897B' if active_wtg else '#455A64',
-                activebackground='#4DB6AC' if active_wtg else '#607D8B')
+            set_button_base(
+                self.all_wtg_btn,
+                '#00897B' if active_all else '#455A64',
+                hover='#4DB6AC' if active_all else '#607D8B',
+                active='#00695C' if active_all else '#37474F')
+            self.wtg_btn.config(text=self._wtg or 'WTG…')
+            set_button_base(
+                self.wtg_btn,
+                '#00897B' if active_wtg else '#455A64',
+                hover='#4DB6AC' if active_wtg else '#607D8B',
+                active='#00695C' if active_wtg else '#37474F')
         except tk.TclError:
             pass
 
@@ -1975,8 +2021,9 @@ class RetrospectiveWindow:
         self._gear_connected = ok
         bg = GEAR_BG if ok else GEAR_DISCONNECTED_BG
         hover = GEAR_HOVER if ok else GEAR_DISCONNECTED_HOVER
+        active = '#465056' if ok else '#9C463D'
         try:
-            self.gear_btn.configure(bg=bg, activebackground=hover)
+            set_button_base(self.gear_btn, bg, hover=hover, active=active)
         except tk.TclError:
             pass
         tooltip = getattr(self.gear_btn, '_tooltip', None)
@@ -2181,7 +2228,8 @@ class RetrospectiveWindow:
         except Exception:
             pass
         for job in (self._scan_events_job, self._scan_tick_job,
-                    self._journal_tick_job, self._journal_focus_job):
+                    self._journal_tick_job, self._journal_focus_job,
+                    self._zone_badges_job):
             if job is not None:
                 try:
                     self.root.after_cancel(job)
@@ -2191,6 +2239,7 @@ class RetrospectiveWindow:
         self._scan_tick_job = None
         self._journal_tick_job = None
         self._journal_focus_job = None
+        self._zone_badges_job = None
         try:
             self.store.close()
         except Exception:
@@ -2484,6 +2533,7 @@ class RetrospectiveWindow:
         self._sync_scrollbar()
         self.fig.tight_layout()
         self.canvas.draw_idle()
+        self._update_zone_badges()
 
     def _draw_year_boundaries(
         self,
@@ -2767,6 +2817,10 @@ class RetrospectiveWindow:
             if self._vline is not None:
                 self._vline.set_visible(True)
             self.canvas.draw_idle()
+        self._update_zone_badges()
+        # ttk.Treeview перерисовывает строки отложенно — после idle
+        # уточняем позицию оверлея по актуальному bbox
+        self._schedule_zone_badges_update()
 
     def _clear_highlight(self, reset_selection: bool = False) -> None:
         """Снять подсветку, скрыть hover-точку и вернуть цвета линиям."""
@@ -2777,6 +2831,7 @@ class RetrospectiveWindow:
             self._highlight.set_visible(False)
         if self._vline is not None:
             self._vline.set_visible(False)
+        self._hide_zone_badges()
         if reset_selection:
             try:
                 selection = self.tree.selection()
@@ -2784,6 +2839,196 @@ class RetrospectiveWindow:
                     self.tree.selection_remove(*selection)
             except tk.TclError:
                 pass
+
+    # ------------------------------------------------------------------
+    # Бейджи зон в выделенной строке таблицы (оверлей Canvas)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _rounded_rect(canvas: tk.Canvas, x0: float, y0: float, x1: float,
+                      y1: float, radius: float, **kwargs: Any) -> int:
+        """Плашка со скошенными углами на Canvas (8 точек, без smooth).
+
+        ``smooth=True`` выпячивает кривую за контрольные точки и съедает
+        зазор между соседними плашками, поэтому углы просто срезаны.
+        """
+        r = max(0.0, min(radius, (x1 - x0) / 2.0, (y1 - y0) / 2.0))
+        points = [
+            x0 + r, y0, x1 - r, y0,
+            x1, y0 + r, x1, y1 - r,
+            x1 - r, y1, x0 + r, y1,
+            x0, y1 - r, x0, y0 + r,
+        ]
+        return canvas.create_polygon(points, **kwargs)
+
+    def _render_zone_badges(self, canvas: tk.Canvas,
+                            zones: Sequence[str], width: int,
+                            height: int) -> List[Tuple[int, str, int, int]]:
+        """Нарисовать 8 плашек зон в ячейке ``width×height``.
+
+        Возвращает список ``(датчик, зона, id_текста, id_плашки)``.
+        Буква и рамка — цветом зоны (``ZONE_BADGE_COLORS``), фон плашки
+        тёмный (``ZONE_BADGE_BG``); для ``NOT_COMPUTED`` — серое «—».
+        """
+        canvas.delete('all')
+        items: List[Tuple[int, str, int, int]] = []
+        count = 8
+        inner_w = int(width) - 2 * ZONE_BADGE_PAD
+        cell_w = (inner_w - (count - 1) * ZONE_BADGE_GAP) / count
+        if cell_w <= 1 or height <= 2 * ZONE_BADGE_PAD:
+            return items
+        y0 = float(ZONE_BADGE_PAD)
+        y1 = float(int(height) - ZONE_BADGE_PAD)
+        radius = min(3.0, cell_w / 4.0, (y1 - y0) / 4.0)
+        for index in range(count):
+            zone = zones[index] if index < len(zones) else 'NOT_COMPUTED'
+            color = ZONE_BADGE_COLORS.get(zone, ZONE_BADGE_NOT_COMPUTED)
+            text = zone if zone in ZONE_BADGE_COLORS else '—'
+            x0 = ZONE_BADGE_PAD + index * (cell_w + ZONE_BADGE_GAP)
+            x1 = x0 + cell_w
+            rect = self._rounded_rect(
+                canvas, x0, y0, x1, y1, radius,
+                fill=ZONE_BADGE_BG, outline=color)
+            label = canvas.create_text(
+                (x0 + x1) / 2.0, (y0 + y1) / 2.0,
+                text=text, fill=color, font=ZONE_BADGE_FONT)
+            items.append((index + 1, zone, label, rect))
+        return items
+
+    def _zone_badge_bbox(self, iid: str) -> Optional[Tuple[int, int, int, int]]:
+        """bbox ячейки «Зоны 01–08», если строка видна целиком; иначе None."""
+        try:
+            bbox = self.tree.bbox(iid, 'zones')
+        except tk.TclError:
+            return None
+        if not bbox:
+            return None
+        x, y, width, height = (int(v) for v in bbox)
+        if width <= 2 or height <= 2:
+            return None
+        try:
+            cx = x + width // 2
+            if self.tree.identify_region(cx, y + 1) == 'heading':
+                return None
+            if self.tree.identify_region(cx, y + height - 1) in ('nothing', ''):
+                return None
+        except tk.TclError:
+            pass
+        return x, y, width, height
+
+    def _zone_badge_row_bg(self, iid: str) -> str:
+        """Фон ячейки под оверлеем: выделенная строка или фон тега зоны."""
+        try:
+            if iid in self.tree.selection():
+                return ZONE_BADGE_SELECTED_BG
+            tags = self.tree.item(iid, 'tags') or ()
+        except tk.TclError:
+            return PANEL_BG
+        for tag in tags:
+            if tag in ZONE_TAG_BG:
+                return ZONE_TAG_BG[tag]
+        return PANEL_BG
+
+    def _hide_zone_badges(self) -> None:
+        """Скрыть оверлей бейджей зон и отменить отложенное обновление."""
+        self._cancel_zone_badges_job()
+        self._zone_badge_record_id = None
+        self._zone_badge_size = (0, 0)
+        canvas = getattr(self, '_zone_badges', None)
+        if canvas is None:
+            return
+        try:
+            canvas.place_forget()
+        except tk.TclError:
+            pass
+
+    def _hide_zone_badges_keep_cache(self) -> None:
+        """Спрятать оверлей на время прокрутки, сохранив содержимое Canvas."""
+        canvas = getattr(self, '_zone_badges', None)
+        if canvas is None:
+            return
+        try:
+            canvas.place_forget()
+        except tk.TclError:
+            pass
+
+    def _cancel_zone_badges_job(self) -> None:
+        """Отменить отложенное обновление бейджей (если запланировано)."""
+        job = getattr(self, '_zone_badges_job', None)
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except (tk.TclError, ValueError):
+                pass
+            self._zone_badges_job = None
+
+    def _schedule_zone_badges_update(self) -> None:
+        """Пересчитать позицию бейджей после idle (bbox уже актуален).
+
+        Вызывается после прокрутки/ресайза/see(): ttk.Treeview применяет
+        новую раскладку строк отложенно, поэтому синхронный bbox даёт
+        старые координаты и оверлей «съезжает» на соседнюю строку.
+        Серия событий колеса/драга коалесцируется в один вызов.
+        """
+        if getattr(self, '_zone_badges', None) is None:
+            return
+        self._cancel_zone_badges_job()
+        try:
+            self._zone_badges_job = self.root.after_idle(
+                self._run_zone_badges_update)
+        except tk.TclError:
+            self._zone_badges_job = None
+
+    def _run_zone_badges_update(self) -> None:
+        self._zone_badges_job = None
+        self._update_zone_badges()
+
+    def _update_zone_badges(self) -> None:
+        """Показать/скрыть бейджи зон в выделенной строке таблицы."""
+        canvas = getattr(self, '_zone_badges', None)
+        if canvas is None:
+            return
+        rec_id = self._selected_record_id
+        rec = self._record_by_id.get(rec_id) if rec_id is not None else None
+        if rec is None:
+            self._hide_zone_badges()
+            return
+        iid = str(rec_id)
+        try:
+            exists = self.tree.exists(iid)
+        except tk.TclError:
+            exists = False
+        if not exists:
+            self._hide_zone_badges()
+            return
+        bbox = self._zone_badge_bbox(iid)
+        if bbox is None:
+            self._hide_zone_badges()
+            return
+        x, y, width, height = bbox
+        bg = self._zone_badge_row_bg(iid)
+        same = (self._zone_badge_record_id == rec_id
+                and self._zone_badge_size == (width, height))
+        try:
+            canvas.configure(bg=bg)
+            if same:
+                if canvas.place_info():
+                    canvas.place_configure(x=x, y=y, width=width, height=height)
+                else:
+                    # Оверлей был спрятан на время прокрутки — вернуть
+                    canvas.place(x=x, y=y, width=width, height=height)
+                    tk.Misc.tkraise(canvas)
+                return
+            self._zone_badge_record_id = rec_id
+            self._zone_badge_size = (width, height)
+            self._zone_badge_items = self._render_zone_badges(
+                canvas, list(rec.zones()), width, height)
+            canvas.place(x=x, y=y, width=width, height=height)
+            # Canvas.tkraise переопределён как tag_raise — поднимаем окно
+            # виджета через базовый Misc.tkraise
+            tk.Misc.tkraise(canvas)
+        except tk.TclError:
+            self._zone_badge_record_id = None
+            self._zone_badge_size = (0, 0)
 
     def _hide_hover_marker(self, draw: bool = True) -> None:
         """Скрыть точку под курсором."""
@@ -2905,6 +3150,8 @@ class RetrospectiveWindow:
         self.tree.see(iid)
         self._selected_record_id = int(rec.id)
         self._start_highlight()
+        # bbox строки после see() пересчитывается отложенно
+        self._schedule_zone_badges_update()
 
     def _on_chart_click(self, event) -> None:
         """Клик по точке графика → строка таблицы; двойной клик → сброс.
@@ -2977,15 +3224,42 @@ class RetrospectiveWindow:
         return '; '.join(
             '—' if v is None else f'{v:.2f}' for v in rec.velocities())
 
+    def _scroll_tree(self, scroll: Any) -> None:
+        """Прокрутить таблицу: спрятать бейджи и пересчитать их после idle.
+
+        Синхронный ``bbox`` сразу после ``yview``/``yview_scroll`` отдаёт
+        старые координаты (ttk.Treeview перерисовывает строки отложенно),
+        поэтому оверлей на время прокрутки скрывается, а показывается
+        заново уже по актуальному ``bbox`` после idle.
+        """
+        try:
+            before = self.tree.yview()
+            scroll()
+            after = self.tree.yview()
+        except tk.TclError:
+            return
+        if before != after:
+            self._hide_zone_badges_keep_cache()
+        self._schedule_zone_badges_update()
+
     def _on_tree_wheel(self, event: Any) -> None:
         """Прокрутка таблицы колесом мыши."""
         try:
             steps = int(-event.delta / 120) or (-1 if event.delta > 0 else 1)
-            self.tree.yview_scroll(steps * 3, 'units')
-        except tk.TclError:
-            pass
+        except (TypeError, ValueError):
+            steps = 1
+        self._scroll_tree(lambda: self.tree.yview_scroll(steps * 3, 'units'))
+
+    def _on_table_scroll(self, *args: Any) -> None:
+        """Команда скроллбара таблицы: прокрутка + перепозиционирование бейджей."""
+        self._scroll_tree(lambda: self.tree.yview(*args))
+
+    def _on_tree_configure(self, _event: Any = None) -> None:
+        """Ресайз таблицы: пересчитать позицию оверлея бейджей."""
+        self._schedule_zone_badges_update()
 
     def _fill_table(self) -> None:
+        self._hide_zone_badges()
         for item in self.tree.get_children():
             self.tree.delete(item)
         self._record_by_id = {int(rec.id): rec for rec in self._records}
@@ -3034,11 +3308,20 @@ class RetrospectiveWindow:
         self._zone_total = len(self._records)
         self._draw_zone_histogram()
 
+    def _zone_hist_title(self, total: int) -> str:
+        """Заголовок гистограммы: номер ВЭУ + статистика зон + записей."""
+        wtg = self._wtg or '—'
+        if total > 0:
+            return f'{wtg} — Статистика зон A/B/C/D (записей: {total})'
+        return f'{wtg} — Статистика зон A/B/C/D'
+
     def _draw_zone_histogram(self) -> None:
         """Гистограмма: 8 групп × 4 столбца (доля записей, %) + «н/д N».
 
         Тёмная палитра индикатора зон окна Monitor: фон панели, тёмное поле
         шкал, белый шрифт, цвета зон A/B/C/D как ZONE_BAR_COLORS.
+        Числа над столбцами — вертикальные (rotation=90), чтобы не
+        перекрывать шкалы и соседние столбцы.
         """
         ax = self.hist_ax
         ax.clear()
@@ -3052,7 +3335,7 @@ class RetrospectiveWindow:
                     color=FG, fontsize=9)
             ax.set_xticks([])
             ax.set_yticks([])
-            ax.set_title('Статистика зон A/B/C/D', fontsize=9,
+            ax.set_title(self._zone_hist_title(0), fontsize=9,
                          fontweight='bold', pad=6, color=FG)
             self.hist_fig.subplots_adjust(left=0.10, right=0.98,
                                           top=0.86, bottom=0.30)
@@ -3067,11 +3350,11 @@ class RetrospectiveWindow:
             offsets = [x + (zi - 1.5) * width for x in xs]
             bars = ax.bar(offsets, values, width=width, color=ZONE_COLORS[zone],
                           label=zone, edgecolor='none', zorder=2)
+            labels = [str(count) if count > 0 else '' for count in counts]
             ax.bar_label(
-                bars,
-                fmt=lambda v: (str(int(round(v * total / 100.0)))
-                               if v > 0 else ''),
-                fontsize=7, padding=2, color=FG,
+                bars, labels=labels, rotation=HIST_BAR_LABEL_ROTATION,
+                fontsize=HIST_BAR_LABEL_FONT_SIZE,
+                padding=HIST_BAR_LABEL_PADDING, label_type='edge', color=FG,
             )
             for rect, sid in zip(bars, xs):
                 self._hist_bars[(sid, zone)] = rect
@@ -3081,8 +3364,9 @@ class RetrospectiveWindow:
                            color=FG)
         ax.set_ylabel('Доля записей, %', fontsize=8, color=FG)
         ax.set_xlabel('Датчики', fontsize=8, labelpad=2, color=FG)
-        ax.set_ylim(0, 110)
-        ax.set_title(f'Статистика зон A/B/C/D (записей: {total})',
+        ax.set_ylim(0, HIST_YLIM_TOP)
+        ax.set_yticks([0, 20, 40, 60, 80, 100])
+        ax.set_title(self._zone_hist_title(total),
                      fontsize=9, fontweight='bold', pad=6, color=FG)
         ax.set_axisbelow(True)
         ax.grid(True, axis='y', color=HIST_GRID, alpha=0.55)
