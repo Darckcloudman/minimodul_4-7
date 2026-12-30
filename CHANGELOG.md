@@ -191,6 +191,100 @@
 
 ---
 
+## [1.22.2] — 2026-12-30
+
+### 📊 Журнал сканирования: компактное окно, пилюльные скроллбары, периоды графика, автоскрытие
+
+#### Окно журнала (`retrospective_window.py`)
+
+- Размер окна уменьшен по высоте: `JOURNAL_WINDOW_SIZE = '1180x570'`,
+  `JOURNAL_WINDOW_MIN = (980, 470)`; нижние отступы поджаты
+  (`pady=(2, 4)`), стартовая высота `scan_log_text` и `details_tree`
+  уменьшена с 8 до 6 строк.
+- «Всего в БД: N записей» перенесено из строки итогов в левую панель
+  `stats_panel` под кнопки «Все ВЭУ» / «WTG…» (выравнивание по левому
+  краю); в строке итогов остались только сводка периода и подсказка.
+- Лог событий и таблица «Детали дня» используют `_PillScrollbar`
+  (ползунок-«пилюля», стрелки ▲/▼, hover, приглушение при отсутствии
+  прокрутки, колесо мыши) — как таблица Retrospective и список архивов;
+  ссылки сохранены в `scan_log_scroll` и `details_scroll`.
+- Тултип столбца графика — компактный, в две строки:
+  `ДД.ММ.ГГГГ\nN записей` (`linespacing=1.05`, `xytext=(6, 6)`);
+  вне диапазона столбцов тултип скрывается, а не прижимается к крайнему.
+- Карточки-виджеты «СЕГОДНЯ» / «ЗА 7 ДНЕЙ» / «ЗА 30 ДНЕЙ»:
+  - hover — фон светлеет (`JOURNAL_CARD_HOVER = '#3A4046'`, у активной
+    `JOURNAL_CARD_ACTIVE_HOVER = '#41545E'`), уход возвращает фон;
+    `<Leave>` на подписи не сбрасывает hover, пока курсор над карточкой
+    (`_journal_card_contains` по `winfo_containing`);
+  - клик по карточке (или её подписи) выбирает период графика
+    (`_select_journal_period`): `'day'` / `'week'` / `'month'`;
+    активная карточка — фон `JOURNAL_CARD_ACTIVE_BG = '#37474F'` и
+    рамка `JOURNAL_CARD_ACTIVE_BORDER = '#4DB6AC'`;
+  - период по умолчанию — `'month'` (30 суток), как раньше.
+- График перестраивается под период (`JOURNAL_PERIOD_DAYS`,
+  `JOURNAL_PERIOD_TITLES`, `JOURNAL_PERIOD_EMPTY`,
+  `JOURNAL_PERIOD_BAR_WIDTH`):
+  - «сутки» — 1 столбец (`width=0.45`), `xlim=(-0.6, 0.6)`, подпись оси
+    полной датой `ДД.ММ.ГГГГ`, пустое состояние «за сутки записей нет»;
+  - «7 дней» — 7 столбцов (`width=0.6`), все 7 дат на оси, «за 7 дней
+    записей нет»;
+  - «30 дней» — 30 столбцов (`width=0.72`), тики каждые 5 дней + последний,
+    «за 30 дней записей нет»;
+  - заголовок и подпись `period_note` показывают диапазон видимого среза
+    (`_journal_range_text`: одна дата или `ДД.ММ.ГГГГ — ДД.ММ.ГГГГ`).
+- Период и фильтр ВЭУ работают совместно: `_set_journal_filter` не
+  сбрасывает период; смена периода не делает новый запрос в БД (статистика
+  из `_journal_cache`); выбранный день вне видимого среза сбрасывается,
+  «Детали дня» очищаются; клик/наведение на столбцы работают в пределах
+  видимого среза.
+- Строка итогов формируется по выбранному периоду: «За сутки» / «За 7
+  дней» / «За 30 дней» с диапазоном и сутками `00:00–00:00`; для «Все ВЭУ»
+  дубли/ошибки берутся из `scan_*_1d/7d/30d`, для выбранной ВЭУ —
+  «дубли/ошибки: —»; количество записей — сумма видимого среза.
+- Автоскрытие журнала:
+  - `win.bind('<FocusOut>', _on_journal_focus_out)` ставит отложенную
+    проверку `_check_journal_focus` (задержка `JOURNAL_FOCUS_DELAY_MS = 80`):
+    фокус вне окна журнала или `None` → `_hide_scan_log()`;
+  - клик по окну Retrospective вне журнала (`_on_root_click_hide_journal`)
+    скрывает журнал; клик по кнопке `scan_log_btn` — исключение (отменяет
+    отложенную проверку, кнопка сама переключает журнал);
+  - при показе `_toggle_scan_log` активирует окно (`focus_force`);
+  - `_hide_scan_log` отменяет `_journal_focus_job` и скрывает тултипы
+    журнала; `close()` отменяет `_journal_focus_job` вместе с прочими
+    таймерами.
+
+#### Хранилище (`kubatron/store/store.py`)
+
+- `Store.journal_stats()` считает итоги `scan_runs` по срезам
+  `GROUP BY day` и возвращает новые ключи `scan_added_1d`,
+  `scan_duplicates_1d`, `scan_errors_1d`, `scan_added_7d`,
+  `scan_duplicates_7d`, `scan_errors_7d`; ключи `scan_*_30d` сохранены
+  (обратная совместимость). При фильтре по ВЭУ агрегаты сканов нулевые,
+  как и раньше.
+
+#### Тесты
+
+- `tests/test_retrospective.py` — 100 тестов (+11): обновлены
+  `test_journal_window_layout` (пилюльные скроллбары, расположение
+  «Всего в БД») и `test_journal_hover_tooltip` (две строки, без
+  `(00:00–00:00)`, скрытие вне столбцов); добавлены
+  `test_journal_period_switch_changes_bars_and_xlim`,
+  `test_journal_period_empty_state`,
+  `test_journal_period_resets_out_of_range_day`,
+  `test_journal_period_filter_combination`,
+  `test_journal_period_switch_uses_cache`,
+  `test_journal_card_hover_and_active_style`,
+  `test_journal_auto_hide_on_focus_out`,
+  `test_journal_focus_out_schedules_check`,
+  `test_journal_auto_hide_on_root_click`,
+  `test_journal_close_cancels_focus_job`,
+  `test_journal_pill_scrollbars_scroll`.
+- `tests/test_store.py` — 57 тестов (+1):
+  `test_journal_stats_scan_runs_periods` (срезы 1/7/30 суток).
+- Всего — **613 тестов** (18 файлов).
+
+---
+
 ## [1.22.1] — 2026-12-29
 
 ### 🪟 Окно «Настройка подключения БД» по макету (460×310, версия SQLite, кнопки в один ряд)

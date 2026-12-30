@@ -108,8 +108,29 @@ JOURNAL_BAR_SELECTED = '#FFB74D'    # выбранный день (клик по
 JOURNAL_DAY_SPAN = '00:00–00:00'    # календарные локальные сутки
 JOURNAL_DETAILS_LIMIT = 500         # строк в панели «Детали дня»
 JOURNAL_REFRESH_MS = 60000          # обновление открытого журнала, мс
-JOURNAL_WINDOW_SIZE = '1180x640'
-JOURNAL_WINDOW_MIN = (980, 520)
+JOURNAL_WINDOW_SIZE = '1180x570'
+JOURNAL_WINDOW_MIN = (980, 470)
+
+# Периоды графика журнала: ключ карточки -> суток, подпись, пустое состояние
+JOURNAL_PERIOD_DAYS = {'day': 1, 'week': 7, 'month': 30}
+JOURNAL_PERIOD_TITLES = {
+    'day': 'За сутки', 'week': 'За 7 дней', 'month': 'За 30 дней',
+}
+JOURNAL_PERIOD_EMPTY = {
+    'day': 'за сутки записей нет',
+    'week': 'за 7 дней записей нет',
+    'month': 'за 30 дней записей нет',
+}
+JOURNAL_PERIOD_BAR_WIDTH = {'day': 0.45, 'week': 0.6, 'month': 0.72}
+JOURNAL_PERIOD_SCAN_SUFFIX = {'day': '1d', 'week': '7d', 'month': '30d'}
+
+# Карточки-виджеты: фон, hover (светлее), активный период, рамка
+JOURNAL_CARD_BG = PANEL_BG
+JOURNAL_CARD_HOVER = '#3A4046'
+JOURNAL_CARD_ACTIVE_BG = '#37474F'
+JOURNAL_CARD_ACTIVE_HOVER = '#41545E'
+JOURNAL_CARD_ACTIVE_BORDER = '#4DB6AC'
+JOURNAL_FOCUS_DELAY_MS = 80         # задержка проверки фокуса после FocusOut
 
 # Файл настроек пользователя (общий с main.py: last_dir + ключи retro_*)
 SETTINGS_PATH = Path.home() / '.kubatron_settings.json'
@@ -593,11 +614,15 @@ class RetrospectiveWindow:
         self.added_label: Optional[tk.Label] = None
         # Кэш read-only пробы файла БД для диалога (mtime/size → 2 с)
         self._probe_cache: Dict[str, Any] = {}
-        # Журнал: фильтр по ВЭУ, выбранный день, кэш статистики
+        # Журнал: фильтр по ВЭУ, выбранный день, период графика, кэш
         self._journal_wtg: Optional[str] = None
         self._journal_selected_day: Optional[str] = None
+        self._journal_period = 'month'
         self._journal_cache: Dict[str, Any] = {}
         self._journal_tick_job: Optional[str] = None
+        self._journal_focus_job: Optional[str] = None
+        self._journal_cards: Dict[str, tk.Frame] = {}
+        self._journal_card_labels: Dict[str, List[tk.Label]] = {}
         self._journal_ready = False
 
         self._build_ui()
@@ -989,23 +1014,24 @@ class RetrospectiveWindow:
             master=win, value='Детали дня — кликните по столбцу')
 
         top = tk.Frame(win, bg=BG)
-        top.pack(fill=tk.X, padx=10, pady=(8, 2))
+        top.pack(fill=tk.X, padx=10, pady=(6, 2))
 
-        # Левая панель: карточки суток и фильтр ВЭУ
+        # Левая панель: карточки суток, фильтр ВЭУ, «Всего в БД»
         stats_panel = tk.Frame(top, bg=BG)
+        self.stats_panel = stats_panel
         stats_panel.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
         tk.Label(stats_panel, text='Занесения в БД', bg=BG, fg=FG,
                  font=('Segoe UI', 9, 'bold'), anchor='w').pack(fill=tk.X)
         cards = tk.Frame(stats_panel, bg=BG)
         cards.pack(fill=tk.X, pady=(4, 2))
         self.card_today = self._journal_card(
-            cards, 'СЕГОДНЯ', self.today_var, self.today_sub_var,
+            cards, 'day', 'СЕГОДНЯ', self.today_var, self.today_sub_var,
             'Календарные сутки 00:00–00:00 (локальное время)')
         self.card_week = self._journal_card(
-            cards, 'ЗА 7 ДНЕЙ', self.week_var, self.week_sub_var,
+            cards, 'week', 'ЗА 7 ДНЕЙ', self.week_var, self.week_sub_var,
             '7 календарных суток 00:00–00:00')
         self.card_month = self._journal_card(
-            cards, 'ЗА 30 ДНЕЙ', self.month_var, self.month_sub_var,
+            cards, 'month', 'ЗА 30 ДНЕЙ', self.month_var, self.month_sub_var,
             '30 календарных суток 00:00–00:00')
         self.period_note = tk.Label(
             stats_panel, text=f'Сутки {JOURNAL_DAY_SPAN} · —', bg=BG,
@@ -1014,7 +1040,7 @@ class RetrospectiveWindow:
         attach_tooltip(
             self.period_note,
             'Сутки — календарные локальные: с 00:00 до 00:00; '
-            'окно 30 суток включает сегодняшние неполные сутки')
+            'выбранный период графика — клик по карточке')
 
         filter_row = tk.Frame(stats_panel, bg=BG)
         filter_row.pack(fill=tk.X)
@@ -1036,6 +1062,10 @@ class RetrospectiveWindow:
         attach_tooltip(
             self.wtg_btn,
             'Фильтр журнала по выбранной в окне ВЭУ (повторный клик — сброс)')
+        self.journal_total_label = tk.Label(
+            stats_panel, text='Всего в БД: —', bg=BG, fg='#90CAF9',
+            font=('Consolas', 8), anchor='w')
+        self.journal_total_label.pack(fill=tk.X, pady=(4, 0))
 
         # График 30 дней
         chart_frame = tk.Frame(top, bg=HIST_BG)
@@ -1056,26 +1086,22 @@ class RetrospectiveWindow:
         self._journal_bars: List[Any] = []
         self._journal_hover_annotation = None
 
-        # Строка итогов: 30 дней + всего в БД + подсказка
+        # Строка итогов: выбранный период + подсказка
         summary_row = tk.Frame(win, bg=BG)
         summary_row.pack(fill=tk.X, padx=10, pady=(0, 2))
         self.journal_summary_label = tk.Label(
             summary_row, text='За 30 дней: —', bg=BG, fg='#A5D6A7',
             font=('Consolas', 8), anchor='w')
         self.journal_summary_label.pack(side=tk.LEFT)
-        self.journal_total_label = tk.Label(
-            summary_row, text='Всего в БД: —', bg=BG, fg='#90CAF9',
-            font=('Consolas', 8), anchor='e')
-        self.journal_total_label.pack(side=tk.RIGHT)
         self.journal_hint_label = tk.Label(
             summary_row,
             text=f'Клик по столбцу — подробности дня ({JOURNAL_DAY_SPAN})',
             bg=BG, fg='#B0BEC5', font=('Consolas', 8), anchor='e')
-        self.journal_hint_label.pack(side=tk.RIGHT, padx=(0, 14))
+        self.journal_hint_label.pack(side=tk.RIGHT)
 
         # Нижняя часть: лог событий слева, детали дня справа
         bottom = tk.Frame(win, bg=BG)
-        bottom.pack(fill=tk.BOTH, expand=True, padx=10, pady=(2, 8))
+        bottom.pack(fill=tk.BOTH, expand=True, padx=10, pady=(2, 4))
         self.scan_log_frame = tk.Frame(bottom, bg=BG)
         self.scan_log_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         tk.Label(self.scan_log_frame,
@@ -1085,15 +1111,15 @@ class RetrospectiveWindow:
         log_box = tk.Frame(self.scan_log_frame, bg=BG)
         log_box.pack(fill=tk.BOTH, expand=True)
         self.scan_log_text = tk.Text(
-            log_box, height=8, bg=PANEL_BG, fg=FG,
+            log_box, height=6, bg=PANEL_BG, fg=FG,
             insertbackground=FG, relief=tk.FLAT, font=('Consolas', 8),
             state=tk.DISABLED, wrap=tk.NONE,
         )
-        scan_log_scroll = ttk.Scrollbar(
-            log_box, orient=tk.VERTICAL, command=self.scan_log_text.yview)
-        self.scan_log_text.configure(yscrollcommand=scan_log_scroll.set)
+        self.scan_log_scroll = _PillScrollbar(
+            log_box, command=self.scan_log_text.yview)
+        self.scan_log_text.configure(yscrollcommand=self.scan_log_scroll.set)
         self.scan_log_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scan_log_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.scan_log_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.scan_log_text.tag_configure('error', foreground='#EF9A9A')
         self.scan_log_text.tag_configure('new', foreground='#A5D6A7')
         self.scan_log_text.tag_configure('warn', foreground='#FFB74D')
@@ -1116,43 +1142,160 @@ class RetrospectiveWindow:
         widths = {'added': 62, 'wtg': 54, 'number': 58, 'recorded': 132,
                   'file': 170}
         self.details_tree = ttk.Treeview(
-            details_box, columns=columns, show='headings', height=8,
+            details_box, columns=columns, show='headings', height=6,
             style='Retro.Treeview')
         for col in columns:
             self.details_tree.heading(col, text=headings[col])
             self.details_tree.column(
                 col, width=widths[col], stretch=(col == 'file'),
                 anchor='w' if col in ('recorded', 'file') else 'center')
-        details_scroll = ttk.Scrollbar(
-            details_box, orient=tk.VERTICAL,
-            command=self.details_tree.yview)
-        self.details_tree.configure(yscrollcommand=details_scroll.set)
+        self.details_scroll = _PillScrollbar(
+            details_box, command=self.details_tree.yview)
+        self.details_tree.configure(yscrollcommand=self.details_scroll.set)
         self.details_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        details_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.details_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+
+        # Автоскрытие: уход фокуса из журнала и клик по окну Retrospective
+        try:
+            win.bind('<FocusOut>', self._on_journal_focus_out, add='+')
+            self.root.bind('<Button-1>', self._on_root_click_hide_journal,
+                           add='+')
+        except tk.TclError:
+            pass
 
         self._journal_ready = True
         self._update_journal_wtg_buttons()
+        self._update_journal_card_styles()
 
-    def _journal_card(self, parent: tk.Misc, caption: str,
+    def _journal_card(self, parent: tk.Misc, key: str, caption: str,
                       value_var: tk.StringVar, sub_var: tk.StringVar,
                       tooltip: str) -> tk.Frame:
-        """Карточка суток: подпись, число, короткий диапазон дат."""
-        card = tk.Frame(parent, bg=PANEL_BG, width=118, height=66,
+        """Карточка суток: подпись, число, диапазон; клик — выбор периода."""
+        card = tk.Frame(parent, bg=JOURNAL_CARD_BG, width=118, height=66,
                         highlightbackground=TABLE_BORDER, highlightthickness=1,
-                        bd=0)
+                        bd=0, cursor='hand2')
         card.pack(side=tk.LEFT, padx=(0, 4))
         card.pack_propagate(False)
-        tk.Label(card, text=caption, bg=PANEL_BG, fg='#B0BEC5',
-                 font=('Segoe UI', 7, 'bold'), anchor='w').pack(
-            fill=tk.X, padx=6, pady=(4, 0))
-        tk.Label(card, textvariable=value_var, bg=PANEL_BG, fg=FG,
-                 font=('Segoe UI', 15, 'bold'), anchor='w').pack(
-            fill=tk.X, padx=6)
-        tk.Label(card, textvariable=sub_var, bg=PANEL_BG, fg='#90CAF9',
-                 font=('Consolas', 7), anchor='w').pack(
-            fill=tk.X, padx=6, pady=(0, 2))
+        label_caption = tk.Label(
+            card, text=caption, bg=JOURNAL_CARD_BG, fg='#B0BEC5',
+            font=('Segoe UI', 7, 'bold'), anchor='w', cursor='hand2')
+        label_caption.pack(fill=tk.X, padx=6, pady=(4, 0))
+        label_value = tk.Label(
+            card, textvariable=value_var, bg=JOURNAL_CARD_BG, fg=FG,
+            font=('Segoe UI', 15, 'bold'), anchor='w', cursor='hand2')
+        label_value.pack(fill=tk.X, padx=6)
+        label_sub = tk.Label(
+            card, textvariable=sub_var, bg=JOURNAL_CARD_BG, fg='#90CAF9',
+            font=('Consolas', 7), anchor='w', cursor='hand2')
+        label_sub.pack(fill=tk.X, padx=6, pady=(0, 2))
+        self._journal_cards[key] = card
+        self._journal_card_labels[key] = [
+            label_caption, label_value, label_sub]
+        for widget in (card, label_caption, label_value, label_sub):
+            widget.bind(
+                '<Enter>',
+                lambda _e, k=key: self._on_journal_card_enter(k), add='+')
+            widget.bind(
+                '<Leave>',
+                lambda e, k=key: self._on_journal_card_leave(k, e), add='+')
+            widget.bind(
+                '<Button-1>',
+                lambda _e, k=key: self._select_journal_period(k), add='+')
         attach_tooltip(card, tooltip)
         return card
+
+    def _set_journal_card_bg(self, key: str, bg: str) -> None:
+        """Сменить фон карточки и всех её подписей."""
+        card = self._journal_cards.get(key)
+        if card is None:
+            return
+        try:
+            card.configure(bg=bg)
+            for label in self._journal_card_labels.get(key, []):
+                label.configure(bg=bg)
+        except tk.TclError:
+            pass
+
+    def _update_journal_card_styles(self) -> None:
+        """Подсветить активный период и вернуть обычный фон остальным."""
+        for key, card in self._journal_cards.items():
+            active = key == self._journal_period
+            bg = JOURNAL_CARD_ACTIVE_BG if active else JOURNAL_CARD_BG
+            border = (JOURNAL_CARD_ACTIVE_BORDER if active
+                      else TABLE_BORDER)
+            try:
+                card.configure(highlightbackground=border,
+                               highlightcolor=border)
+            except tk.TclError:
+                pass
+            self._set_journal_card_bg(key, bg)
+
+    def _journal_card_contains(self, key: str, x_root: int,
+                               y_root: int) -> bool:
+        """Курсор всё ещё над карточкой (или её подписью)?"""
+        card = self._journal_cards.get(key)
+        if card is None:
+            return False
+        try:
+            widget = card.winfo_containing(x_root, y_root)
+        except (tk.TclError, KeyError):
+            return False
+        while widget is not None:
+            if widget is card:
+                return True
+            widget = getattr(widget, 'master', None)
+        return False
+
+    def _on_journal_card_enter(self, key: str) -> None:
+        active = key == self._journal_period
+        self._set_journal_card_bg(
+            key, JOURNAL_CARD_ACTIVE_HOVER if active else JOURNAL_CARD_HOVER)
+
+    def _on_journal_card_leave(self, key: str, event: Any = None) -> None:
+        if event is not None:
+            try:
+                if self._journal_card_contains(
+                        key, event.x_root, event.y_root):
+                    return
+            except AttributeError:
+                pass
+        active = key == self._journal_period
+        self._set_journal_card_bg(
+            key, JOURNAL_CARD_ACTIVE_BG if active else JOURNAL_CARD_BG)
+
+    def _journal_visible_days(self, stats: Optional[Dict[str, Any]]
+                              ) -> List[Dict[str, Any]]:
+        """Сутки видимого среза графика для выбранного периода."""
+        days = JOURNAL_PERIOD_DAYS.get(self._journal_period, 30)
+        return list((stats or {}).get('by_day') or [])[-days:]
+
+    def _journal_range_text(self, by_day: Sequence[Dict[str, Any]]) -> str:
+        """Диапазон видимого среза: одна дата или «ДД.ММ.ГГГГ — ДД.ММ.ГГГГ»."""
+        if not by_day:
+            return ''
+        first = self._journal_day_short(by_day[0].get('date', ''))
+        last = self._journal_day_short(by_day[-1].get('date', ''))
+        if first == last:
+            return first
+        return f'{first} — {last}'
+
+    def _select_journal_period(self, key: str) -> None:
+        """Выбрать период графика кликом по карточке (сутки/неделя/месяц)."""
+        if key not in JOURNAL_PERIOD_DAYS:
+            return
+        if key == self._journal_period:
+            self._update_journal_card_styles()
+            return
+        self._journal_period = key
+        self._update_journal_card_styles()
+        stats = self._journal_cache.get('stats')
+        visible = self._journal_visible_days(stats)
+        if (self._journal_selected_day
+                and self._journal_selected_day not in {
+                    item.get('date') for item in visible}):
+            self._journal_selected_day = None
+            self._clear_journal_details()
+        self._refresh_journal()
 
     @staticmethod
     def _journal_day_short(iso: str) -> str:
@@ -1243,39 +1386,52 @@ class RetrospectiveWindow:
         self.month_sub_var.set(
             self._journal_range_short(stats.get('range_30d', '')))
         span = stats.get('today_span') or JOURNAL_DAY_SPAN
-        range_30d = stats.get('range_30d', '')
-        self.period_note.config(text=f'Сутки {span} · {range_30d}')
+        period = self._journal_period
+        visible = self._journal_visible_days(stats)
+        range_text = self._journal_range_text(visible)
+        self.period_note.config(text=f'Сутки {span} · {range_text}')
+        title = JOURNAL_PERIOD_TITLES.get(period, 'За 30 дней')
+        count_visible = sum(int(item.get('count', 0)) for item in visible)
         if self._journal_wtg:
             summary = (
-                f'За 30 дней ({self._journal_wtg}, {range_30d}, '
-                f'сутки {span}): {stats.get("month", 0)} занесено • '
+                f'{title} ({self._journal_wtg}, {range_text}, '
+                f'сутки {span}): {count_visible} занесено • '
                 f'дубли/ошибки: —')
             total = (f'Всего в БД ({self._journal_wtg}): '
                      f'{stats.get("total", 0)} записей')
         else:
+            suffix = JOURNAL_PERIOD_SCAN_SUFFIX.get(period, '30d')
+            added = stats.get(f'scan_added_{suffix}',
+                              stats.get('scan_added_30d', 0))
+            duplicates = stats.get(f'scan_duplicates_{suffix}',
+                                   stats.get('scan_duplicates_30d', 0))
+            errors = stats.get(f'scan_errors_{suffix}',
+                               stats.get('scan_errors_30d', 0))
             summary = (
-                f'За 30 дней ({range_30d}, сутки {span}): '
-                f'{stats.get("scan_added_30d", 0)} занесено • '
-                f'{stats.get("scan_duplicates_30d", 0)} дублей • '
-                f'{stats.get("scan_errors_30d", 0)} ошибок (по сканам)')
+                f'{title} ({range_text}, сутки {span}): '
+                f'{added} занесено • '
+                f'{duplicates} дублей • '
+                f'{errors} ошибок (по сканам)')
             total = f'Всего в БД: {stats.get("total", 0)} записей'
         self.journal_summary_label.config(text=summary)
         self.journal_total_label.config(text=total)
         self._draw_journal_chart(stats)
         self._update_journal_wtg_buttons()
+        self._update_journal_card_styles()
         day = self._journal_selected_day
-        if day and day in {item['date'] for item in stats.get('by_day', [])}:
+        if day and day in {item['date'] for item in visible}:
             self._fill_journal_details(day, stats)
         else:
             self._journal_selected_day = None
             self._clear_journal_details()
 
     def _draw_journal_chart(self, stats: Dict[str, Any]) -> None:
-        """Столбчатый график 30 суток: обычные, «сегодня» (teal), выбранный."""
+        """Столбчатый график видимого периода: обычные, «сегодня», выбранный."""
         ax = self.journal_ax
         ax.clear()
         ax.set_facecolor(HIST_AX_BG)
-        by_day = stats.get('by_day') or []
+        period = self._journal_period
+        by_day = self._journal_visible_days(stats)
         counts = [int(item.get('count', 0)) for item in by_day]
         xs = list(range(len(counts)))
         colors = [JOURNAL_BAR_COLOR] * len(counts)
@@ -1285,14 +1441,18 @@ class RetrospectiveWindow:
             for index, item in enumerate(by_day):
                 if item.get('date') == self._journal_selected_day:
                     colors[index] = JOURNAL_BAR_SELECTED
-        bars = ax.bar(xs, counts, color=colors, width=0.72)
+        bar_width = JOURNAL_PERIOD_BAR_WIDTH.get(period, 0.72)
+        bars = ax.bar(xs, counts, color=colors, width=bar_width)
         self._journal_bars = list(bars)
-        range_text = stats.get('range_30d', '')
+        range_text = self._journal_range_text(by_day)
         ax.set_title(
             f'Занесения в БД по суткам · {range_text} · {JOURNAL_DAY_SPAN}',
             color='#B0BEC5', fontsize=7.5, loc='left', pad=6)
-        if counts:
-            ax.set_xlim(-0.7, len(counts) - 0.3)
+        n = len(counts)
+        if n == 1:
+            ax.set_xlim(-0.6, 0.6)
+        elif n:
+            ax.set_xlim(-0.7, n - 0.3)
         max_count = max(counts) if counts else 0
         ax.set_ylim(0, max(1.0, max_count * 1.18))
         ax.yaxis.set_major_locator(MaxNLocator(integer=True, nbins=4))
@@ -1302,21 +1462,30 @@ class RetrospectiveWindow:
             ax.spines[side].set_visible(False)
         for side in ('left', 'bottom'):
             ax.spines[side].set_color(HIST_GRID)
-        tick_idx = [i for i in range(len(by_day))
-                    if i % 5 == 0 or i == len(by_day) - 1]
+        if n <= 7:
+            tick_idx = list(range(n))
+            labels = [self._journal_day_short(by_day[i]['date'])
+                      if period == 'day'
+                      else self._journal_day_short(by_day[i]['date'])[:5]
+                      for i in tick_idx]
+        else:
+            tick_idx = [i for i in range(n)
+                        if i % 5 == 0 or i == n - 1]
+            labels = [self._journal_day_short(by_day[i]['date'])[:5]
+                      for i in tick_idx]
         ax.set_xticks(tick_idx)
-        ax.set_xticklabels(
-            [self._journal_day_short(by_day[i]['date'])[:5]
-             for i in tick_idx], fontsize=7)
+        ax.set_xticklabels(labels, fontsize=7)
         ax.tick_params(axis='x', colors=HIST_MUTED, length=0)
         ax.tick_params(axis='y', colors=HIST_MUTED, labelsize=7, length=0)
         if max_count == 0:
-            ax.text(0.5, 0.55, 'за 30 дней записей нет',
+            ax.text(0.5, 0.55,
+                    JOURNAL_PERIOD_EMPTY.get(period,
+                                             'за 30 дней записей нет'),
                     transform=ax.transAxes, ha='center', va='center',
                     color='#B0BEC5', fontsize=8)
         self._journal_hover_annotation = ax.annotate(
-            '', xy=(0, 0), xytext=(8, 8), textcoords='offset points',
-            color=FG, fontsize=7, visible=False,
+            '', xy=(0, 0), xytext=(6, 6), textcoords='offset points',
+            color=FG, fontsize=7, visible=False, linespacing=1.05,
             bbox=dict(boxstyle='round,pad=0.25', facecolor=PANEL_BG,
                       edgecolor=HIST_GRID, alpha=0.95))
         try:
@@ -1327,7 +1496,7 @@ class RetrospectiveWindow:
         self.journal_canvas.draw_idle()
 
     def _apply_journal_bar_colors(self, stats: Dict[str, Any]) -> None:
-        by_day = stats.get('by_day') or []
+        by_day = self._journal_visible_days(stats)
         for index, bar in enumerate(getattr(self, '_journal_bars', [])):
             if index >= len(by_day):
                 break
@@ -1356,10 +1525,13 @@ class RetrospectiveWindow:
         if xdata is None:
             return
         stats = self._journal_cache.get('stats')
-        by_day = (stats or {}).get('by_day') or []
+        by_day = self._journal_visible_days(stats)
         if not by_day:
             return
-        index = int(round(float(xdata)))
+        value = float(xdata)
+        if value < -0.5 or value > len(by_day) - 0.5:
+            return
+        index = int(round(value))
         index = max(0, min(len(by_day) - 1, index))
         day = by_day[index]['date']
         if self._journal_selected_day == day:
@@ -1372,26 +1544,29 @@ class RetrospectiveWindow:
         self._fill_journal_details(day, stats)
 
     def _on_journal_chart_motion(self, event: Any) -> None:
-        """Тултип столбца: дата (сутки 00:00–00:00) и число записей."""
+        """Компактный тултип столбца в две строки: дата и число записей."""
         annotation = getattr(self, '_journal_hover_annotation', None)
         if annotation is None:
             return
         stats = self._journal_cache.get('stats')
-        by_day = (stats or {}).get('by_day') or []
-        if (event is None
-                or getattr(event, 'inaxes', None) is not self.journal_ax
-                or getattr(event, 'xdata', None) is None or not by_day):
+        by_day = self._journal_visible_days(stats)
+        xdata = getattr(event, 'xdata', None) if event is not None else None
+        inside = (event is not None
+                  and getattr(event, 'inaxes', None) is self.journal_ax
+                  and xdata is not None and bool(by_day)
+                  and -0.5 <= float(xdata) <= len(by_day) - 0.5)
+        if not inside:
             if annotation.get_visible():
                 annotation.set_visible(False)
                 self.journal_canvas.draw_idle()
             return
-        index = int(round(float(event.xdata)))
+        index = int(round(float(xdata)))
         index = max(0, min(len(by_day) - 1, index))
         item = by_day[index]
         day_ru = self._journal_day_short(item['date'])
         count = int(item.get('count', 0))
         annotation.xy = (index, count)
-        annotation.set_text(f'{day_ru} ({JOURNAL_DAY_SPAN}): {count} записей')
+        annotation.set_text(f'{day_ru}\n{count} записей')
         annotation.set_visible(True)
         self.journal_canvas.draw_idle()
 
@@ -1605,9 +1780,11 @@ class RetrospectiveWindow:
     def _toggle_scan_log(self) -> None:
         self._scan_log_visible = not self._scan_log_visible
         if self._scan_log_visible:
+            self._cancel_journal_focus_job()
             try:
                 self.scan_log_window.deiconify()
                 self.scan_log_window.lift()
+                self.scan_log_window.focus_force()
             except tk.TclError:
                 pass
             if self.scan_log_btn is not None:
@@ -1620,6 +1797,29 @@ class RetrospectiveWindow:
         else:
             self._hide_scan_log()
 
+    def _cancel_journal_focus_job(self) -> None:
+        if self._journal_focus_job is not None:
+            try:
+                self.root.after_cancel(self._journal_focus_job)
+            except Exception:
+                pass
+            self._journal_focus_job = None
+
+    def _hide_journal_tooltips(self) -> None:
+        """Скрыть подсказки журнала, чтобы не висели после автоскрытия."""
+        for widget in (getattr(self, 'card_today', None),
+                       getattr(self, 'card_week', None),
+                       getattr(self, 'card_month', None),
+                       getattr(self, 'period_note', None),
+                       getattr(self, 'all_wtg_btn', None),
+                       getattr(self, 'wtg_btn', None)):
+            tooltip = getattr(widget, '_tooltip', None)
+            if tooltip is not None:
+                try:
+                    tooltip._hide()
+                except Exception:
+                    pass
+
     def _hide_scan_log(self) -> None:
         self._scan_log_visible = False
         if self._journal_tick_job is not None:
@@ -1628,12 +1828,58 @@ class RetrospectiveWindow:
             except Exception:
                 pass
             self._journal_tick_job = None
+        self._cancel_journal_focus_job()
+        self._hide_journal_tooltips()
         try:
             self.scan_log_window.withdraw()
         except tk.TclError:
             pass
         if self.scan_log_btn is not None:
             self.scan_log_btn.config(text='Журнал')
+
+    def _on_journal_focus_out(self, _event: Any = None) -> None:
+        """Уход фокуса из окна журнала: отложенно проверить, куда ушёл фокус."""
+        if not self._scan_log_visible or self._closed:
+            return
+        self._cancel_journal_focus_job()
+        try:
+            self._journal_focus_job = self.root.after(
+                JOURNAL_FOCUS_DELAY_MS, self._check_journal_focus)
+        except tk.TclError:
+            self._journal_focus_job = None
+
+    def _journal_focused_widget(self) -> Optional[tk.Misc]:
+        """Виджет с фокусом (вынесено для тестов)."""
+        try:
+            return self.scan_log_window.focus_get()
+        except (tk.TclError, KeyError):
+            return None
+
+    def _check_journal_focus(self) -> None:
+        """Скрыть журнал, если фокус ушёл в другое окно или приложение."""
+        self._journal_focus_job = None
+        if not self._scan_log_visible or self._closed:
+            return
+        focused = self._journal_focused_widget()
+        if focused is None:
+            self._hide_scan_log()
+            return
+        try:
+            if focused.winfo_toplevel() is not self.scan_log_window:
+                self._hide_scan_log()
+        except (tk.TclError, AttributeError):
+            self._hide_scan_log()
+
+    def _on_root_click_hide_journal(self, event: Any = None) -> None:
+        """Клик по окну Retrospective вне журнала скрывает журнал."""
+        if not self._scan_log_visible or self._closed:
+            return
+        widget = getattr(event, 'widget', None)
+        if widget is self.scan_log_btn:
+            # Кнопка сама переключит журнал — гасим отложенную проверку фокуса
+            self._cancel_journal_focus_job()
+            return
+        self._hide_scan_log()
 
     def _refresh_path_label(self) -> None:
         if self.path_label is None:
@@ -1935,7 +2181,7 @@ class RetrospectiveWindow:
         except Exception:
             pass
         for job in (self._scan_events_job, self._scan_tick_job,
-                    self._journal_tick_job):
+                    self._journal_tick_job, self._journal_focus_job):
             if job is not None:
                 try:
                     self.root.after_cancel(job)
@@ -1944,6 +2190,7 @@ class RetrospectiveWindow:
         self._scan_events_job = None
         self._scan_tick_job = None
         self._journal_tick_job = None
+        self._journal_focus_job = None
         try:
             self.store.close()
         except Exception:

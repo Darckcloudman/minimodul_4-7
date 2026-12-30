@@ -964,6 +964,31 @@ class TestJournalAndProbe:
         assert stats['scan_duplicates_30d'] == 2
         assert stats['scan_errors_30d'] == 1
 
+    def test_journal_stats_scan_runs_periods(self, tmp_path):
+        """Итоги сканов за сутки / 7 / 30 дней считаются по своим срезам."""
+        store = Store.open(tmp_path / 'journal_scan_periods.sqlite3')
+        now = datetime(2026, 12, 26, 12, 0)
+        with store.connection() as conn:
+            conn.executemany(
+                'INSERT INTO scan_runs (started_at, finished_at, day, added, '
+                'duplicates, errors_count) VALUES (?, ?, ?, ?, ?, ?)',
+                [('2026-12-26 10:00:00', '2026-12-26 10:00:05', '2026-12-26',
+                  3, 1, 0),
+                 ('2026-12-23 10:00:00', '2026-12-23 10:00:05', '2026-12-23',
+                  5, 2, 1),
+                 ('2026-12-10 10:00:00', '2026-12-10 10:00:05', '2026-12-10',
+                  7, 0, 2),
+                 ('2026-11-01 10:00:00', '2026-11-01 10:00:05', '2026-11-01',
+                  100, 50, 7)])
+            conn.commit()
+        stats = store.journal_stats(now=now)
+        assert (stats['scan_added_1d'], stats['scan_duplicates_1d'],
+                stats['scan_errors_1d']) == (3, 1, 0)
+        assert (stats['scan_added_7d'], stats['scan_duplicates_7d'],
+                stats['scan_errors_7d']) == (8, 3, 1)
+        assert (stats['scan_added_30d'], stats['scan_duplicates_30d'],
+                stats['scan_errors_30d']) == (15, 3, 3)
+
     def test_records_added_on_details(self, tmp_path):
         store = Store.open(tmp_path / 'details.sqlite3')
         self._seed(store, number='1', recorded_at='2026-12-26 10:00:00',

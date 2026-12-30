@@ -943,7 +943,7 @@ class Store:
         wtg = str(wtg_id).strip() if wtg_id else None
         by_day: Dict[str, int] = {day.isoformat(): 0 for day in days}
         total = 0
-        scan_added = scan_duplicates = scan_errors = 0
+        scan_by_day: Dict[str, Tuple[int, int, int]] = {}
         try:
             with self.connection() as conn:
                 self.ensure_schema(conn)
@@ -968,16 +968,31 @@ class Store:
                 total = int(
                     conn.execute(total_sql, total_params).fetchone()[0])
                 if not wtg:
-                    row = conn.execute(
-                        'SELECT COALESCE(SUM(added), 0), '
+                    rows = conn.execute(
+                        'SELECT day, COALESCE(SUM(added), 0), '
                         'COALESCE(SUM(duplicates), 0), '
                         'COALESCE(SUM(errors_count), 0) FROM scan_runs '
-                        'WHERE day >= ?', (days[0].isoformat(),)).fetchone()
-                    scan_added = int(row[0])
-                    scan_duplicates = int(row[1])
-                    scan_errors = int(row[2])
+                        'WHERE day >= ? GROUP BY day',
+                        (days[0].isoformat(),)).fetchall()
+                    for row in rows:
+                        scan_by_day[str(row['day'])] = (
+                            int(row[1]), int(row[2]), int(row[3]))
         except sqlite3.Error:
             pass
+
+        def scan_sum(keys: Sequence[str]) -> Tuple[int, int, int]:
+            """Суммы scan_runs (added, duplicates, errors) по списку суток."""
+            added = duplicates = errors = 0
+            for key in keys:
+                a, d, e = scan_by_day.get(key, (0, 0, 0))
+                added += a
+                duplicates += d
+                errors += e
+            return added, duplicates, errors
+
+        scan_1d = scan_sum([days[-1].isoformat()])
+        scan_7d = scan_sum([day.isoformat() for day in days[-7:]])
+        scan_30d = scan_sum([day.isoformat() for day in days])
         by_day_list = [{'date': key, 'count': value}
                        for key, value in by_day.items()]
         fmt = '%d.%m.%Y'
@@ -991,9 +1006,15 @@ class Store:
             'range_7d': f'{days[-7].strftime(fmt)} — {today.strftime(fmt)}',
             'range_30d': f'{days[0].strftime(fmt)} — {today.strftime(fmt)}',
             'today_span': '00:00–00:00',
-            'scan_added_30d': scan_added,
-            'scan_duplicates_30d': scan_duplicates,
-            'scan_errors_30d': scan_errors,
+            'scan_added_1d': scan_1d[0],
+            'scan_duplicates_1d': scan_1d[1],
+            'scan_errors_1d': scan_1d[2],
+            'scan_added_7d': scan_7d[0],
+            'scan_duplicates_7d': scan_7d[1],
+            'scan_errors_7d': scan_7d[2],
+            'scan_added_30d': scan_30d[0],
+            'scan_duplicates_30d': scan_30d[1],
+            'scan_errors_30d': scan_30d[2],
             'wtg_id': wtg,
         }
 

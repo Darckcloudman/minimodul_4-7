@@ -1337,6 +1337,8 @@ class TestScanJournal:
 
     def test_journal_window_layout(self, window):
         """Окно журнала: заголовок без KUBATRON и все блоки на месте."""
+        import retrospective_window as rw
+
         window._toggle_scan_log()
         win = window.scan_log_window
         assert win.title() == 'Журнал сканирования'
@@ -1347,11 +1349,19 @@ class TestScanJournal:
         assert '00:00–00:00' in window.period_note.cget('text')
         assert window.journal_summary_label.cget('text').startswith('За 30 дней')
         assert window.journal_total_label.cget('text').startswith('Всего в БД')
+        # «Всего в БД» перенесено под кнопки фильтра в левую панель
+        assert window.journal_total_label.master is window.stats_panel
+        assert window.journal_total_label.winfo_manager() == 'pack'
         assert window.all_wtg_btn.cget('text') == 'Все ВЭУ'
         assert window.wtg_btn.cget('text') == 'WTG1'
         assert window.details_tree.cget('columns') == (
             'added', 'wtg', 'number', 'recorded', 'file')
         assert window.scan_log_text.winfo_manager() == 'pack'
+        # Скроллбары-«пилюли» со стрелками, как в таблице Retrospective
+        assert isinstance(window.scan_log_scroll, rw._PillScrollbar)
+        assert isinstance(window.details_scroll, rw._PillScrollbar)
+        assert int(window.scan_log_scroll.cget('width')) == rw.SCROLL_W
+        assert int(window.details_scroll.cget('width')) == rw.SCROLL_W
         window._hide_scan_log()
 
     def test_journal_cards_and_summary(self, window):
@@ -1502,9 +1512,17 @@ class TestScanJournal:
         annotation = window._journal_hover_annotation
         assert annotation.get_visible() is True
         text = annotation.get_text()
-        assert f'{today:%d.%m.%Y}' in text
-        assert '(00:00–00:00)' in text
-        assert 'записей' in text
+        lines = text.split('\n')
+        # Компактный тултип в две строки: дата и число записей
+        assert lines == [f'{today:%d.%m.%Y}', '5 записей']
+        assert '(00:00–00:00)' not in text
+        # Курсор вне столбцов (правее последнего / левее первого) — скрыт
+        window._on_journal_chart_motion(
+            SimpleNamespace(inaxes=window.journal_ax, xdata=29.6))
+        assert annotation.get_visible() is False
+        window._on_journal_chart_motion(
+            SimpleNamespace(inaxes=window.journal_ax, xdata=-0.8))
+        assert annotation.get_visible() is False
         window._on_journal_chart_motion(
             SimpleNamespace(inaxes=None, xdata=None))
         assert annotation.get_visible() is False
@@ -1569,6 +1587,222 @@ class TestScanJournal:
         assert RetrospectiveWindow._journal_range_short(
             '20.12.2026 — 26.12.2026') == '20.12 — 26.12'
         assert RetrospectiveWindow._journal_range_short('—') == '—'
+
+    def test_journal_period_switch_changes_bars_and_xlim(self, window):
+        """Клик по карточке: сутки — 1 столбец, неделя — 7, месяц — 30."""
+        self._reload(window)
+        today = date.today()
+        month_xlim = window.journal_ax.get_xlim()
+        assert len(window.journal_ax.patches) == 30
+
+        window._select_journal_period('week')
+        ax = window.journal_ax
+        assert window._journal_period == 'week'
+        assert len(ax.patches) == 7
+        assert ax.get_xlim()[1] - ax.get_xlim()[0] < month_xlim[1] - month_xlim[0]
+        assert len(ax.get_xticks()) == 7
+        assert window._journal_cache['stats']['range_7d'] in ax.get_title(loc='left')
+        assert 'За 7 дней' in window.journal_summary_label.cget('text')
+        assert f'{(today - timedelta(days=6)):%d.%m.%Y} — {today:%d.%m.%Y}' in (
+            window.period_note.cget('text'))
+
+        window._select_journal_period('day')
+        ax = window.journal_ax
+        assert len(ax.patches) == 1
+        assert ax.get_xlim() == pytest.approx((-0.6, 0.6))
+        assert ax.get_xticklabels()[0].get_text() == today.strftime('%d.%m.%Y')
+        assert today.strftime('%d.%m.%Y') in ax.get_title(loc='left')
+        assert 'За сутки' in window.journal_summary_label.cget('text')
+        assert window.period_note.cget('text').endswith(today.strftime('%d.%m.%Y'))
+
+        # Повторный клик по активной карточке — без изменений
+        window._select_journal_period('day')
+        assert len(window.journal_ax.patches) == 1
+
+        window._select_journal_period('month')
+        assert len(window.journal_ax.patches) == 30
+
+    def test_journal_period_empty_state(self, window, tmp_path):
+        """Пустая БД: своё сообщение для каждого периода."""
+        empty = Store.open(tmp_path / 'empty_period.sqlite3')
+        try:
+            assert window._apply_db_path(str(empty.path)) is True
+            self._reload(window)
+            window._select_journal_period('day')
+            texts = [t.get_text() for t in window.journal_ax.texts]
+            assert 'за сутки записей нет' in texts
+            window._select_journal_period('week')
+            texts = [t.get_text() for t in window.journal_ax.texts]
+            assert 'за 7 дней записей нет' in texts
+            window._select_journal_period('month')
+            texts = [t.get_text() for t in window.journal_ax.texts]
+            assert 'за 30 дней записей нет' in texts
+        finally:
+            empty.close()
+
+    def test_journal_period_resets_out_of_range_day(self, window):
+        """Смена периода сбрасывает выбранный день вне видимого среза."""
+        window._toggle_scan_log()
+        self._reload(window)
+        today = date.today()
+        old_day = (today - timedelta(days=20)).isoformat()
+        window._journal_selected_day = old_day
+        window._select_journal_period('week')
+        assert window._journal_selected_day is None
+        assert window.details_tree.get_children() == ()
+        # Сегодняшний день входит и в «сутки», и в «неделю» — остаётся
+        window._select_journal_period('day')
+        window._on_journal_chart_click(
+            SimpleNamespace(inaxes=window.journal_ax, xdata=0.0))
+        assert window._journal_selected_day == today.isoformat()
+        window._select_journal_period('week')
+        assert window._journal_selected_day == today.isoformat()
+        window._hide_scan_log()
+
+    def test_journal_period_filter_combination(self, window):
+        """Период и фильтр ВЭУ работают вместе."""
+        self._reload(window)
+        window._set_journal_filter('WTG1')
+        window._select_journal_period('week')
+        heights = [int(round(p.get_height())) for p in window.journal_ax.patches]
+        assert heights[-1] == 3
+        assert sum(heights) == 3
+        summary = window.journal_summary_label.cget('text')
+        assert 'За 7 дней' in summary
+        assert 'WTG1' in summary
+        assert '3 занесено' in summary
+        assert window.journal_total_label.cget('text') == (
+            'Всего в БД (WTG1): 3 записей')
+        # Переключение фильтра не сбрасывает выбранный период
+        window._set_journal_filter(None)
+        assert window._journal_period == 'week'
+        heights = [int(round(p.get_height())) for p in window.journal_ax.patches]
+        assert heights[-1] == 5
+
+    def test_journal_period_switch_uses_cache(self, window, monkeypatch):
+        """Смена периода не делает новый запрос в БД."""
+        self._reload(window)
+        calls = []
+        real = window.store.journal_stats
+
+        def spy(*args, **kwargs):
+            calls.append(1)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(window.store, 'journal_stats', spy)
+        window._select_journal_period('week')
+        window._select_journal_period('day')
+        window._select_journal_period('month')
+        assert calls == []
+
+    def test_journal_card_hover_and_active_style(self, window):
+        """Hover светлеет, активная карточка — акцентный фон и рамка."""
+        import retrospective_window as rw
+
+        window._toggle_scan_log()
+        self._reload(window)
+        week = window.card_week
+        month = window.card_month
+        # По умолчанию активен месяц
+        assert month.cget('bg') == rw.JOURNAL_CARD_ACTIVE_BG
+        assert month.cget('highlightbackground') == rw.JOURNAL_CARD_ACTIVE_BORDER
+        assert week.cget('bg') == rw.JOURNAL_CARD_BG
+
+        window._on_journal_card_enter('week')
+        assert week.cget('bg') == rw.JOURNAL_CARD_HOVER
+        assert window._journal_card_labels['week'][0].cget('bg') == (
+            rw.JOURNAL_CARD_HOVER)
+        window._on_journal_card_leave('week')
+        assert week.cget('bg') == rw.JOURNAL_CARD_BG
+
+        window._select_journal_period('week')
+        assert week.cget('bg') == rw.JOURNAL_CARD_ACTIVE_BG
+        assert week.cget('highlightbackground') == rw.JOURNAL_CARD_ACTIVE_BORDER
+        assert month.cget('bg') == rw.JOURNAL_CARD_BG
+        assert month.cget('highlightbackground') == rw.TABLE_BORDER
+        window._on_journal_card_enter('week')
+        assert week.cget('bg') == rw.JOURNAL_CARD_ACTIVE_HOVER
+        window._on_journal_card_leave('week')
+        assert week.cget('bg') == rw.JOURNAL_CARD_ACTIVE_BG
+        window._hide_scan_log()
+
+    def test_journal_auto_hide_on_focus_out(self, window, monkeypatch):
+        """Уход фокуса в другое окно/приложение скрывает журнал."""
+        window._toggle_scan_log()
+        # Фокус внутри журнала — окно остаётся
+        monkeypatch.setattr(
+            window, '_journal_focused_widget', lambda: window.scan_log_text)
+        window._check_journal_focus()
+        assert window._scan_log_visible is True
+        # Фокус в окне Retrospective — скрывается
+        monkeypatch.setattr(
+            window, '_journal_focused_widget', lambda: window.root)
+        window._check_journal_focus()
+        assert window._scan_log_visible is False
+        # Повторно открыть и проверить уход фокуса в никуда
+        window._toggle_scan_log()
+        monkeypatch.setattr(window, '_journal_focused_widget', lambda: None)
+        window._check_journal_focus()
+        assert window._scan_log_visible is False
+        assert window.scan_log_btn.cget('text') == 'Журнал'
+
+    def test_journal_focus_out_schedules_check(self, window):
+        """FocusOut ставит отложенную проверку, скрытие её отменяет."""
+        window._toggle_scan_log()
+        window._on_journal_focus_out()
+        assert window._journal_focus_job is not None
+        window._hide_scan_log()
+        assert window._journal_focus_job is None
+        # При скрытом журнале FocusOut ничего не планирует
+        window._on_journal_focus_out()
+        assert window._journal_focus_job is None
+
+    def test_journal_auto_hide_on_root_click(self, window):
+        """Клик по окну Retrospective скрывает журнал, кнопка — исключение."""
+        window._toggle_scan_log()
+        window._on_root_click_hide_journal(
+            SimpleNamespace(widget=window.scan_log_btn))
+        assert window._scan_log_visible is True
+        window._on_root_click_hide_journal(
+            SimpleNamespace(widget=window.root))
+        assert window._scan_log_visible is False
+        # Повторный вызов при скрытом журнале безопасен
+        window._on_root_click_hide_journal(
+            SimpleNamespace(widget=window.root))
+        assert window._scan_log_visible is False
+
+    def test_journal_close_cancels_focus_job(self, window):
+        window._toggle_scan_log()
+        window._on_journal_focus_out()
+        assert window._journal_focus_job is not None
+        window.close()
+        assert window._journal_focus_job is None
+
+    def test_journal_pill_scrollbars_scroll(self, window):
+        """Пилюльные скроллбары реально листают лог и таблицу деталей."""
+        window._toggle_scan_log()
+        for i in range(60):
+            window._append_scan_log(f'строка журнала {i}')
+        window.scan_log_window.update()
+        first, last = window.scan_log_scroll._range
+        assert last - first < 1.0
+        before = window.scan_log_text.yview()
+        window.scan_log_scroll._scroll_by(-5)
+        window.scan_log_window.update()
+        after = window.scan_log_text.yview()
+        assert after != before
+
+        for i in range(30):
+            window.details_tree.insert('', tk.END, values=(
+                '10:00:00', 'WTG1', str(i), '2026-12-02 10:00:00', '—'))
+        window.scan_log_window.update()
+        first, last = window.details_scroll._range
+        assert last - first < 1.0
+        before = window.details_tree.yview()
+        window.details_scroll._scroll_by(5)
+        window.scan_log_window.update()
+        assert window.details_tree.yview() != before
+        window._hide_scan_log()
 
 
 class TestHoverDim:
