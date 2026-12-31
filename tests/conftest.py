@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Общие фикстуры pytest: безголовый backend и синтетические архивы."""
 
+import os
 import sys
 import zipfile
 from pathlib import Path
@@ -13,6 +14,20 @@ matplotlib.use = lambda *args, **kwargs: None
 import matplotlib.pyplot as plt  # noqa: E402
 
 plt.show = lambda *args, **kwargs: None
+
+# ``draw_idle`` в тестах — пустышка: у Agg он синхронно рисует фигуру целиком
+# (16×10, 3D-куб, кнопки), у TkAgg — планирует полный рендер на idle, который
+# запускают ``update_idletasks()``/``update()``. Тесты, которым нужен реальный
+# рендер, вызывают ``canvas.draw()`` явно (раскладка, пиксели, тултипы).
+from matplotlib.backends.backend_agg import FigureCanvasAgg  # noqa: E402
+
+FigureCanvasAgg.draw_idle = lambda self, *args, **kwargs: None
+try:  # TkAgg может быть недоступен — тесты окон тогда пропускаются
+    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg  # noqa: E402
+
+    FigureCanvasTkAgg.draw_idle = lambda self, *args, **kwargs: None
+except Exception:  # pragma: no cover - зависит от окружения
+    pass
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -55,6 +70,19 @@ def build_zip(path: Path, sensors=(1, 2, 3, 4, 5, 6, 7, 8),
                 name = f'W1436 WTG35 SMP_20251003_{record}_SENSOR_{sid:02d}_{flt}_W.rd2'
                 zf.writestr(name, rd2_content(sensor_id=sid, record=record))
     return path
+
+
+@pytest.fixture(scope='session', autouse=True)
+def _isolate_default_db(tmp_path_factory):
+    """Страховка: тесты не пишут в реальную data/kubatron.sqlite3.
+
+    Явно заданное пользователем значение ``KUBATRON_SQLITE_DB`` сохраняется;
+    фикстура ``viewer`` дополнительно переопределяет путь на свой tmp.
+    """
+    os.environ.setdefault(
+        'KUBATRON_SQLITE_DB',
+        str(tmp_path_factory.mktemp('default_db') / 'kubatron.sqlite3'),
+    )
 
 
 @pytest.fixture(scope='session')

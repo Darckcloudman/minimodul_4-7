@@ -28,7 +28,10 @@ from ui_buttons import (
 )
 
 
-@pytest.fixture
+pytestmark = pytest.mark.ui
+
+
+@pytest.fixture(scope='module')
 def tk_root():
     try:
         root = tk.Tk()
@@ -40,6 +43,14 @@ def tk_root():
     finally:
         try:
             root.destroy()
+        except tk.TclError:
+            pass
+
+
+def _destroy_children(root):
+    for child in list(root.winfo_children()):
+        try:
+            child.destroy()
         except tk.TclError:
             pass
 
@@ -278,16 +289,11 @@ def test_mpl_flat_button_blit_used_when_supported(monkeypatch):
 # ----------------------------------------------------------------------
 # Кнопки окон приложения используют общий стиль
 # ----------------------------------------------------------------------
-def test_retrospective_buttons_styled(tmp_path):
+def test_retrospective_buttons_styled(tk_root, tmp_path):
     from retrospective_window import RetrospectiveWindow
 
     store = _make_db(tmp_path)
-    try:
-        root = tk.Tk()
-        root.withdraw()
-    except tk.TclError:
-        pytest.skip('Tk недоступен')
-    win = RetrospectiveWindow(root, db_path=str(store.path),
+    win = RetrospectiveWindow(tk_root, db_path=str(store.path),
                               settings_path=tmp_path / 'settings.json')
     try:
         buttons = (win.gear_btn, win.check_btn, win.path_btn,
@@ -311,21 +317,13 @@ def test_retrospective_buttons_styled(tmp_path):
         assert win.all_wtg_btn._active_bg == '#37474F'
     finally:
         win.close()
-        try:
-            root.destroy()
-        except tk.TclError:
-            pass
+        _destroy_children(tk_root)
 
 
-def test_db_dialog_buttons_styled(tmp_path):
+def test_db_dialog_buttons_styled(tk_root, tmp_path):
     from db_dialog import DbPathDialog
 
-    try:
-        root = tk.Tk()
-        root.withdraw()
-    except tk.TclError:
-        pytest.skip('Tk недоступен')
-    dialog = DbPathDialog(root, current_path=str(tmp_path / 'a.db'))
+    dialog = DbPathDialog(tk_root, current_path=str(tmp_path / 'a.db'))
     try:
         for btn in (dialog.choose_btn, dialog.accept_btn,
                     dialog.cancel_btn):
@@ -339,22 +337,14 @@ def test_db_dialog_buttons_styled(tmp_path):
             dialog._close()
         except Exception:
             pass
-        try:
-            root.destroy()
-        except tk.TclError:
-            pass
+        _destroy_children(tk_root)
 
 
-def test_monitor_buttons_styled(tmp_path):
+def test_monitor_buttons_styled(tk_root, tmp_path):
     from monitor_window import MonitorWindow
 
     store = _make_db(tmp_path)
-    try:
-        root = tk.Tk()
-        root.withdraw()
-    except tk.TclError:
-        pytest.skip('Tk недоступен')
-    win = MonitorWindow(root, db_path=str(store.path))
+    win = MonitorWindow(tk_root, db_path=str(store.path))
     try:
         for btn in (win.refresh_btn, win.retro_btn):
             assert getattr(btn, '_flat_style', False) is True
@@ -368,10 +358,7 @@ def test_monitor_buttons_styled(tmp_path):
         assert win.retro_btn.cget('bg') == '#6A1B9A'
     finally:
         win.close()
-        try:
-            root.destroy()
-        except tk.TclError:
-            pass
+        _destroy_children(tk_root)
 
 
 def test_main_viewer_buttons_are_flat_button():

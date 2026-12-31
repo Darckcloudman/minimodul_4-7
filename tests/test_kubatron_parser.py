@@ -382,6 +382,7 @@ def test_real_flat_zip_archive():
     assert result.records[0].channel_count == 24
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(
     not REAL_RWD_ARCHIVE.exists(),
     reason=f'Нет реального RWD-контейнера: {REAL_RWD_ARCHIVE}',
@@ -395,6 +396,7 @@ def test_real_rwd_container():
     assert result.files_read == 24 * len(result.records)
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(
     not REAL_CORRUPTED_ARCHIVE.exists(),
     reason=f'Нет повреждённого архива: {REAL_CORRUPTED_ARCHIVE}',

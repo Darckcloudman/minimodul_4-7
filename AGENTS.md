@@ -19,7 +19,7 @@
 ## Что читать в каком порядке
 
 1. **`docs/STATUS.md`** — единственный канонический статус: версия, число тестов, таблица M0–M10, что готово и что осталось.
-2. **`KODA.md`** — 30 правил разработки, архитектура, ключевые поля и методы UI.
+2. **`KODA.md`** — 31 правило разработки, архитектура, ключевые поля и методы UI.
 3. **`docs/KUBATRON_CORE.md`** — описание этапов M0–M10 и критериев готовности.
 4. **`docs/ARCHITECTURE.md`** — структура и поток данных.
 5. **`docs/DIAGNOSTICS.md`** — каталог сигнатур, пороги, карта датчиков.
@@ -32,7 +32,37 @@ python -c "import kubatron; print(kubatron.__version__)"
 python -m pytest -q --no-header -p no:cacheprovider
 ```
 
-Ожидается версия **1.22.4** и 651 зелёный тест.
+Ожидается версия **1.22.4** и 651 зелёный тест (28 тестовых файлов + 2 хелпера).
+
+### Быстрые прогоны
+
+```powershell
+# Только тесты, затронутые незакоммиченными изменениями (git diff)
+python tools/test_affected.py
+python tools/test_affected.py --base HEAD~1 --list   # показать без запуска
+# Точечно по маркерам и истории
+python -m pytest -m ui -x        # только Tk-окна, стоп на первой ошибке
+python -m pytest --lf            # только упавшие в прошлый раз
+python -m pytest --ff -x         # сначала упавшие, потом остальные
+```
+
+Полный последовательный прогон после оптимизации — ~240 с (было ~390 с);
+параллельный `pytest-xdist` с Tk-тестами на Windows нестабилен (Tcl иногда
+не находит библиотеки при одновременном создании корней в нескольких
+процессах), поэтому в рекомендации не входит.
+
+Тесты разбиты по темам: `test_ui_window/modes/plot/archive_list/conclusion/3d/progress.py`,
+`test_retro_core/badges_hist/journal/db.py`; общие хелперы — `tests/ui_helpers.py`
+и `tests/retro_helpers.py`, фикстуры — `tests/conftest.py`.
+
+### Правила тестирования (подробно — `KODA.md` §8, правило 30)
+
+- Маркеры: `ui` (Tk-окна, `pytestmark = pytest.mark.ui`), `slow`; `--strict-markers` включён.
+- `draw_idle` в `tests/conftest.py` — no-op: для реального рендера вызывать `canvas.draw()` явно; пиксельные тесты и `update_idletasks()` в тестах бейджей/журнала не отключать.
+- `main_root`/`tk_root` — module-scope с уничтожением детей; `retro_root`/`window`/`viewer`/`monitor_window` — function-scope (тесты не должны зависеть от порядка).
+- `sample_zip` разбирается один раз (`_parse_cached`); эталонная БД копируется через `sqlite3.Connection.backup()`, не `shutil.copy` (WAL).
+- Новый тест — в тематический файл (`test_ui_*`, `test_retro_*`, `test_monitor.py`…); тесты не удалять и не объединять ради скорости.
+- `tools/test_affected.py` при изменениях в общих файлах (`conftest.py`, `pytest.ini`, `main.py`, `kubatron/store.py`, `ui_buttons.py`, `config/*`) запускает весь набор — это нормально, не обходить.
 
 ## Жёсткие правила
 

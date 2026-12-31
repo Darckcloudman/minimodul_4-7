@@ -6,6 +6,36 @@
 
 ## [Unreleased]
 
+### 🧪 Тестовая инфраструктура: ускорение полного прогона и запуск по изменениям
+
+- **Полный прогон ускорен ~390 → ~240 с** без сокращения числа проверок
+  (651 тест, все зелёные): в `tests/conftest.py` `draw_idle` для
+  `FigureCanvasAgg`/`FigureCanvasTkAgg` стал no-op — реальный рендер только по
+  явному `canvas.draw()` (раскладка, пиксели, тултипы); session-фикстура
+  `_isolate_default_db` не даёт тестам писать в реальную `data/kubatron.sqlite3`
+  (`KUBATRON_SQLITE_DB` изолируется).
+- **Кэш разобранного `sample_zip`** (`tests/ui_helpers.py: _PARSER_CACHE`,
+  `_parse_cached`), ожидания фонового парсинга `0.02 → 0.005 с`.
+- **Фикстуры Tk**: `main_root` (Retrospective) и `tk_root` (Monitor, кнопки) —
+  module-scope с очисткой детей; `retro_root`, `window`, `viewer`,
+  `monitor_window` — по-прежнему свежие на каждый тест. `_ranking_store` в
+  `test_monitor.py` — эталонная БД module-scope, тесту отдаётся копия через
+  `sqlite3.Connection.backup()` (корректно с WAL).
+- **Разбиение монолитов**: `test_ui_smoke.py` (102) → `test_ui_window/modes/plot/
+  archive_list/conclusion/3d/progress.py` + `ui_helpers.py`; `test_retrospective.py`
+  (123) → `test_retro_core/badges_hist/journal/db.py` + `retro_helpers.py`.
+  Всего 28 тестовых файлов + 2 хелпера, `--collect-only` = 651.
+- **Маркеры** `ui` (240 тестов) и `slow` (3 тяжёлых) в `pytest.ini`
+  (`--strict-markers`).
+- **`tools/test_affected.py`** — запуск только тестов, затронутых `git diff`;
+  при изменениях в общих файлах (`conftest.py`, `pytest.ini`, `main.py`,
+  `kubatron/store.py`, `ui_buttons.py`, `config/*`) — полный прогон.
+- `pytest-xdist` проверен и **не внедрён**: на Windows с Tk-тестами
+  параллельные воркеры иногда не находят Tcl/Tk и пропускают тесты.
+- Документы: `AGENTS.md`, `KODA.md`, `README.md`, `docs/STATUS.md`,
+  `docs/ARCHITECTURE.md`, `docs/KUBATRON_MONITOR.md` — актуальная структура
+  тестов и правила запуска.
+
 ### 🎨 UI/UX: зелёный 3D-каскад, Retrospective без точек, рамки и индикатор ISO
 
 - **3D-куб крупнее и по центру** (`_apply_layout`): для 3D-осей поля

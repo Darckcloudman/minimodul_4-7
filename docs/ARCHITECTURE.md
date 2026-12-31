@@ -36,8 +36,10 @@ minimodul_4-7/
 ├── utils/
 │   ├── __init__.py
 │   └── conversions.py              # Преобразование единиц
-├── tests/                           # pytest: 601 тест, backend Agg
-│   ├── conftest.py                  # Фикстуры: синтетические .rd2/ZIP, viewer
+├── tests/                           # pytest: 651 тест, backend Agg (28 файлов + 2 хелпера)
+│   ├── conftest.py                  # Фикстуры: синтетические .rd2/ZIP, viewer, изоляция БД
+│   ├── ui_helpers.py                # Хелперы UI-тестов главного окна
+│   ├── retro_helpers.py             # Фикстуры Retrospective (два Tk-корня, db_path, window)
 │   ├── test_parser.py
 │   ├── test_analyzer.py
 │   ├── test_methods.py              # Огибающая, кепстр, СКЗ, пик-фактор, эксцесс
@@ -50,10 +52,19 @@ minimodul_4-7/
 │   ├── test_m5_methods.py           # M5: огибающая, кепстр, ШИМ
 │   ├── test_store.py                # M6: SQLite-хранилище, шкала зон, импорт архивов
 │   ├── test_baseline.py             # M6: baseline по парку (конфиг, robust_stats/z, миграция v1→v2, update/evaluate/fleet_outliers, импорт)
-│   ├── test_retrospective.py        # M6: окно Retrospective (чекбоксы, подсветка, гистограмма зон, панель сканирования)
+│   ├── test_retro_core.py           # M6: Retrospective — ВЭУ, цвета, опции, подсветка, годы, singleton
+│   ├── test_retro_badges_hist.py    # M6: Retrospective — бейджи зон, гистограмма, дизайн таблицы
+│   ├── test_retro_journal.py        # M6: Retrospective — журнал сканирования
+│   ├── test_retro_db.py             # M6: Retrospective — панель сканирования и диалог БД
 │   ├── test_monitor.py              # Monitor: сканер, рейтинг 57 ВЭУ по общему состоянию, служба, окно, настройка пути
 │   ├── test_version_consistency.py  # версия и статус совпадают во всех документах
-│   └── test_ui_smoke.py             # UI: каналы, панель, прогресс-окно, заключение, огибающая, кепстр, ШИМ
+│   ├── test_ui_window.py            # UI: окно, кнопки, рамки, чекбоксы, скрытые инструменты
+│   ├── test_ui_modes.py             # UI: режимы 2D/3D, кэш спектров, фоновый парсинг
+│   ├── test_ui_plot.py              # UI: ISO, шкалы, каналы, огибающая, кепстр, ШИМ, HSS
+│   ├── test_ui_archive_list.py      # UI: список архивов, скроллбар, сортировка, hover
+│   ├── test_ui_conclusion.py        # UI: заключение и экспорт в .md
+│   ├── test_ui_3d.py                # UI: 3D-куб, линии, тултип
+│   └── test_ui_progress.py          # UI: окно прогресса разбора архивов
 ├── docs/
 │   ├── ISO_10816.md                 # Стандарт ISO 10816
 │   ├── ALGORITHMS.md                # Алгоритмы (FFT, RMS, пики, огибающая, прогноз)
@@ -70,7 +81,8 @@ minimodul_4-7/
 │   ├── ARCHITECTURE.md              # Этот файл
 │   └── releases/v1.11/              # Эталонные скриншоты UI (18 кадров) + описание
 ├── tools/
-│   └── save_reference_shots.py      # Offscreen-рендер эталонов (Agg)
+│   ├── save_reference_shots.py      # Offscreen-рендер эталонов (Agg)
+│   └── test_affected.py             # Запуск только тестов, затронутых git diff
 └── test_data/
     └── m2_record/                   # 24 файла .rd2 — реальная запись для M2
 ```

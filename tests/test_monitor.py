@@ -902,8 +902,9 @@ class TestMonitorService:
 # ----------------------------------------------------------------------
 # Окно Monitor (Tk)
 # ----------------------------------------------------------------------
-@pytest.fixture
+@pytest.fixture(scope='module')
 def tk_root():
+    """Один Tk-корень на модуль: MonitorWindow не вешает bind на root."""
     try:
         root = tk.Tk()
     except tk.TclError:
@@ -918,18 +919,52 @@ def tk_root():
             pass
 
 
+def _destroy_children(root):
+    """Убрать виджеты прошлого окна с общего Tk-корня."""
+    for child in list(root.winfo_children()):
+        try:
+            child.destroy()
+        except tk.TclError:
+            pass
+
+
+@pytest.fixture(scope='module')
+def _ranking_template(tmp_path_factory):
+    """Эталонная БД рейтинга: создаётся один раз, тесты получают копию."""
+    store, ids = _ranking_store(tmp_path_factory.mktemp('ranking_template'))
+    path = store.path
+    store.close()
+    return path, ids
+
+
+def _copy_db(src, dst):
+    """Копия SQLite-БД через backup API (учитывает WAL, в отличие от copy)."""
+    import sqlite3
+
+    src_conn = sqlite3.connect(str(src))
+    dst_conn = sqlite3.connect(str(dst))
+    try:
+        src_conn.backup(dst_conn)
+    finally:
+        dst_conn.close()
+        src_conn.close()
+
+
 @pytest.fixture
-def monitor_window(tk_root, tmp_path):
+def monitor_window(tk_root, tmp_path, _ranking_template):
     from monitor_window import MonitorWindow
 
-    store, ids = _ranking_store(tmp_path)
-    window = MonitorWindow(tk_root, db_path=str(store.path))
+    src_path, ids = _ranking_template
+    db_path = tmp_path / 'ranking.sqlite3'
+    _copy_db(src_path, db_path)
+    window = MonitorWindow(tk_root, db_path=str(db_path))
     tk_root.update_idletasks()
     window._ids = ids
     try:
         yield window
     finally:
         window.close()
+        _destroy_children(tk_root)
 
 
 def _canvas_texts(window):
@@ -1084,6 +1119,7 @@ class TestMonitorWindow:
             assert 'Д01' in title and 'Д02' in title
         finally:
             window.close()
+            _destroy_children(tk_root)
 
     def test_auto_refresh_uses_change_token(self, monitor_window, monkeypatch):
         window = monitor_window

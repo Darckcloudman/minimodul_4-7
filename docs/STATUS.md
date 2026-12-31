@@ -22,7 +22,7 @@
 | Тег | `v1.22.4` |
 | Python | 3.8+ (разрабатывается и проверяется на **3.11.9**, Windows 11) |
 | Зависимости | `numpy`, `matplotlib` (TkAgg), `tkinter`. **Без scipy, pandas, PyQt** |
-| Тестов | **651** (19 файлов, включая тест согласованности версий) |
+| Тестов | **651** (28 тестовых файлов + 2 хелпера, включая тест согласованности версий) |
 
 ### ⚠️ Не путать с другим проектом
 
@@ -49,10 +49,15 @@
 ## 2. Как проверить состояние за 3 команды
 
 ```powershell
+```powershell
 cd D:\Coding\minimodul_4-7
 python -c "import kubatron; print(kubatron.__version__)"   # версия
-python -m pytest -q --no-header -p no:cacheprovider        # тесты
+python -m pytest -q --no-header -p no:cacheprovider        # тесты (полный прогон ~240 с)
 python main.py                                             # запуск GUI
+```
+
+Быстрый цикл при разработке: `python tools/test_affected.py` (только тесты,
+затронутые `git diff`), `python -m pytest --lf`, `python -m pytest -m ui -x`.
 ```
 
 Ожидается: версия `1.22.4`, все тесты зелёные, окно `KUBATRON v1.22.4`.
@@ -76,11 +81,11 @@ python main.py                                             # запуск GUI
 | **M3** — статистики и спектры | ✅ | `kubatron/analysis/analysis_stat_spectrum.py` (`compute_spectrum`, `velocity_rms`, `accel_spectrum_to_velocity`, `to_g`, `analyze_channel`) | `test_stat_spectrum.py` (21) | — |
 | **M4** — режим работы записи | ✅ | `kubatron/quality/operating_mode.py`, гейт `MODE_UNKNOWN` в `gates.py` | `test_operating_mode.py` (19) | — |
 | **M5** — огибающая, кепстр, ШИМ | ✅ | `kubatron/analysis/envelope.py`, `cepstrum.py`, `pwm.py` + UI | `test_m5_methods.py` (16), UI-тесты | — |
-| **M6** — хранилище и baseline | ✅ | `kubatron/store/` (SQLite: `store.py` — схема v3 (`scan_runs`, индексы по `created_at`), `scales.py`, `ingest.py`, `baseline.py` — baseline по парку), `config/baseline.json`, `db_dialog.py` (окно «Настройка подключения БД»: версия SQLite, инфоблок), `retrospective_window.py` (в т.ч. сканирование сетевой папки, угловое меню, журнал сканирования), `progress_window.py`, `monitor_window.py` (только БД), `kubatron/monitor/` (сканер папки, рейтинг 57 ВЭУ по общему вибросостоянию, статистика зон A/B/C/D, фоновая служба, история сканов `scan_runs`), `parsers/archive_adapter.py` (RWD) | `test_store.py` (56), `test_baseline.py` (41), `test_retrospective.py` (89), `test_monitor.py` (63) | кэш спектров/статистик (необязательное ускорение) |
+| **M6** — хранилище и baseline | ✅ | `kubatron/store/` (SQLite: `store.py` — схема v3 (`scan_runs`, индексы по `created_at`), `scales.py`, `ingest.py`, `baseline.py` — baseline по парку), `config/baseline.json`, `db_dialog.py` (окно «Настройка подключения БД»: версия SQLite, инфоблок), `retrospective_window.py` (в т.ч. сканирование сетевой папки, угловое меню, журнал сканирования), `progress_window.py`, `monitor_window.py` (только БД), `kubatron/monitor/` (сканер папки, рейтинг 57 ВЭУ по общему вибросостоянию, статистика зон A/B/C/D, фоновая служба, история сканов `scan_runs`), `parsers/archive_adapter.py` (RWD) | `test_store.py` (56), `test_baseline.py` (41), `test_retro_*.py` (123), `test_monitor.py` (63) | кэш спектров/статистик (необязательное ускорение) |
 | **M7** — сигнатуры и дифдиагностика | 🟡 | старый слой `analysis/diagnosis.py` (сигнатуры, прогноз) | `test_diagnosis.py` (21) | перенос сигнатур на модель M2–M3, дифдиагностика «преднатяг TRB vs EDM» |
 | **M8** — отчёт и CLI | 🟡 | текст заключения и экспорт `.md` в UI (`analysis/report.py`) | — | CLI `python -m …`, пакетный прогон, PDF |
-| **M9** — UI на ядре `kubatron.*` | ✅ | `main.py`: чтение архивов через M0 `ArchiveReader` + адаптер (`_read_records`, старый `MultiSensorRD2Parser` — fallback, `KUBATRON_LEGACY_PARSER=1`), `QualityReport` (M1) и режим (M4) в фоновом воркере, маркер `⚠` и строка «Качество: …» в UI; расчёты на M3 (`_spectrum_points`, `_iso_from_points`: `compute_spectrum`, `velocity_rms`, `zone_for_velocity`), пороги и полоса 10–1000 Гц — из `config/*.json`; `VibrationAnalyzer` — фасад над M3; M2/M5 (`FrequencyModel`, `envelope`, `cepstrum`, `pwm`), окно прогресса `ParseProgressWindow`, окно Monitor | `test_ui_smoke.py` (102), `test_m9_core_ui.py` (22), `test_m9_m3_ui.py` (14) | — |
-| **M10** — карта частот SG3.X в UI | 🟡 | `analysis/sensor_map.py` + чекбоксы семейств | `test_ui_smoke.py` | RPM по каждой записи (сейчас один на набор); подтверждённая геометрия подшипников генератора для датчиков 7/8 (сейчас — явное допущение HSS) |
+| **M9** — UI на ядре `kubatron.*` | ✅ | `main.py`: чтение архивов через M0 `ArchiveReader` + адаптер (`_read_records`, старый `MultiSensorRD2Parser` — fallback, `KUBATRON_LEGACY_PARSER=1`), `QualityReport` (M1) и режим (M4) в фоновом воркере, маркер `⚠` и строка «Качество: …» в UI; расчёты на M3 (`_spectrum_points`, `_iso_from_points`: `compute_spectrum`, `velocity_rms`, `zone_for_velocity`), пороги и полоса 10–1000 Гц — из `config/*.json`; `VibrationAnalyzer` — фасад над M3; M2/M5 (`FrequencyModel`, `envelope`, `cepstrum`, `pwm`), окно прогресса `ParseProgressWindow`, окно Monitor | `test_ui_*.py` (102), `test_m9_core_ui.py` (22), `test_m9_m3_ui.py` (14) | — |
+| **M10** — карта частот SG3.X в UI | 🟡 | `analysis/sensor_map.py` + чекбоксы семейств | `test_ui_plot.py` | RPM по каждой записи (сейчас один на набор); подтверждённая геометрия подшипников генератора для датчиков 7/8 (сейчас — явное допущение HSS) |
 
 **Итого:** 8 этапов готово (M0–M6, M9), 3 частично (M7, M8, M10), 0 не начато.
 
@@ -258,7 +263,7 @@ config/
   monitor.json               # Monitor: интервал 30 мин, 4 папки, 57 ВЭУ, шкала
 analysis/                    # старый слой диагностики (methods, diagnosis, report, sensor_map)
 parsers/rd2_parser.py        # старый парсер + VibrationAnalyzer для UI
-tests/                       # 601 тест, backend Agg
+tests/                       # 651 тест (28 файлов + ui_helpers.py, retro_helpers.py), backend Agg
 docs/
   STATUS.md                  # ЭТОТ ФАЙЛ — статус
   KUBATRON_CORE.md           # этапы M0–M10 и правила ядра
@@ -274,6 +279,7 @@ docs/
   ALGORITHMS.md, ISO_10816.md
   releases/v1.11/            # 18 эталонных скриншотов + README
 tools/save_reference_shots.py # offscreen-рендер эталонов (Agg)
+tools/test_affected.py       # запуск только тестов, затронутых git diff
 KODA.md                      # правила разработки и контекст для агентов
 AGENTS.md                    # короткая точка входа для сторонних агентов
 ```
@@ -282,7 +288,7 @@ AGENTS.md                    # короткая точка входа для с�
 
 ## 6. Правила, которые нельзя нарушать (краткая версия)
 
-Полный список — `KODA.md` §8 (30 правил). Критичные:
+Полный список — `KODA.md` §8 (31 правило). Критичные:
 
 1. **Нет модели — нет вывода.** Нет подтверждённой геометрии — частота не считается.
 2. **Частоты только в конфиге.** В `main.py` и `diagnosis.py` числовых частот нет.
@@ -292,6 +298,7 @@ AGENTS.md                    # короткая точка входа для с�
 6. **Git** — `commit`/`push` только по явной просьбе пользователя.
 7. **Monitor** — интервал/папки только в `config/monitor.json`, пороги A/B/C/D — в `config/quality_gates.json`; окно Monitor читает только БД (сканирование папки и служба — в Retrospective), служба в фоновом потоке без Tk, UI показывает только телеметрию.
 8. **Baseline** — окно, допуски RPM/мощности, порог z, минимум записей/датчиков и масштаб MAD — только в `config/baseline.json`; при малом n, MAD=0, не-WORKING или отсутствии RPM — честный отказ (`z=None` + причина), а не выдуманное число.
+9. **Тесты** — 651 тест (28 файлов + `ui_helpers.py`, `retro_helpers.py`); полный прогон ~240 с, быстрый — `python tools/test_affected.py` / `--lf` / `-m ui -x`; `draw_idle` в тестах no-op (рендер только явным `canvas.draw()`), тесты не удалять и не объединять ради скорости; `pytest-xdist` с Tk на Windows не использовать.
 
 ---
 
