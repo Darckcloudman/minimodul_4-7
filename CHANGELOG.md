@@ -4,7 +4,73 @@
 
 ---
 
-## [Unreleased]
+## [1.23.0] — 2026-12-31
+
+### 📡 Мониторинг папки с архивами: интервал опроса, новые записи, полный скан
+
+- **Интервал опроса в журнале** (окно Retrospective, под «Всего в БД»):
+  поле «Интервал, мин» + кнопка «Применить» (Enter тоже применяет),
+  диапазон 1–1440 мин (`min_poll_interval_minutes` /
+  `max_poll_interval_minutes` в `config/monitor.json`). Значение
+  сохраняется в `~/.kubatron_settings.json` под ключом
+  `monitor_poll_interval_minutes` (`load_monitor_poll_interval` /
+  `save_monitor_poll_interval`) и переживает перезапуск; приоритет
+  интервала в `MonitorService`: явный `interval_seconds` → настройка →
+  `config/monitor.json` (30 мин). `set_interval(minutes)` валидирует
+  значение (`validate_poll_interval`), пересчитывает `next_check_at` от
+  текущего момента и будит поток — отсчёт «обновление через: MM:SS»
+  обновляется сразу; неверный ввод → строка `✗ Интервал опроса: …` в
+  журнале, интервал не меняется.
+- **Обнаружение новых записей по свежести файла**: `file_freshness_ts` =
+  max(`st_mtime`, `st_birthtime`/`st_ctime`). При копировании в Windows
+  `mtime` сохраняется от исходника, а время создания новое — поэтому
+  скопированная запись с любой датой (даже старой) считается появившейся
+  сейчас. В режиме мониторинга (`newer_than`) ветки по дате не отсекаются:
+  свежий файл в старой ветке (`fresh_by_mtime`) импортируется независимо
+  от даты записи (`allow_old` в `_import_parser`). При первом скане после
+  выбора папки/запуска догоняется окно `lookback_minutes = 1440` (файлы,
+  появившиеся пока приложение было закрыто), далее порог —
+  `last_check_at − max(60 с, 2×settle_seconds)`.
+- **Защита от недописанного ZIP**: свежий файл моложе `settle_seconds = 5`,
+  который не удалось разобрать, откладывается (`ScanResult.deferred`,
+  строка `⏳ … повторим в следующем цикле`) без ошибки; импорт — на
+  следующем цикле.
+- **Полный скан**: кнопка «Полный скан» в журнале → `check_now(full=True)`
+  (`include_old=True`: обход всей папки без фильтра дат и без отсечения
+  веток — импортируются все записи, которых ещё нет в БД). Лог цикла:
+  «Проверка папки: …» / «Полный скан папки: …»; `scan_started` передаёт
+  `{'root', 'full'}`.
+- **Прозрачность объёма и структуры**: `ScanResult` дополнен
+  `already_in_db`, `deferred`, `ignored_outside`, `ignored_examples`;
+  лог цикла — «Файлов просмотрено …, кандидатов …, вне структуры …»,
+  при архивах вне 4 маркерных папок — предупреждение «⚠ Вне папок
+  PERIODIC/WARNING найдено архивов: N — они не обрабатываются (например:
+  …)»; итог — «… дублей …, уже в БД …, отложено …, ошибок …»;
+  `format_scan_summary` — «… дублей …, в БД уже …, отложено …, ошибок …».
+- **Monitor и Retrospective — одна БД**: `main._show_monitor` передаёт
+  `load_db_path() or default_db_path()` в `open_monitor_window`;
+  `MonitorWindow.set_db_path(path)` пересоздаёт `Store`, сбрасывает токен
+  и перестраивает рейтинг; `open_monitor_window` при другом пути
+  переключает уже открытое окно; `RetrospectiveWindow._apply_db_path`
+  синхронизирует открытое окно Monitor (`_sync_monitor_db_path`). Новая
+  запись получает бейдж `NEW`/`⚠ NEW` по `created_at` за 24 ч (UTC) —
+  сразу после коммита импорта, автообновление Monitor по `change_token`
+  ≤ 2 с.
+- **Конфиг**: опциональные ключи `min_poll_interval_minutes = 1`,
+  `max_poll_interval_minutes = 1440`, `lookback_minutes = 1440`,
+  `settle_seconds = 5` (дефолты в `kubatron/monitor/config.py` — старые
+  конфиги работают); функции `poll_interval_bounds`,
+  `validate_poll_interval`, `lookback_seconds`, `settle_seconds`.
+- **Тесты** (+24, всего 675): конфиг/валидация, свежесть файла, свежий
+  файл в старой ветке, `include_old`, `settle` → `deferred`,
+  `ignored_outside`, `already_in_db`, `set_interval` (валидация,
+  сохранение, пересчёт отсчёта, приоритет настроек), `check_now(full=True)`,
+  режимы `_scan_once`, сценарий оператора (новая запись → БД → `NEW` в
+  рейтинге и смена `change_token`), поле интервала и «Полный скан» в
+  журнале, смена БД в Monitor (`set_db_path`, singleton).
+- Документы: `KODA.md` (правило 31 и таблицы Monitor/Retrospective),
+  `AGENTS.md`, `README.md`, `docs/STATUS.md`, `docs/KUBATRON_MONITOR.md`,
+  `docs/ARCHITECTURE.md`, `docs/KUBATRON_IMPLEMENTATION_PLAN.md`.
 
 ### 🧪 Тестовая инфраструктура: ускорение полного прогона и запуск по изменениям
 

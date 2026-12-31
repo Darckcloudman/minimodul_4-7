@@ -4472,13 +4472,17 @@ class CascadeSpectrumViewer:
             print(f'Retrospective error: {e}')
 
     def _show_monitor(self, event=None):
-        """Окно Monitor: оперативный мониторинг 57 ВЭУ по данным БД."""
         if self.is_loading:
             return
         try:
+            from kubatron.store import default_db_path
+            from retrospective_window import load_db_path
             from monitor_window import open_monitor_window
-
-            open_monitor_window(master=self._progress_master())
+            # Та же БД, что читает Retrospective: путь, выбранный в окне
+            # Retrospective, либо БД по умолчанию (иначе Monitor читал бы
+            # другую базу и не видел новых записей).
+            db_path = load_db_path() or str(default_db_path())
+            open_monitor_window(db_path=db_path, master=self._progress_master())
         except Exception as e:
             print(f'Monitor error: {e}')
 

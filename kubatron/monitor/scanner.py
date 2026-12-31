@@ -20,6 +20,11 @@
 3. Метаданные для быстрой сверки извлекаются из имени файла и пути:
    ``WTGxx``, ``SMP_YYYYMMDD_NNNNN`` (дата и номер записи), дата из
    пути ``YYYYMM/DD``; запасной вариант — время изменения файла.
+   Свежесть файла (``file_freshness_ts``) — максимум из времени изменения
+   и времени создания (``st_birthtime``/``st_ctime``): при копировании
+   в Windows время изменения сохраняется от исходного файла, а время
+   создания — новое, поэтому скопированная старая запись всё равно
+   считается появившейся сейчас.
 4. Сверка с SQLite: ключ ``(WTG, номер записи, дата)`` и ``source_path``.
    Уже известные записи пропускаются без открытия архива.
 5. Новые записи разбираются существующими парсерами:
@@ -27,6 +32,18 @@
    (RWD-контейнеры, каталоги .rd2) и записываются в БД через
    ``import_parsed_archive`` (виброскорость 10–1000 Гц по датчикам 01–08).
    Файлы ``.rd2`` одной записи (24 канала) группируются по каталогу.
+
+Режим мониторинга (``newer_than``)
+----------------------------------
+Обычный цикл службы передаёт порог свежести ``newer_than`` (окно догона
+или время прошлой проверки минус запас). Файл, появившийся после порога
+(``fresh_by_mtime``), берётся в кандидаты **независимо от даты записи** —
+это позволяет импортировать скопированную старую запись. Файл моложе
+``settle_seconds`` считается недописанным и откладывается (``deferred``)
+до следующего цикла без ошибки. Файлы с расширением записи вне 4
+маркерных папок считаются ``ignored_outside`` и попадают в журнал
+предупреждением. ``include_old=True`` — полный скан: обход без фильтра
+дат и без отсечения старых веток (кнопка «Полный скан»).
 
 Ошибки доступа к сетевой папке и ошибки разбора не роняют скан:
 они копятся в ``ScanResult.errors`` и журнале ``ScanResult.log``.
@@ -73,6 +90,7 @@ class ArchiveCandidate:
     kind: str = 'zip'          # 'zip' | 'rd2'
     folder: str = ''           # маркер папки: PERIODIC RAWDATA / WARNING …
     group_size: int = 1
+    fresh_by_mtime: bool = False  # файл появился после порога newer_than
 
     @property
     def name(self) -> str:
@@ -92,6 +110,10 @@ class ScanResult:
     new_files: int = 0
     new_records: List[Dict[str, Any]] = field(default_factory=list)
     duplicates: int = 0
+    already_in_db: int = 0
+    deferred: int = 0
+    ignored_outside: int = 0
+    ignored_examples: List[str] = field(default_factory=list)
     skipped_old: int = 0
     errors: List[str] = field(default_factory=list)
     log: List[str] = field(default_factory=list)
@@ -205,6 +227,31 @@ def _branch_older_than(rel_parts: Sequence[str], start_date: date) -> bool:
     return False
 
 
+def file_freshness_ts(path: Any) -> Optional[float]:
+    """Момент появления/изменения файла (epoch-секунды).
+
+    Берётся максимум из времени изменения (``st_mtime``) и времени создания
+    (``st_birthtime`` на macOS/части Windows-сборок, ``st_ctime`` на
+    Windows — время создания файла). При копировании файла в Windows
+    ``mtime`` сохраняется от исходника, а время создания — новое, поэтому
+    скопированная старая запись всё равно считается свежей. ``None`` —
+    файл недоступен.
+    """
+    try:
+        stat = Path(path).stat()
+    except OSError:
+        return None
+    values = [float(stat.st_mtime)]
+    for attr in ('st_birthtime', 'st_ctime'):
+        value = getattr(stat, attr, None)
+        if value is not None:
+            try:
+                values.append(float(value))
+            except (TypeError, ValueError):
+                pass
+    return max(values)
+
+
 def extract_metadata(path: Any, *, fallback_mtime: bool = True) -> Dict[str, Any]:
     """
     Быстрые метаданные файла архива без открытия содержимого.
@@ -279,6 +326,8 @@ def collect_candidates(
     start_date: Optional[date] = None,
     today: Optional[date] = None,
     result: Optional[ScanResult] = None,
+    newer_than: Optional[datetime] = None,
+    include_old: bool = False,
 ) -> List[ArchiveCandidate]:
     """
     Собрать файлы-кандидаты в папках сервера диагностики.
@@ -287,10 +336,27 @@ def collect_candidates(
     мониторинга) и позже ``today`` пропускаются; ветки дерева за старые
     даты не обходятся. Файлы ``.rd2`` одной записи группируются в один
     кандидат (один вызов парсера на запись).
+
+    ``newer_than`` — порог свежести файла (обычный цикл мониторинга):
+    файл, у которого ``file_freshness_ts >= newer_than``, становится
+    кандидатом независимо от даты записи и ветки (``fresh_by_mtime=True``);
+    несвежие файлы фильтруются по дате как раньше. В этом режиме ветки по
+    дате не отсекаются: скопированная старая запись может лежать в любой
+    папке дерева (родительские каталоги на Windows при копировании не
+    обновляют время изменения).
+
+    ``include_old=True`` — полный скан: без фильтра дат и без отсечения
+    старых веток (все файлы 4 маркерных папок).
+
+    Файлы с расширением записи вне маркерных папок не обрабатываются;
+    они считаются в ``result.ignored_outside`` (с примерами имён).
     """
     data = config if config is not None else load_monitor_config()
     start = start_date or date.today()
     end = today or date.today()
+    if include_old:
+        newer_than = None
+    monitor_by_freshness = newer_than is not None
     all_markers, _warning_markers = _marker_sets(data)
     suffixes = _suffixes(data)
 
@@ -307,6 +373,13 @@ def collect_candidates(
         text = f'Ошибка доступа: {exc}'
         errors.append(text)
 
+    def _note_outside(name: str) -> None:
+        if result is None:
+            return
+        result.ignored_outside += 1
+        if len(result.ignored_examples) < 3:
+            result.ignored_examples.append(name)
+
     for dirpath, dirnames, filenames in os.walk(
             str(root_path), onerror=_on_error, followlinks=False):
         dirnames.sort()
@@ -315,7 +388,8 @@ def collect_candidates(
             rel_parts = directory.relative_to(root_path).parts
         except ValueError:
             rel_parts = ()
-        if rel_parts and _branch_older_than(rel_parts, start):
+        prune = not include_old and not monitor_by_freshness
+        if prune and rel_parts and _branch_older_than(rel_parts, start):
             dirnames[:] = []
             continue
 
@@ -326,6 +400,10 @@ def collect_candidates(
                 marker = norm
                 break
         if not marker:
+            for filename in filenames:
+                file_path = directory / filename
+                if file_path.suffix.lower() in suffixes:
+                    _note_outside(filename)
             continue
 
         warning_folder = 'WARNING' in marker
@@ -335,14 +413,20 @@ def collect_candidates(
                 continue
             if result is not None:
                 result.files_seen += 1
+            fresh = False
+            if monitor_by_freshness:
+                freshness = file_freshness_ts(file_path)
+                if freshness is not None and freshness >= newer_than.timestamp():
+                    fresh = True
             meta = extract_metadata(file_path)
             file_date = meta['record_date']
-            if file_date is not None and file_date < start:
-                if result is not None:
-                    result.skipped_old += 1
-                continue
-            if file_date is not None and file_date > end:
-                continue
+            if not fresh and not include_old:
+                if file_date is not None and file_date < start:
+                    if result is not None:
+                        result.skipped_old += 1
+                    continue
+                if file_date is not None and file_date > end:
+                    continue
             kind = 'rd2' if file_path.suffix.lower() in ('.rd2', '.rw2') else 'zip'
             found.append(ArchiveCandidate(
                 path=file_path,
@@ -352,6 +436,7 @@ def collect_candidates(
                 warning=bool(meta['warning'] or warning_folder),
                 kind=kind,
                 folder=marker,
+                fresh_by_mtime=fresh,
             ))
 
     # Файлы .rd2 одной записи (24 канала) — одна группа = один кандидат
@@ -497,13 +582,18 @@ def _import_parser(
     conn: Optional[sqlite3.Connection] = None,
     hash_cache: Optional[Dict[str, Optional[str]]] = None,
     hash_used: Optional[Set[str]] = None,
+    allow_old: bool = False,
 ) -> bool:
-    """Проверить метаданные и записать одну разобранную запись в БД."""
+    """Проверить метаданные и записать одну разобранную запись в БД.
+
+    ``allow_old=True`` — не отсекать запись по дате шапки (свежий файл в
+    режиме мониторинга или полный скан).
+    """
     source_path = _parser_source_path(parser, candidate.path)
     meta = record_metadata(parser)
     recorded_at = meta.get('recorded_at')
     dt = parse_recorded_at(recorded_at) if recorded_at else None
-    if dt is not None and dt.date() < start_date:
+    if not allow_old and dt is not None and dt.date() < start_date:
         result.skipped_old += 1
         return False
 
@@ -586,17 +676,25 @@ def scan_and_import(
     today: Optional[date] = None,
     config: Optional[Dict[str, Any]] = None,
     on_log: Optional[Callable[[str], None]] = None,
+    newer_than: Optional[datetime] = None,
+    settle_seconds: float = 0.0,
+    include_old: bool = False,
+    now: Optional[datetime] = None,
 ) -> ScanResult:
     """
     Один цикл мониторинга: найти новые записи в папке и добавить их в БД.
 
     Синхронная функция (без Tk); ``MonitorService`` вызывает её в фоновом
     потоке, а UI получает события через очередь.
+
+    ``newer_than`` / ``settle_seconds`` — режим мониторинга по свежести
+    файла (см. ``collect_candidates``); ``include_old=True`` — полный скан
+    (без фильтра дат, старые записи не отсекаются).
     """
     data = config if config is not None else load_monitor_config()
     start = start_date or date.today()
     end = today or date.today()
-    started = datetime.now()
+    started = now or datetime.now()
     result = ScanResult(
         root=str(root or ''), started_at=started, finished_at=started,
         startup_date=start,
@@ -626,9 +724,26 @@ def scan_and_import(
 
     keys, source_paths = existing_record_keys(store)
     candidates = collect_candidates(
-        root_path, data, start_date=start, today=end, result=result)
+        root_path, data, start_date=start, today=end, result=result,
+        newer_than=newer_than, include_old=include_old)
     result.candidates = len(candidates)
-    log(f'Файлов просмотрено: {result.files_seen}, кандидатов: {result.candidates}')
+    log(f'Файлов просмотрено: {result.files_seen}, '
+        f'кандидатов: {result.candidates}, '
+        f'вне структуры: {result.ignored_outside}')
+    if result.ignored_outside:
+        examples = ', '.join(result.ignored_examples)
+        suffix = f' (например: {examples})' if examples else ''
+        log(f'⚠ Вне папок PERIODIC/WARNING найдено архивов: '
+            f'{result.ignored_outside} — они не обрабатываются{suffix}')
+    now_ts = started.timestamp()
+
+    def _is_settling(candidate: ArchiveCandidate) -> bool:
+        """Свежий файл ещё может копироваться — отложить без ошибки."""
+        if settle_seconds <= 0 or not candidate.fresh_by_mtime:
+            return False
+        freshness = file_freshness_ts(candidate.path)
+        return (freshness is not None
+                and now_ts - freshness < settle_seconds)
 
     rd2_parents: Dict[Path, List[ArchiveCandidate]] = {}
     hash_cache: Dict[str, Optional[str]] = {}
@@ -642,13 +757,20 @@ def scan_and_import(
                 continue
             if _path_key(candidate.path) in source_paths:
                 result.duplicates += 1
+                result.already_in_db += 1
                 continue
             key = _candidate_key(candidate)
             if key is not None and key in keys:
                 result.duplicates += 1
+                result.already_in_db += 1
                 continue
             parsers = parse_archive_file(candidate.path)
             if not parsers:
+                if _is_settling(candidate):
+                    result.deferred += 1
+                    log(f'⏳ {candidate.name}: файл ещё записывается — '
+                        f'повторим в следующем цикле')
+                    continue
                 message = f'✗ {candidate.name}: формат не распознан'
                 result.errors.append(message)
                 log(message)
@@ -659,7 +781,8 @@ def scan_and_import(
                         store, parser, candidate, keys=keys,
                         source_paths=source_paths, start_date=start,
                         result=result, log=log,
-                        conn=conn, hash_cache=hash_cache, hash_used=hash_used):
+                        conn=conn, hash_cache=hash_cache, hash_used=hash_used,
+                        allow_old=include_old or candidate.fresh_by_mtime):
                     added_any = True
                     pending += 1
                     if pending >= _COMMIT_BATCH:
@@ -671,9 +794,15 @@ def scan_and_import(
         for parent, group in rd2_parents.items():
             if all(_path_key(item.path) in source_paths for item in group):
                 result.duplicates += len(group)
+                result.already_in_db += len(group)
                 continue
             parsers = _parse_directory(parent)
             if not parsers:
+                if any(_is_settling(item) for item in group):
+                    result.deferred += 1
+                    log(f'⏳ {parent.name}: файлы ещё записываются — '
+                        f'повторим в следующем цикле')
+                    continue
                 message = f'✗ {parent.name}: не удалось разобрать .rd2'
                 result.errors.append(message)
                 log(message)
@@ -684,7 +813,9 @@ def scan_and_import(
                         store, parser, group[0], keys=keys,
                         source_paths=source_paths, start_date=start,
                         result=result, log=log,
-                        conn=conn, hash_cache=hash_cache, hash_used=hash_used):
+                        conn=conn, hash_cache=hash_cache, hash_used=hash_used,
+                        allow_old=include_old or any(
+                            item.fresh_by_mtime for item in group)):
                     added_any = True
                     pending += 1
                     if pending >= _COMMIT_BATCH:
@@ -710,6 +841,8 @@ def scan_and_import(
     result.elapsed_seconds = (result.finished_at - result.started_at).total_seconds()
     log(f'Новых файлов: {result.new_files}, добавлено записей: '
         f'{result.added_count}, дублей: {result.duplicates}, '
+        f'уже в БД: {result.already_in_db}, '
+        f'отложено: {result.deferred}, '
         f'ошибок: {len(result.errors)}')
     return result
 
@@ -719,7 +852,8 @@ def format_scan_summary(result: ScanResult) -> str:
     return (
         f'Скан {result.elapsed_seconds:.1f} с: файлов {result.files_seen}, '
         f'новых {result.new_files}, записей +{result.added_count}, '
-        f'дублей {result.duplicates}, ошибок {len(result.errors)}'
+        f'дублей {result.duplicates}, в БД уже {result.already_in_db}, '
+        f'отложено {result.deferred}, ошибок {len(result.errors)}'
     )
 
 
@@ -728,6 +862,7 @@ __all__ = [
     'ScanResult',
     'normalize_folder_name',
     'extract_metadata',
+    'file_freshness_ts',
     'collect_candidates',
     'existing_record_keys',
     'parse_archive_file',

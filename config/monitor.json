@@ -2,6 +2,10 @@
   "version": 1,
   "source": "docs/KUBATRON_MONITOR.md; промт заказчика «KUBATRON – Monitor»",
   "poll_interval_minutes": 30,
+  "min_poll_interval_minutes": 1,
+  "max_poll_interval_minutes": 1440,
+  "lookback_minutes": 1440,
+  "settle_seconds": 5,
   "folders": [
     "PERIODIC RAWDATA",
     "PERIODIC SPECTRA",

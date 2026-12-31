@@ -165,6 +165,8 @@ def test_monitor_button_opens_monitor_window(viewer, monkeypatch):
     viewer._show_monitor()
     assert len(calls) == 1
     assert 'master' in calls[0]
+    # Monitor открывается на той же БД, что читает Retrospective
+    assert calls[0].get('db_path')
     viewer.is_loading = True
     viewer._show_monitor()
     assert len(calls) == 1

@@ -29,6 +29,7 @@ KUBATRON — окно Monitor (KUBATRON – Monitor).
 from __future__ import annotations
 
 import tkinter as tk
+from pathlib import Path
 from tkinter import font as tkfont
 from tkinter import ttk
 from typing import Any, Dict, List, Optional, Tuple
@@ -321,6 +322,27 @@ class MonitorWindow:
             pass
         finally:
             self._schedule_auto_refresh()
+
+    def set_db_path(self, db_path: Optional[Any]) -> bool:
+        """Переключить окно на другую БД (та же, что читает Retrospective).
+
+        Создаёт новый ``Store``, сбрасывает токен изменений и перестраивает
+        рейтинг. Используется при смене БД в Retrospective и при повторном
+        открытии окна с другим путём.
+        """
+        try:
+            new_store = Store(db_path)
+        except Exception:
+            return False
+        old = self.store
+        self.store = new_store
+        self._last_change_token = None
+        try:
+            old.close()
+        except Exception:
+            pass
+        self.refresh_ranking()
+        return True
 
     def refresh_ranking(self) -> None:
         """Перечитать БД и перестроить рейтинг 57 ВЭУ по общему состоянию."""
@@ -829,6 +851,18 @@ def open_monitor_window(db_path: Optional[Any] = None,
     global _monitor_window, _monitor_root
     existing = _existing_monitor()
     if existing is not None:
+        # Открытое окно могло быть создано с другой БД (например, БД
+        # выбирали в Retrospective) — переключить на актуальную.
+        if db_path is not None:
+            try:
+                current = existing.store.path
+                target = Path(str(db_path)).expanduser()
+                if not target.is_absolute():
+                    target = Path.cwd() / target
+                if current.resolve() != target.resolve():
+                    existing.set_db_path(db_path)
+            except Exception:
+                pass
         try:
             existing.root.deiconify()
             existing.root.lift()

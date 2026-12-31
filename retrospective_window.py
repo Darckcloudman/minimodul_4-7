@@ -47,7 +47,12 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 from matplotlib.ticker import FuncFormatter, MaxNLocator
 
-from kubatron.monitor import MonitorService, format_scan_summary
+from kubatron.monitor import (
+    MonitorService,
+    format_scan_summary,
+    poll_interval_bounds,
+    validate_poll_interval,
+)
 from kubatron.store import (
     ZONE_ORDER,
     Store,
@@ -653,7 +658,7 @@ class RetrospectiveWindow:
         self._update_scan_status()
         self._append_scan_log(
             'KUBATRON – Retrospective: фоновая проверка каждые '
-            f'{self._scan_service.config.get("poll_interval_minutes", 30)} мин')
+            f'{self._scan_service.interval_minutes} мин')
         if self._scan_service.root_path is not None:
             try:
                 self._scan_service.start()
@@ -1108,6 +1113,53 @@ class RetrospectiveWindow:
             stats_panel, text='Всего в БД: —', bg=BG, fg='#90CAF9',
             font=('Consolas', 8), anchor='w')
         self.journal_total_label.pack(fill=tk.X, pady=(4, 0))
+
+        # Интервал опроса папки (минуты) и полный скан
+        low, high = poll_interval_bounds(self._scan_service.config)
+        self._interval_bounds = (low, high)
+        interval_row = tk.Frame(stats_panel, bg=BG)
+        interval_row.pack(fill=tk.X, pady=(6, 0))
+        tk.Label(interval_row, text='Интервал, мин:', bg=BG, fg='#B0BEC5',
+                 font=('Segoe UI', 8), anchor='w').pack(side=tk.LEFT)
+        self.interval_var = tk.StringVar(
+            master=win, value=str(self._scan_service.interval_minutes))
+        self.interval_entry = tk.Entry(
+            interval_row, textvariable=self.interval_var, width=5,
+            bg=PANEL_BG, fg=FG, insertbackground=FG, relief=tk.FLAT,
+            font=('Consolas', 9), justify=tk.CENTER,
+            highlightthickness=1, highlightbackground=TABLE_BORDER,
+            highlightcolor='#4DB6AC')
+        self.interval_entry.pack(side=tk.LEFT, padx=(4, 4), ipady=1)
+        self.interval_entry.bind(
+            '<Return>', lambda _event: self._apply_poll_interval())
+        attach_tooltip(
+            self.interval_entry,
+            f'Как часто опрашивать папку с архивами, минут ({low}–{high}). '
+            'Enter — применить')
+        self.interval_btn = tk.Button(
+            interval_row, text='Применить',
+            command=self._apply_poll_interval,
+            bg='#00897B', activebackground='#4DB6AC', activeforeground='white',
+            **journal_btn)
+        style_flat_button(self.interval_btn, hover='#4DB6AC',
+                          active='#00695C')
+        self.interval_btn.pack(side=tk.LEFT)
+        attach_tooltip(
+            self.interval_btn,
+            f'Сохранить интервал опроса папки ({low}–{high} мин) и '
+            'пересчитать обратный отсчёт')
+        self.full_scan_btn = tk.Button(
+            stats_panel, text='Полный скан',
+            command=self._check_full_scan,
+            bg='#455A64', activebackground='#607D8B', activeforeground='white',
+            **journal_btn)
+        style_flat_button(self.full_scan_btn, hover='#607D8B',
+                          active='#37474F')
+        self.full_scan_btn.pack(fill=tk.X, pady=(4, 0))
+        attach_tooltip(
+            self.full_scan_btn,
+            'Обойти всю папку и импортировать все записи, которых ещё нет '
+            'в БД (включая старые ветки); может занять время')
 
         # График 30 дней
         chart_frame = tk.Frame(top, bg=HIST_BG)
@@ -1986,6 +2038,38 @@ class RetrospectiveWindow:
         self._scanning = True
         self._update_scan_status()
 
+    def _check_full_scan(self) -> None:
+        """Полный скан папки: все записи, которых нет в БД (включая старые)."""
+        if self._scan_service.root_path is None:
+            self._append_scan_log(
+                'Сначала выберите путь к архивам (кнопка «Путь к архивам»)',
+                'warn')
+            return
+        self._scan_service.check_now(full=True)
+        self._scanning = True
+        self._update_scan_status()
+
+    def _apply_poll_interval(self) -> bool:
+        """Применить интервал опроса папки из поля журнала (минуты)."""
+        low, high = getattr(self, '_interval_bounds', (1, 1440))
+        try:
+            raw = self.interval_var.get()
+        except tk.TclError:
+            return False
+        valid = validate_poll_interval(raw, self._scan_service.config)
+        if valid is None or not self._scan_service.set_interval(valid):
+            self._append_scan_log(
+                f'✗ Интервал опроса: нужно целое число минут от {low} до '
+                f'{high} — введено «{raw}»', 'error')
+            return False
+        try:
+            self.interval_var.set(str(valid))
+        except tk.TclError:
+            pass
+        self._append_scan_log(f'Интервал опроса: {valid} мин')
+        self._update_scan_status()
+        return True
+
     # ------------------------------------------------------------------
     # База данных: выбор файла, индикатор, сохранение пути
     # ------------------------------------------------------------------
@@ -2043,12 +2127,14 @@ class RetrospectiveWindow:
             return 'Проверка…'
         if service.last_check_at is not None:
             last = service.last_check_at.strftime('%H:%M:%S')
+            interval = f' • интервал {service.interval_minutes} мин'
             if service.next_check_at is not None:
                 remaining = max(0, int(
                     (service.next_check_at - datetime.now()).total_seconds()))
                 return (f'Последняя проверка: {last} • следующая через '
-                        f'{remaining // 60:02d}:{remaining % 60:02d}')
-            return f'Последняя проверка: {last}'
+                        f'{remaining // 60:02d}:{remaining % 60:02d}'
+                        f'{interval}')
+            return f'Последняя проверка: {last}{interval}'
         return 'Ожидание проверки…'
 
     def _probe_db_cached(self, path: str) -> Dict[str, Any]:
@@ -2142,6 +2228,8 @@ class RetrospectiveWindow:
             self._scan_service.set_db_path(target)
         except Exception:
             pass
+        # Открытое окно Monitor (singleton) должно смотреть в ту же БД
+        self._sync_monitor_db_path()
         self._wtg = None
         self._last_change_token = None
         # Журнал относится к прежней БД: сбросить фильтр, день и кэш
@@ -2157,6 +2245,16 @@ class RetrospectiveWindow:
             pass
         self._append_scan_log(f'База данных: {target}')
         return True
+
+    def _sync_monitor_db_path(self) -> None:
+        """Сообщить открытому окну Monitor о смене БД в Retrospective."""
+        try:
+            import monitor_window as mw
+            existing = mw._existing_monitor()
+            if existing is not None:
+                existing.set_db_path(self._db_path)
+        except Exception:
+            pass
 
     def _update_scan_status(self) -> None:
         """Короткий статус в углу (отсчёт) + полный текст в тултипе."""

@@ -36,7 +36,7 @@ minimodul_4-7/
 ├── utils/
 │   ├── __init__.py
 │   └── conversions.py              # Преобразование единиц
-├── tests/                           # pytest: 651 тест, backend Agg (28 файлов + 2 хелпера)
+├── tests/                           # pytest: 675 тестов, backend Agg (28 файлов + 2 хелпера)
 │   ├── conftest.py                  # Фикстуры: синтетические .rd2/ZIP, viewer, изоляция БД
 │   ├── ui_helpers.py                # Хелперы UI-тестов главного окна
 │   ├── retro_helpers.py             # Фикстуры Retrospective (два Tk-корня, db_path, window)
@@ -478,6 +478,21 @@ zlabel_pad = 15
   в `retrospective_window.py`, `db_dialog.py`, `monitor_window.py`, `main.py`
   (все кнопки главного окна через `_make_button`); `progress_window.py` —
   свои картинки normal/hover/active/disabled.
+- **Мониторинг папки v1.23.0** — журнал Retrospective: под «Всего в БД» —
+  поле «Интервал, мин» + «Применить» (`_apply_poll_interval` →
+  `validate_poll_interval` → `MonitorService.set_interval`, ключ
+  `monitor_poll_interval_minutes` в `~/.kubatron_settings.json`) и кнопка
+  «Полный скан» (`_check_full_scan` → `check_now(full=True)`);
+  `config/monitor.json` — опциональные `min/max_poll_interval_minutes`,
+  `lookback_minutes`, `settle_seconds`; `scanner.py` — `file_freshness_ts`
+  = max(`mtime`, `st_birthtime`/`st_ctime`), `collect_candidates(newer_than,
+  include_old)` (в режиме мониторинга ветки не отсекаются, свежий файл —
+  кандидат независимо от даты), `ScanResult` — `already_in_db`, `deferred`,
+  `ignored_outside`; `service.py` — `_newer_than` (lookback на первом скане,
+  далее `last_check_at − запас`), лог «Проверка папки: …» / «Полный скан
+  папки: …»; `main._show_monitor` передаёт путь к БД из настроек,
+  `MonitorWindow.set_db_path` синхронизирует окно Monitor при смене БД
+  в Retrospective.
 
 ---
 

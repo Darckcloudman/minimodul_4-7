@@ -12,7 +12,11 @@ import matplotlib.dates as mdates
 import numpy as np
 import pytest
 
-from kubatron.monitor import ScanResult, load_monitor_path
+from kubatron.monitor import (
+    ScanResult,
+    load_monitor_path,
+    load_monitor_poll_interval,
+)
 from kubatron.store import (
     SensorLevel,
     Store,
@@ -550,3 +554,68 @@ class TestScanJournal:
         window.scan_log_window.update()
         assert window.details_tree.yview() != before
         window._hide_scan_log()
+
+
+class TestJournalPollInterval:
+    """Поле «Интервал, мин» и кнопка «Полный скан» в окне журнала."""
+
+    def test_interval_controls_present(self, window):
+        assert window.interval_entry is not None
+        assert window.interval_btn.cget('text') == 'Применить'
+        assert window.full_scan_btn.cget('text') == 'Полный скан'
+        assert window.interval_var.get() == '30'
+        assert window.interval_entry.bind('<Return>')
+        assert 'мин' in window.interval_entry._tooltip.text
+        assert 'папку' in window.full_scan_btn._tooltip.text
+
+    def test_apply_poll_interval_valid_saves_and_logs(self, window,
+                                                       settings_path):
+        window._toggle_scan_log()
+        window.interval_var.set('1')
+        assert window._apply_poll_interval() is True
+        assert window._scan_service.interval_seconds == 60.0
+        assert window._scan_service.interval_minutes == 1
+        assert load_monitor_poll_interval(settings_path) == 1
+        log = window.scan_log_text.get('1.0', 'end')
+        assert 'Интервал опроса: 1 мин' in log
+        assert window.interval_var.get() == '1'
+        window._hide_scan_log()
+
+    def test_apply_poll_interval_invalid_rejected(self, window,
+                                                  settings_path):
+        window._toggle_scan_log()
+        window.interval_var.set('0')
+        assert window._apply_poll_interval() is False
+        assert window._scan_service.interval_minutes == 30
+        assert load_monitor_poll_interval(settings_path) is None
+        window.interval_var.set('abc')
+        assert window._apply_poll_interval() is False
+        log = window.scan_log_text.get('1.0', 'end')
+        assert '✗ Интервал опроса' in log
+        assert 'от 1 до 1440' in log
+        window._hide_scan_log()
+
+    def test_full_scan_requires_path(self, window):
+        window._check_full_scan()
+        assert 'Сначала выберите путь' in window.scan_log_text.get(
+            '1.0', 'end')
+        assert window._scanning is False
+
+    def test_full_scan_requests_full_check(self, window, tmp_path):
+        calls = []
+        window._scan_service.root_path = tmp_path
+        window._scan_service.check_now = (
+            lambda full=False: calls.append(full) or True)
+        window._check_full_scan()
+        assert calls == [True]
+        assert window._scanning is True
+        assert window.scan_status_label.cget('text') == 'проверка…'
+
+    def test_status_tooltip_shows_interval(self, window, tmp_path):
+        service = window._scan_service
+        service.root_path = tmp_path
+        service.last_check_at = datetime.now()
+        service.next_check_at = datetime.now() + timedelta(seconds=60)
+        window._scanning = False
+        window._update_scan_status()
+        assert 'интервал 30 мин' in window._scan_status_full()

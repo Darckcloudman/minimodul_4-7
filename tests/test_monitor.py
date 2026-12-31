@@ -2,6 +2,7 @@
 """KUBATRON – Monitor: сканер папки, рейтинг 57 ВЭУ, служба и окно."""
 
 import json
+import os
 import threading
 import time
 import tkinter as tk
@@ -20,6 +21,7 @@ from kubatron.monitor import (
     build_zone_statistics,
     collect_candidates,
     extract_metadata,
+    file_freshness_ts,
     find_monitor_config_path,
     format_scan_summary,
     format_trend,
@@ -27,13 +29,19 @@ from kubatron.monitor import (
     gradient_color,
     load_monitor_config,
     load_monitor_path,
+    load_monitor_poll_interval,
+    lookback_seconds,
     normalize_wtg_id,
     parse_recorded_at,
+    poll_interval_bounds,
     poll_interval_seconds,
     reload_monitor_config,
     save_monitor_path,
+    save_monitor_poll_interval,
     scale_fraction,
     scan_and_import,
+    settle_seconds,
+    validate_poll_interval,
     wtg_label,
     wtg_number,
 )
@@ -1320,3 +1328,333 @@ class TestMonitorSingleton:
         assert open_monitor_window(
             db_path=str(db), master=tk_root) is not None
         close_monitor_window()
+
+
+# ----------------------------------------------------------------------
+# Мониторинг по свежести файла, интервал опроса, полный скан
+# ----------------------------------------------------------------------
+class TestMonitorConfigBounds:
+    def test_optional_keys_and_defaults(self):
+        config = load_monitor_config()
+        assert poll_interval_bounds(config) == (1, 1440)
+        assert lookback_seconds(config) == 1440 * 60.0
+        assert settle_seconds(config) == 5.0
+        # Старый конфиг без новых ключей — значения по умолчанию
+        legacy = {'poll_interval_minutes': 30}
+        assert poll_interval_bounds(legacy) == (1, 1440)
+        assert lookback_seconds(legacy) == 1440 * 60.0
+        assert settle_seconds(legacy) == 5.0
+
+    def test_validate_poll_interval(self):
+        config = load_monitor_config()
+        assert validate_poll_interval('1', config) == 1
+        assert validate_poll_interval(' 30 ', config) == 30
+        assert validate_poll_interval(1440, config) == 1440
+        assert validate_poll_interval(5.0, config) == 5
+        for bad in ('0', '1441', '-5', 'abc', '', '2.5', 0, 1441, 2.5,
+                    True, None, '10 мин'):
+            assert validate_poll_interval(bad, config) is None, bad
+
+    def test_freshness_uses_newer_of_mtime_and_ctime(self, tmp_path):
+        path = tmp_path / 'old.zip'
+        path.write_bytes(b'x')
+        old = time.time() - 86400 * 30
+        os.utime(path, (old, old))
+        freshness = file_freshness_ts(path)
+        assert freshness is not None
+        # Копирование в Windows сохраняет mtime, но создаёт файл заново:
+        # свежесть берётся по максимуму (mtime, время создания)
+        assert freshness > old + 86400
+        assert file_freshness_ts(tmp_path / 'missing.zip') is None
+
+
+class TestFreshnessScan:
+    """Мониторинг по свежести: скопированная старая запись импортируется."""
+
+    def _tree(self, tmp_path):
+        root = tmp_path / 'smp12c'
+        folder = root / 'PERIODIC RAWDATA' / '202510' / '03'
+        folder.mkdir(parents=True)
+        return root, folder
+
+    def test_fresh_file_in_old_branch_is_candidate(self, tmp_path):
+        root, folder = self._tree(tmp_path)
+        build_zip(folder / 'W1436 WTG35 SMP_20251003_36106_W.zip')
+        result = ScanResult(
+            root=str(root), started_at=datetime.now(),
+            finished_at=datetime.now(), startup_date=date(2026, 12, 31))
+        candidates = collect_candidates(
+            root, start_date=date(2026, 12, 31), today=date(2026, 12, 31),
+            result=result, newer_than=datetime.now() - timedelta(minutes=10))
+        assert len(candidates) == 1
+        assert candidates[0].fresh_by_mtime is True
+        assert result.files_seen == 1
+
+    def test_not_fresh_file_filtered_by_date(self, tmp_path):
+        root, folder = self._tree(tmp_path)
+        build_zip(folder / 'W1436 WTG35 SMP_20251003_36106_W.zip')
+        result = ScanResult(
+            root=str(root), started_at=datetime.now(),
+            finished_at=datetime.now(), startup_date=date(2026, 12, 31))
+        candidates = collect_candidates(
+            root, start_date=date(2026, 12, 31), today=date(2026, 12, 31),
+            result=result, newer_than=datetime.now() + timedelta(hours=1))
+        assert candidates == []
+        assert result.skipped_old == 1
+
+    def test_fresh_old_record_imported(self, tmp_path):
+        root, folder = self._tree(tmp_path)
+        build_zip(folder / 'W1436 WTG35 SMP_20251003_36106_W.zip')
+        store = Store.open(tmp_path / 'monitor.sqlite3')
+        result = scan_and_import(
+            root, store, start_date=date(2026, 12, 31),
+            today=date(2026, 12, 31),
+            newer_than=datetime.now() - timedelta(minutes=10))
+        assert result.added_count == 1
+        assert result.errors == []
+        assert result.new_records[0]['wtg_id'] == 'WTG35'
+
+    def test_full_scan_imports_old_branches(self, tmp_path):
+        root, folder = self._tree(tmp_path)
+        build_zip(folder / 'W1436 WTG35 SMP_20251003_36106_W.zip')
+        store = Store.open(tmp_path / 'monitor.sqlite3')
+        result = scan_and_import(
+            root, store, start_date=date(2026, 12, 31),
+            today=date(2026, 12, 31), include_old=True)
+        assert result.added_count == 1
+        assert result.errors == []
+
+    def test_unfinished_zip_deferred_when_settle(self, tmp_path):
+        root, folder = self._tree(tmp_path)
+        (folder / 'W1436 WTG35 SMP_20251003_36106_W.zip').write_bytes(
+            b'not a zip yet')
+        store = Store.open(tmp_path / 'monitor.sqlite3')
+        result = scan_and_import(
+            root, store, start_date=date(2026, 12, 31),
+            today=date(2026, 12, 31),
+            newer_than=datetime.now() - timedelta(minutes=10),
+            settle_seconds=3600.0)
+        assert result.deferred == 1
+        assert result.errors == []
+        assert result.added_count == 0
+        assert any('⏳' in line for line in result.log)
+        # Без паузы тот же файл — обычная ошибка формата
+        strict = scan_and_import(
+            root, store, start_date=date(2026, 12, 31),
+            today=date(2026, 12, 31),
+            newer_than=datetime.now() - timedelta(minutes=10),
+            settle_seconds=0.0)
+        assert strict.deferred == 0
+        assert strict.errors
+
+    def test_archive_outside_marker_folders_reported(self, tmp_path):
+        root = tmp_path / 'smp12c'
+        root.mkdir()
+        build_zip(root / 'W1436 WTG35 SMP_20251003_36106_W.zip')
+        other = root / 'OTHER'
+        other.mkdir()
+        (other / 'copy.zip').write_bytes(b'PK')
+        store = Store.open(tmp_path / 'monitor.sqlite3')
+        result = scan_and_import(
+            root, store, start_date=date(2025, 10, 3),
+            today=date(2025, 10, 3))
+        assert result.added_count == 0
+        assert result.ignored_outside == 2
+        assert any('⚠ Вне папок PERIODIC/WARNING' in line
+                   for line in result.log)
+
+    def test_second_scan_counts_already_in_db(self, tmp_path):
+        root, folder = self._tree(tmp_path)
+        build_zip(folder / 'W1436 WTG35 SMP_20251003_36106_W.zip')
+        store = Store.open(tmp_path / 'monitor.sqlite3')
+        scan_and_import(root, store, start_date=date(2025, 10, 3),
+                        today=date(2025, 10, 3))
+        second = scan_and_import(root, store, start_date=date(2025, 10, 3),
+                                 today=date(2025, 10, 3))
+        assert second.added_count == 0
+        assert second.already_in_db == 1
+        assert second.duplicates >= 1
+        summary = format_scan_summary(second)
+        assert 'в БД уже 1' in summary
+        assert 'отложено 0' in summary
+
+
+class TestPollIntervalService:
+    def test_set_interval_validates_saves_and_recounts(self, tmp_path,
+                                                       monkeypatch):
+        settings = tmp_path / 'settings.json'
+        service = MonitorService(
+            db_path=tmp_path / 'service.sqlite3', settings_path=settings)
+        monkeypatch.setattr(service, 'start', lambda: None)
+        try:
+            assert service.interval_seconds == 1800.0
+            assert service.interval_minutes == 30
+            service.root_path = tmp_path
+            service.next_check_at = datetime.now() + timedelta(seconds=1700)
+            assert service.set_interval('5') is True
+            assert service.interval_seconds == 300.0
+            assert service.interval_minutes == 5
+            assert load_monitor_poll_interval(settings) == 5
+            # Отсчёт пересчитан от текущего момента
+            assert service.next_check_at > datetime.now() + timedelta(
+                seconds=250)
+            assert service.next_check_at <= datetime.now() + timedelta(
+                seconds=301)
+            # Неверные значения отклоняются, интервал не меняется
+            for bad in ('0', '1441', 'abc', '', 2.5, -1, None):
+                assert service.set_interval(bad) is False
+            assert service.interval_seconds == 300.0
+            assert load_monitor_poll_interval(settings) == 5
+        finally:
+            service.stop()
+
+    def test_saved_interval_used_on_start_and_explicit_wins(self, tmp_path):
+        settings = tmp_path / 'settings.json'
+        save_monitor_poll_interval(10, settings)
+        service = MonitorService(
+            db_path=tmp_path / 'a.sqlite3', settings_path=settings)
+        try:
+            assert service.interval_seconds == 600.0
+            assert service.interval_minutes == 10
+        finally:
+            service.stop()
+        explicit = MonitorService(
+            db_path=tmp_path / 'a.sqlite3', settings_path=settings,
+            interval_seconds=60.0)
+        try:
+            assert explicit.interval_seconds == 60.0
+        finally:
+            explicit.stop()
+
+    def test_invalid_saved_interval_falls_back_to_config(self, tmp_path):
+        settings = tmp_path / 'settings.json'
+        settings.write_text(
+            json.dumps({'monitor_poll_interval_minutes': 99999}),
+            encoding='utf-8')
+        service = MonitorService(
+            db_path=tmp_path / 'a.sqlite3', settings_path=settings)
+        try:
+            assert service.interval_seconds == 1800.0
+        finally:
+            service.stop()
+
+    def test_check_now_full_sets_flag(self, tmp_path, monkeypatch):
+        folder = tmp_path / 'archive'
+        folder.mkdir()
+        settings = tmp_path / 'settings.json'
+        save_monitor_path(folder, settings)
+        service = MonitorService(
+            db_path=tmp_path / 'service.sqlite3', settings_path=settings,
+            interval_seconds=60.0)
+        monkeypatch.setattr(service, 'start', lambda: None)
+        try:
+            assert service.check_now(full=True) is True
+            assert service._force is True
+            assert service._force_full is True
+        finally:
+            service.stop()
+
+    def test_scan_once_modes_and_log_lines(self, tmp_path, monkeypatch):
+        root = tmp_path / 'smp12c'
+        folder = root / 'PERIODIC RAWDATA' / '202510' / '03'
+        folder.mkdir(parents=True)
+        build_zip(folder / 'W1436 WTG35 SMP_20251003_36106_W.zip')
+        events = []
+        service = MonitorService(
+            db_path=tmp_path / 'service.sqlite3',
+            settings_path=tmp_path / 'settings.json', interval_seconds=60.0,
+            on_event=lambda kind, payload: events.append((kind, payload)))
+        monkeypatch.setattr(service, 'start', lambda: None)
+        try:
+            service.root_path = root
+            service.startup_date = date(2026, 12, 31)
+            # Обычный цикл: свежий файл со старой датой импортируется
+            service._scan_once()
+            assert service.last_result.added_count == 1
+            logs = [payload for kind, payload in events if kind == 'log']
+            assert any(text.startswith('Проверка папки:') for text in logs)
+            # Полный скан: обход без фильтра дат
+            service._scan_once(full=True)
+            logs = [payload for kind, payload in events if kind == 'log']
+            assert any(text.startswith('Полный скан папки:')
+                       for text in logs)
+        finally:
+            service.stop()
+
+    def test_operator_scenario_new_file_appears_automatically(self, tmp_path):
+        """Скопированная запись подхватывается фоном, Monitor видит NEW."""
+        root = tmp_path / 'smp12c'
+        folder = root / 'PERIODIC RAWDATA' / '202510' / '03'
+        folder.mkdir(parents=True)
+        build_zip(folder / 'W1436 WTG35 SMP_20251003_36106_W.zip')
+        db = tmp_path / 'operator.sqlite3'
+        store = Store.open(db)
+        service = MonitorService(
+            db_path=db, settings_path=tmp_path / 'settings.json',
+            interval_seconds=0.3)
+        try:
+            service.root_path = root
+            service.startup_date = date(2026, 12, 31)
+            service._scan_once()
+            assert service.last_result.added_count == 1
+            token = store.change_token()
+            # Пользователь копирует новую запись (старая дата — свежая
+            # по времени создания файла)
+            build_zip(folder / 'W1436 WTG35 SMP_20251003_36107_W.zip',
+                      record='36107')
+            service._scan_once()
+            assert service.last_result.added_count == 1
+            assert service.last_result.errors == []
+            # Первый файл уже в БД (не парсится), второй импортирован
+            assert service.last_result.already_in_db == 1
+            assert store.stats()['records_total'] == 2
+            # Токен изменился → Monitor обновится за ≤ 2 с и покажет NEW
+            assert store.change_token() != token
+            ranking = build_ranking(store)
+            fresh = [item for item in ranking if item.wtg_id == 'WTG35']
+            assert fresh and fresh[0].is_new is True
+            # Повторный скан: запись уже в БД — дубль без роста
+            service._scan_once()
+            assert service.last_result.added_count == 0
+            assert service.last_result.already_in_db >= 1
+            assert store.stats()['records_total'] == 2
+        finally:
+            service.stop()
+            store.close()
+
+
+class TestMonitorDbSync:
+    """Monitor и Retrospective смотрят в одну БД (путь из настроек)."""
+
+    def test_set_db_path_switches_and_shows_new(self, monitor_window,
+                                                tmp_path):
+        other_path = tmp_path / 'other.sqlite3'
+        other = Store.open(other_path)
+        other.upsert_record(
+            wtg_id='WTG12', record_number='1200',
+            recorded_at='2026-12-03 10:00:00', rpm=1000, power_kw=2000,
+            levels=_levels(1.5))
+        other.close()
+        assert monitor_window.set_db_path(str(other_path)) is True
+        assert monitor_window.store.path == other_path
+        assert any(item.wtg_id == 'WTG12' and item.is_new
+                   for item in monitor_window._ranking)
+        assert monitor_window._last_change_token is not None
+
+    def test_open_monitor_window_switches_db_for_existing(
+            self, tk_root, tmp_path, monkeypatch):
+        from monitor_window import close_monitor_window, open_monitor_window
+
+        db1 = tmp_path / 'first.sqlite3'
+        db2 = tmp_path / 'second.sqlite3'
+        Store.open(db1).close()
+        Store.open(db2).close()
+        monkeypatch.setenv('KUBATRON_SQLITE_DB', str(db1))
+        try:
+            first = open_monitor_window(db_path=str(db1), master=tk_root)
+            tk_root.update_idletasks()
+            second = open_monitor_window(db_path=str(db2), master=tk_root)
+            assert second is first
+            assert first.store.path == db2
+        finally:
+            close_monitor_window()

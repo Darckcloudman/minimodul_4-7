@@ -3,13 +3,23 @@
 Конфигурация мониторинга KUBATRON – Monitor.
 
 Все параметры опроса живут в ``config/monitor.json``:
-- ``poll_interval_minutes`` — интервал фоновой проверки (30 минут);
+- ``poll_interval_minutes`` — интервал фоновой проверки по умолчанию (30 минут);
+- ``min_poll_interval_minutes`` / ``max_poll_interval_minutes`` — границы
+  интервала, задаваемого пользователем в журнале (1…1440 мин);
+- ``lookback_minutes`` — окно догона по времени файла при старте/перезапуске
+  (1440 минут = сутки);
+- ``settle_seconds`` — пауза после изменения файла: свежий файл моложе
+  этой задержки считается недописанным и откладывается до следующего цикла;
 - ``folders`` — 4 подкаталога сервера диагностики;
 - ``warning_folders`` — папки, записи из которых помечаются «⚠»;
 - ``archive_suffixes`` — расширения файлов записей;
 - ``turbine_count`` — число ВЭУ в рейтинге (57);
 - ``scale_max_mm_s`` — верх шкалы виброскорости (мм/с);
 - ``delta_epsilon`` — порог «без изменений» для тренда (мм/с).
+
+Новые ключи (границы, lookback, settle) опциональны: при отсутствии
+берутся значения по умолчанию из этого модуля, поэтому старые конфиги
+продолжают работать.
 
 Пороги зон ISO A/B/C/D берутся только из ``config/quality_gates.json``
 (``zones.velocity_mm_s``), а не отсюда.
@@ -21,7 +31,7 @@ import json
 import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 REQUIRED_KEYS = (
     'poll_interval_minutes', 'folders', 'warning_folders',
@@ -82,11 +92,87 @@ def poll_interval_seconds(config: Optional[Dict[str, Any]] = None) -> float:
     return max(1.0, float(data['poll_interval_minutes']) * 60.0)
 
 
+# Значения по умолчанию для опциональных ключей (старые конфиги без них
+# продолжают работать).
+DEFAULT_MIN_POLL_MINUTES = 1
+DEFAULT_MAX_POLL_MINUTES = 1440
+DEFAULT_LOOKBACK_MINUTES = 1440
+DEFAULT_SETTLE_SECONDS = 5.0
+
+
+def poll_interval_bounds(config: Optional[Dict[str, Any]] = None
+                         ) -> Tuple[int, int]:
+    """Допустимые границы пользовательского интервала опроса (минуты)."""
+    data = config if config is not None else load_monitor_config()
+    low = int(data.get('min_poll_interval_minutes', DEFAULT_MIN_POLL_MINUTES))
+    high = int(data.get('max_poll_interval_minutes', DEFAULT_MAX_POLL_MINUTES))
+    if low < 1:
+        low = 1
+    if high < low:
+        high = low
+    return low, high
+
+
+def validate_poll_interval(value: Any,
+                           config: Optional[Dict[str, Any]] = None
+                           ) -> Optional[int]:
+    """Проверить интервал (минуты): целое в границах конфига или ``None``.
+
+    Возвращает целое число минут либо ``None``, если значение недопустимо
+    (не число, дробное, вне границ ``min_poll_interval_minutes`` …
+    ``max_poll_interval_minutes``).
+    """
+    low, high = poll_interval_bounds(config)
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        minutes = value
+    elif isinstance(value, float):
+        if not value.is_integer():
+            return None
+        minutes = int(value)
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            minutes = int(text)
+        except ValueError:
+            return None
+    else:
+        return None
+    if minutes < low or minutes > high:
+        return None
+    return minutes
+
+
+def lookback_seconds(config: Optional[Dict[str, Any]] = None) -> float:
+    """Окно догона по времени файла при старте (секунды)."""
+    data = config if config is not None else load_monitor_config()
+    minutes = float(data.get('lookback_minutes', DEFAULT_LOOKBACK_MINUTES))
+    return max(0.0, minutes * 60.0)
+
+
+def settle_seconds(config: Optional[Dict[str, Any]] = None) -> float:
+    """Пауза после изменения файла (секунды): защита от недописанного ZIP."""
+    data = config if config is not None else load_monitor_config()
+    value = float(data.get('settle_seconds', DEFAULT_SETTLE_SECONDS))
+    return max(0.0, value)
+
+
 __all__ = [
     'REQUIRED_KEYS',
+    'DEFAULT_MIN_POLL_MINUTES',
+    'DEFAULT_MAX_POLL_MINUTES',
+    'DEFAULT_LOOKBACK_MINUTES',
+    'DEFAULT_SETTLE_SECONDS',
     'MonitorConfigError',
     'find_monitor_config_path',
     'load_monitor_config',
     'reload_monitor_config',
     'poll_interval_seconds',
+    'poll_interval_bounds',
+    'validate_poll_interval',
+    'lookback_seconds',
+    'settle_seconds',
 ]
